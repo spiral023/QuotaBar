@@ -64,7 +64,7 @@
     "typescript-eslint": "^8.72.2",
     "vitest": "^5.1.0"
   },
-  "packageManager": "npm@11.21.2",
+  "packageManager": "npm@11.21.3",
   "engines": {
     "node": ">=22.23.4 <23",
     "npm": ">=11.21.1 <12"
