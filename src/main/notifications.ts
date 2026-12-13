@@ -33,6 +33,7 @@ export interface NotificationActionHandlers {
 }
 
 export interface NotificationServiceDependencies {
+  cachedSnapshots?: UsageSnapshot[];
   notificationLog?: NotificationLog;
   statePath?: string;
 }
@@ -63,6 +64,7 @@ export class NotificationService {
     this.notifLog = dependencies.notificationLog ?? new NotificationLog();
     this.statePath = dependencies.statePath ?? getNotificationStatePath();
     this.loadPersistedState();
+    this.previous = dependencies.cachedSnapshots ?? [];
   }
 
   private loadPersistedState(): void {

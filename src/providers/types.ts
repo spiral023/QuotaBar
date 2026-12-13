@@ -63,6 +63,8 @@ export interface UsageSnapshot {
   };
   windows: UsageWindow[];
   updatedAt: string;
+  /** Original successful measurement behind a stale snapshot. */
+  measuredAt?: string;
   errorMessage?: string;
   /**
    * Transport class of the failure behind an error snapshot. Providers turn

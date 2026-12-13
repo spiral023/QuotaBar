@@ -16,6 +16,7 @@ let _tokenMode   = 'output'; // 'total' | 'input' | 'output' | 'cache'
 let _minDate      = null;
 let _activePreset = null;
 let _showEmpty    = true;
+let _reportRequest = 0;
 
 QB.renderHistory = async function renderHistory() {
   const container = document.getElementById('history-content');
@@ -119,6 +120,9 @@ async function _loadAndRender() {
   const container = document.getElementById('history-content');
   const results   = document.getElementById('hr-results');
   if (!results || !container) return;
+  const requestId = ++_reportRequest;
+  QB.closeHistoryDay();
+  if (_barChart) { _barChart.destroy(); _barChart = null; }
 
   const from = document.getElementById('hr-from')?.value;
   const to   = document.getElementById('hr-to')?.value;
@@ -142,6 +146,7 @@ async function _loadAndRender() {
       breakdown: false,
       ...(isHourly ? { limit: 168 } : {}),
     });
+    if (requestId !== _reportRequest) return;
 
     if (QB.isPortableDataPreparing(report)) {
       results.innerHTML = '<div class="empty"><span>Preparing data…</span></div>';
@@ -152,10 +157,10 @@ async function _loadAndRender() {
     QB.clearPortableDataRetry('history');
     _renderResults(report, agg);
   } catch (e) {
-    console.error('history:get failed', e);
+    if (requestId !== _reportRequest) return;
     results.innerHTML = '<div class="empty"><span style="color:var(--red)">Failed to load usage history.</span></div>';
   } finally {
-    if (loadBtn) { loadBtn.disabled = false; loadBtn.classList.remove('loading'); }
+    if (loadBtn && requestId === _reportRequest) { loadBtn.disabled = false; loadBtn.classList.remove('loading'); }
   }
 }
 
@@ -175,7 +180,7 @@ function _renderChart() {
     } else if (_tokenMode === 'output') {
       val = r.outputTokens ?? 0;
     } else if (_tokenMode === 'cache') {
-      val = (r.cacheReadTokens ?? 0);
+      val = cacheTokens(r);
     } else {
       val = r.totalTokens ?? 0;
     }
@@ -193,7 +198,12 @@ function _renderChart() {
   _barChart = QB.charts.createStackedBar(ctx, labels, [
     { label: 'Claude', data: claudeData, backgroundColor: 'rgba(218,120,91,0.85)',  borderRadius: 2 },
     { label: 'Codex',  data: codexData,  backgroundColor: 'rgba(75,85,200,0.85)',   borderRadius: 2 },
-  ], { yFormat: _chartMode === 'tokens' ? 'tokens' : 'cost', planChanges: changes });
+  ], {
+    yFormat: _chartMode === 'tokens' ? 'tokens' : 'cost', planChanges: changes,
+    onClick: _lastReport?.request?.type === 'daily' ? (_event, hits) => {
+      if (hits.length) void openHistoryDay(labels[hits[0].index], ctx);
+    } : undefined,
+  });
 }
 
 function _bindChartToggles() {
@@ -219,13 +229,22 @@ function _bindChartToggles() {
   });
 }
 
+function cacheTokens(row) {
+  return (row.cacheReadTokens ?? 0) + (row.cacheCreationTokens ?? 0);
+}
+
+function displayCost(amount, missing, digits) {
+  return missing && !amount ? '—' : `$${amount.toFixed(digits)}${missing ? '*' : ''}`;
+}
+
 function _sumRows(rs) {
   return {
     costUSD:         rs.reduce((s, r) => s + (r.costUSD         ?? 0), 0),
     totalTokens:     rs.reduce((s, r) => s + (r.totalTokens     ?? 0), 0),
     inputTokens:     rs.reduce((s, r) => s + (r.inputTokens     ?? 0), 0),
     outputTokens:    rs.reduce((s, r) => s + (r.outputTokens    ?? 0), 0),
-    cacheReadTokens: rs.reduce((s, r) => s + (r.cacheReadTokens ?? 0), 0),
+    cacheTokens:     rs.reduce((s, r) => s + cacheTokens(r), 0),
+    partialPricing:  rs.some(r => r.partialPricing),
   };
 }
 
@@ -234,12 +253,114 @@ function _footRow(label, color, t, cls) {
   return `
     <tr class="${cls}">
       <td colspan="2">${pip}${label}</td>
-      <td class="num cost-cell">$${t.costUSD.toFixed(3)}</td>
+      <td class="num cost-cell">${displayCost(t.costUSD, t.partialPricing, 3)}</td>
       <td class="num">${QB.fmtTokens(t.totalTokens)}</td>
       <td class="num dim">${QB.fmtTokens(t.inputTokens)}</td>
       <td class="num dim">${QB.fmtTokens(t.outputTokens)}</td>
-      <td class="num dim">${QB.fmtTokens(t.cacheReadTokens)}</td>
+      <td class="num dim">${QB.fmtTokens(t.cacheTokens)}</td>
     </tr>`;
+}
+
+let _dayRequest = 0;
+let _dayTrigger = null;
+
+QB.closeHistoryDay = function closeHistoryDay() {
+  _dayRequest++;
+  const panel = document.getElementById('hr-day');
+  if (panel) {
+    panel.hidden = true;
+    panel.replaceChildren();
+  }
+  _dayTrigger = null;
+};
+
+function dayProjectRows(rows) {
+  const groups = new Map();
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: _lastReport?.request?.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  for (const row of rows) {
+    const raw = row.project || row.directory || 'Unknown project';
+    const name = raw === '.' ? 'Unknown project' : raw;
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(row);
+  }
+  const projects = Array.from(groups, ([name, sessions]) => ({ name, sessions, ..._sumRows(sessions) }));
+  const byCost = (a, b) => b.costUSD - a.costUSD || b.totalTokens - a.totalTokens;
+  const cells = row => {
+    const cache = row.cacheTokens ?? cacheTokens(row);
+    const share = row.totalTokens ? (cache * 100 / row.totalTokens).toFixed(0) + '%' : '—';
+    return `<span>${QB.fmtTokens(row.totalTokens)}</span><span>${share}</span>
+      <span>${displayCost(row.costUSD, row.partialPricing, 3)}</span>`;
+  };
+  return projects.sort(byCost).map((project, index) => {
+    const label = QB.settings?.anonymizeAccounts === false ? project.name : 'Project ' + (index + 1);
+    const sessions = project.sessions.sort(byCost).map((row, i) => {
+      const provider = row.provider === 'claude' ? 'Claude' : 'Codex';
+      const last = Date.parse(row.lastActivity);
+      const time = Number.isFinite(last) ? ` <small>· Last ${clock.format(last)}</small>` : '';
+      const models = (row.modelBreakdowns || []).slice().sort(byCost).map(model =>
+        `<div class="hr-day-grid hr-day-model"><span>${QB.esc(model.model || 'Unknown model')}</span>${cells(model)}</div>`
+      ).join('');
+      return `<details class="hr-session">
+        <summary class="hr-day-grid"><span>${provider} · Session ${i + 1}${time}</span>${cells(row)}</summary>
+        ${models}
+      </details>`;
+    }).join('');
+    return `<details class="hr-project"${projects.length === 1 ? ' open' : ''}>
+      <summary class="hr-day-grid"><span>${QB.esc(label)} <small>· ${project.sessions.length} ${project.sessions.length === 1 ? 'session' : 'sessions'}</small></span>${cells(project)}</summary>
+      ${sessions}
+    </details>`;
+  }).join('');
+}
+
+async function openHistoryDay(day, trigger) {
+  const panel = document.getElementById('hr-day');
+  if (!panel || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+  const requestId = ++_dayRequest;
+  _dayTrigger = trigger;
+  const provider = _lastReport?.request?.provider ?? 'all';
+  const scope = provider === 'all' ? 'All providers' : provider === 'claude' ? 'Claude' : 'Codex';
+  panel.hidden = false;
+  panel.innerHTML = `
+    <div class="hr-section-head">
+      <span class="hr-section-title">Projects · ${day} · ${scope}</span>
+      <button class="hr-day-close" type="button">Close</button>
+    </div>
+    <div class="hr-day-body" aria-live="polite">Loading sessions…</div>`;
+  const close = panel.querySelector('.hr-day-close');
+  close.addEventListener('click', () => {
+    const previous = _dayTrigger;
+    QB.closeHistoryDay();
+    previous?.focus();
+  });
+  const body = panel.querySelector('.hr-day-body');
+  close.focus({ preventScroll: true });
+  panel.scrollIntoView({ block: 'nearest' });
+  try {
+    const report = await QB.ipc.invoke('reports:get', {
+      type: 'session', provider, since: day, until: day, breakdown: true,
+      timezone: _lastReport?.request?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    if (requestId !== _dayRequest) return;
+    if (QB.isPortableDataPreparing(report)) {
+      body.textContent = 'Preparing data. Select the day again to retry.';
+      return;
+    }
+    const rows = report.rows ?? [];
+    if (!rows.length) {
+      body.textContent = 'No sessions for this day.';
+      return;
+    }
+    const partial = rows.some(row => row.partialPricing);
+    body.innerHTML = `
+      <div class="hr-day-note">Same folder names are grouped. Cache includes reads and writes.${partial ? ' * Partial pricing.' : ''}</div>
+      <div class="hr-day-grid hr-day-head"><span>Project / session / model</span><span>Tokens</span><span>Cache</span><span>API cost</span></div>
+      <div class="hr-day-list">${dayProjectRows(rows)}</div>`;
+    panel.scrollIntoView({ block: 'nearest' });
+  } catch {
+    if (requestId === _dayRequest) body.textContent = 'Could not load sessions. Select the day again to retry.';
+  }
 }
 
 function _renderResults(report, agg) {
@@ -278,6 +399,7 @@ function _renderResults(report, agg) {
 
   const claudeCost  = claudeSums?.costUSD  ?? 0;
   const codexCost   = codexSums?.costUSD   ?? 0;
+  const partial = grandSums.partialPricing;
 
   const titleMap = { total: 'TOTAL TOKENS', input: 'INPUT TOKENS', output: 'OUTPUT TOKENS', cache: 'CACHE TOKENS' };
   const chartTitle = _chartMode === 'cost' ? 'COST PER PERIOD' : `${titleMap[_tokenMode]} PER PERIOD`;
@@ -285,18 +407,18 @@ function _renderResults(report, agg) {
   results.innerHTML = `
     <div class="hr-summary-row">
       <div class="hr-kpi">
-        <div class="hr-kpi-lbl">Total API cost</div>
-        <div class="hr-kpi-val">$${(totals.costUSD ?? 0).toFixed(2)}</div>
+        <div class="hr-kpi-lbl">${partial ? '* Partial pricing' : 'Total API cost'}</div>
+        <div class="hr-kpi-val">${displayCost(totals.costUSD ?? 0, partial, 2)}</div>
       </div>
       <div class="hr-kpi hr-kpi-provider" style="--prov-col:var(--claude-col)">
         <div class="hr-kpi-lbl">Claude</div>
-        <div class="hr-kpi-val">$${claudeCost.toFixed(2)}</div>
+        <div class="hr-kpi-val">${displayCost(claudeCost, claudeSums?.partialPricing, 2)}</div>
       </div>
       <div class="hr-kpi hr-kpi-provider" style="--prov-col:var(--codex-col)">
         <div class="hr-kpi-lbl">Codex</div>
-        <div class="hr-kpi-val">$${codexCost.toFixed(2)}</div>
+        <div class="hr-kpi-val">${displayCost(codexCost, codexSums?.partialPricing, 2)}</div>
       </div>
-      <div class="hr-kpi" id="hr-kpi-tokens"
+      <div class="hr-kpi" id="hr-kpi-tokens" tabindex="0"
            data-inp="${totals.inputTokens ?? 0}"
            data-out="${totals.outputTokens ?? 0}"
            data-cread="${totals.cacheReadTokens ?? 0}"
@@ -329,14 +451,15 @@ function _renderResults(report, agg) {
         <button ${_tokenMode === 'cache'  ? 'class="active"' : ''} data-ttype="cache">Cache</button>
       </div>
       <div class="hr-chart-wrap">
-        <canvas id="hr-bar-canvas"></canvas>
+        <canvas id="hr-bar-canvas" ${agg === 'daily' ? 'class="hr-interactive-chart" tabindex="-1"' : ''}></canvas>
       </div>
     </div>
 
+    <section class="hr-table-section" id="hr-day" aria-label="Daily project details" hidden></section>
     <div class="hr-table-section">
       <div class="hr-section-head">
         <span class="hr-section-title">DETAIL VIEW</span>
-        <span class="hr-row-count">${rows.length} rows</span>
+        <span class="hr-row-count">${agg === 'daily' ? 'Select a bar or date for projects · ' : ''}${rows.length} rows</span>
       </div>
       <div class="hr-table-scroll">
         <table class="hr-table">
@@ -357,16 +480,18 @@ function _renderResults(report, agg) {
               const col = isC ? 'var(--claude-col)' : 'var(--codex-col)';
               return `
                 <tr>
-                  <td class="bucket-cell">${QB.esc(r.bucket)}</td>
+                  <td class="bucket-cell">${agg === 'daily'
+                    ? `<button type="button" class="hr-day-link" aria-controls="hr-day">${QB.esc(r.bucket)}</button>`
+                    : QB.esc(r.bucket)}</td>
                   <td>
                     <span class="hr-prov-pip" style="background:${col}"></span>
                     ${QB.esc(isC ? 'Claude' : 'Codex')}
                   </td>
-                  <td class="num cost-cell">$${r.costUSD.toFixed(3)}</td>
+                  <td class="num cost-cell">${displayCost(r.costUSD, r.partialPricing, 3)}</td>
                   <td class="num">${QB.fmtTokens(r.totalTokens)}</td>
                   <td class="num dim">${QB.fmtTokens(r.inputTokens)}</td>
                   <td class="num dim">${QB.fmtTokens(r.outputTokens)}</td>
-                  <td class="num dim">${QB.fmtTokens(r.cacheReadTokens)}</td>
+                  <td class="num dim">${QB.fmtTokens(cacheTokens(r))}</td>
                 </tr>
               `;
             }).join('')}
@@ -383,6 +508,9 @@ function _renderResults(report, agg) {
   `;
 
   _renderChart();
+  results.querySelectorAll('.hr-day-link').forEach(button => {
+    button.addEventListener('click', () => void openHistoryDay(button.textContent, button));
+  });
   _bindChartToggles();
   _bindTokenKpiTooltip();
 }
@@ -392,10 +520,7 @@ function _renderResults(report, agg) {
 function _fillEmptyBuckets(rows, agg) {
   if (!rows.length) return rows;
 
-  const allBuckets = rows.map(r => r.bucket).sort();
-  const minB = allBuckets[0];
-  const maxB = allBuckets[allBuckets.length - 1];
-  const sequence = _bucketSequence(minB, maxB, agg);
+  const sequence = QB.modelsCalc.fillReportBuckets(rows.map(r => r.bucket), agg);
   const providers = [...new Set(rows.map(r => r.provider))];
   const existing  = new Set(rows.map(r => `${r.provider}\0${r.bucket}`));
 
@@ -416,65 +541,6 @@ function _fillEmptyBuckets(rows, agg) {
   return filled.sort((a, b) => a.bucket.localeCompare(b.bucket));
 }
 
-function _bucketSequence(min, max, agg) {
-  const buckets = [];
-  let cur = min;
-  for (let i = 0; i < 10000 && cur <= max; i++) {
-    buckets.push(cur);
-    cur = _nextBucket(cur, agg);
-    if (!cur) break;
-  }
-  return buckets;
-}
-
-function _nextBucket(bucket, agg) {
-  const p2 = n => String(n).padStart(2, '0');
-
-  if (agg === 'hourly') {
-    const [date, time] = bucket.split(' ');
-    const h = parseInt(time, 10);
-    if (h < 23) return `${date} ${p2(h + 1)}:00`;
-    const [y, m, d] = date.split('-').map(Number);
-    const next = new Date(Date.UTC(y, m - 1, d + 1));
-    return `${next.getUTCFullYear()}-${p2(next.getUTCMonth() + 1)}-${p2(next.getUTCDate())} 00:00`;
-  }
-
-  if (agg === 'daily') {
-    const [y, m, d] = bucket.split('-').map(Number);
-    const next = new Date(Date.UTC(y, m - 1, d + 1));
-    return `${next.getUTCFullYear()}-${p2(next.getUTCMonth() + 1)}-${p2(next.getUTCDate())}`;
-  }
-
-  if (agg === 'weekly') {
-    const [yr, wk] = bucket.split('-W').map(Number);
-    const thu  = _isoWeekThursday(yr, wk);
-    const next = new Date(thu.getTime() + 7 * 86400000);
-    return _isoWeekBucketFromDate(next);
-  }
-
-  if (agg === 'monthly') {
-    const [yr, mo] = bucket.split('-').map(Number);
-    return mo < 12 ? `${yr}-${p2(mo + 1)}` : `${yr + 1}-01`;
-  }
-
-  return null;
-}
-
-function _isoWeekThursday(year, week) {
-  // Jan 4 is always in ISO week 1; find Thursday of that week, then advance.
-  const jan4    = new Date(Date.UTC(year, 0, 4));
-  const jan4Day = jan4.getUTCDay() || 7;
-  const w1Thu   = new Date(jan4.getTime() + (4 - jan4Day) * 86400000);
-  return new Date(w1Thu.getTime() + (week - 1) * 7 * 86400000);
-}
-
-function _isoWeekBucketFromDate(date) {
-  const day = date.getUTCDay() || 7;
-  const thu = new Date(date.getTime() + (4 - day) * 86400000);
-  const yearStart = new Date(Date.UTC(thu.getUTCFullYear(), 0, 1));
-  const week = Math.ceil(((thu - yearStart) / 86400000 + 1) / 7);
-  return `${thu.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
-}
 
 // ── Token-KPI-Tooltip ─────────────────────────────────────────────────────────
 
@@ -503,6 +569,8 @@ function _bindTokenKpiTooltip() {
 
   card.addEventListener('mouseenter', show);
   card.addEventListener('mouseleave', () => QB.portalTip?.hide());
+  card.addEventListener('focus', show);
+  card.addEventListener('blur', () => QB.portalTip?.hide());
 }
 
 })();

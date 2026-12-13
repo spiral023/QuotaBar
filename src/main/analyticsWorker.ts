@@ -10,7 +10,7 @@ import { dailySubCostUSD, periodSubCostUSD, planChangePoints, type PlanChangePoi
 import { generateUsageReport } from "../reports/reportService";
 import type { BackfillDayRecord } from "../reports/types";
 import { isIgnoredModel, normalizeModelName } from "../shared/modelNames";
-import { zonedDayKey } from "../shared/zonedDate";
+import { nextDateKey, zonedDayKey, zonedMidnightMs } from "../shared/zonedDate";
 import type { UsagePace } from "../usage/usagePace";
 import {
   buildCurrentWindowUsage,
@@ -98,6 +98,7 @@ interface PortableRange { since: string; until: string }
 
 interface ModelsTaskInput {
   task: "models";
+  timeZone?: string;
   settings: AnalyticsWorkerSettings;
   usageRange?: PortableRange;
 }
@@ -171,6 +172,7 @@ function combinePressure(a: PressureDist, b: PressureDist): PressureDist {
     },
     total:    a.total + b.total,
     hotCount: a.hotCount + b.hotCount,
+    ...(a.uncertainGaps || b.uncertainGaps ? { uncertainGaps: (a.uncertainGaps ?? 0) + (b.uncertainGaps ?? 0) } : {}),
     worst:    (a.worst?.pct ?? 0) >= (b.worst?.pct ?? 0) ? a.worst : b.worst,
   };
 }
@@ -195,7 +197,7 @@ export async function runAnalyticsTask(
     return { prewarmed: true };
   }
   if (input.task === "models") {
-    return buildModelsData({ settings: reportSettings(input.settings), usageStore: getUsageStore(deps), usageEvents: deps.usageEvents, usageRange: input.usageRange });
+    return buildModelsData({ settings: reportSettings(input.settings), usageStore: getUsageStore(deps), usageEvents: deps.usageEvents, usageRange: input.usageRange, timeZone: input.timeZone });
   }
   if (input.task === "windowBudget") {
     return buildWindowBudgetData(input, deps);
@@ -267,8 +269,18 @@ export async function runAnalyticsTask(
   // Real plan-based subscription costs (time-varying), summed over the period.
   const fx = makeFxLookup(input.eurUsdRates ?? {}, input.fxEstimated ?? false);
   const untilDay = input.until ?? localDayKey(new Date(input.periodEndMs ?? input.nowMs).toISOString());
-  const claudePeriodSub  = periodSubCostUSD(input.settings.plans, "claude", input.since, untilDay, fx);
-  const codexPeriodSub   = periodSubCostUSD(input.settings.plans, "codex",  input.since, untilDay, fx);
+  const nextDay = nextDateKey(untilDay);
+  const nextMidnight = input.timeZone ? zonedMidnightMs(nextDay, input.timeZone) : Date.parse(`${nextDay}T00:00:00`);
+  // Calendar reports store an inclusive last millisecond. Bill through the following midnight.
+  const interval = { startMs: input.periodStartMs, endMs: usageUntilMs === nextMidnight - 1 ? nextMidnight : usageUntilMs };
+  const dailyBuckets = buildDailyBuckets(claudeReport.rows, codexReport.rows, input.since, untilDay);
+  let claudePeriodSub = 0, codexPeriodSub = 0;
+  for (const b of dailyBuckets) {
+    b.claudeSubUSD = dailySubCostUSD(input.settings.plans, "claude", b.date, fx, interval, input.timeZone);
+    b.codexSubUSD = dailySubCostUSD(input.settings.plans, "codex", b.date, fx, interval, input.timeZone);
+    claudePeriodSub += b.claudeSubUSD;
+    codexPeriodSub += b.codexSubUSD;
+  }
   const combinedPeriodSub = claudePeriodSub + codexPeriodSub;
 
   const roiFactor = {
@@ -277,11 +289,6 @@ export async function runAnalyticsTask(
     combined: combinedPeriodSub > 0 ? (claudeCost + codexCost) / combinedPeriodSub : 0,
   };
 
-  const dailyBuckets      = buildDailyBuckets(claudeReport.rows, codexReport.rows, input.since, input.until ?? input.since);
-  for (const b of dailyBuckets) {
-    b.claudeSubUSD = dailySubCostUSD(input.settings.plans, "claude", b.date, fx);
-    b.codexSubUSD  = dailySubCostUSD(input.settings.plans, "codex",  b.date, fx);
-  }
   const planChanges: PlanChangePoint[] = [
     ...planChangePoints(input.settings.plans, "claude", input.since, untilDay),
     ...planChangePoints(input.settings.plans, "codex",  input.since, untilDay),
@@ -346,6 +353,7 @@ export async function runAnalyticsTask(
   );
 
   const result: AnalyticsData = {
+    ...priceCoverage(claudeReport.rows, codexReport.rows),
     apiCostUSD:          { claude: claudeCost, codex: codexCost, total: claudeCost + codexCost },
     subscriptionCostUSD: { claude: claudePeriodSub, codex: codexPeriodSub, total: combinedPeriodSub },
     roiFactor,
@@ -391,8 +399,9 @@ async function buildPortableSummary(
   const codexCost = codexReport.totals.costUSD;
   const fx = makeFxLookup(input.eurUsdRates ?? {}, input.fxEstimated ?? false);
   const untilDay = input.until ?? localDayKey(new Date(input.periodEndMs).toISOString());
-  const claudePeriodSub = periodSubCostUSD(input.settings.plans, "claude", input.since, untilDay, fx);
-  const codexPeriodSub = periodSubCostUSD(input.settings.plans, "codex", input.since, untilDay, fx);
+  const interval = { startMs: input.periodStartMs, endMs: input.periodEndMs };
+  const claudePeriodSub = periodSubCostUSD(input.settings.plans, "claude", input.since, untilDay, fx, interval);
+  const codexPeriodSub = periodSubCostUSD(input.settings.plans, "codex", input.since, untilDay, fx, interval);
   const combinedPeriodSub = claudePeriodSub + codexPeriodSub;
   let windowDays = input.windowDays;
   if (windowDays === 0) {
@@ -403,6 +412,7 @@ async function buildPortableSummary(
       : 30;
   }
   return {
+    ...priceCoverage(claudeReport.rows, codexReport.rows),
     apiCostUSD: { claude: claudeCost, codex: codexCost, total: claudeCost + codexCost },
     subscriptionCostUSD: { claude: claudePeriodSub, codex: codexPeriodSub, total: combinedPeriodSub },
     roiFactor: {
@@ -417,6 +427,12 @@ async function buildPortableSummary(
     topModels,
     windowDays,
   };
+}
+
+function priceCoverage(claudeRows: { partialPricing?: boolean }[], codexRows: { partialPricing?: boolean }[]) {
+  const claude = claudeRows.some(row => row.partialPricing);
+  const codex = codexRows.some(row => row.partialPricing);
+  return claude || codex ? { partialPricing: { claude, codex, all: true } } : {};
 }
 
 function entryWithinSummaryRange(entry: { timestamp: string }, input: AnalyticsSummaryTaskInput): boolean {

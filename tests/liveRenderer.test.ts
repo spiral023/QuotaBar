@@ -23,10 +23,11 @@ type Snapshot = {
   status: string;
   windows: UsageWindow[];
   identity?: { email?: string };
+  costFactor?: { apiCostUSD: number; factor: number | null; missingPricingModels?: string[]; tokenUsage?: { totalTokens: number } };
   windowBudget?: WindowBudget;
 };
 
-function loadLiveHelpers(): {
+function loadLiveHelpers(settings: { anonymizeAccounts?: boolean } = {}): {
   effectiveUsageWindow: (fiveH?: UsageWindow, weekly?: UsageWindow) => UsageWindow | null;
   effectiveUsageLabel: (win?: UsageWindow | null) => string;
   orderSnapshots: (snapshots: Snapshot[], order: string[]) => Snapshot[];
@@ -38,7 +39,7 @@ function loadLiveHelpers(): {
     accentVar: () => "var(--green)",
     formatCountdown: () => "1h 00m",
     fmtTokens: (value: unknown) => String(value),
-    settings: {},
+    settings,
   };
   const context = vm.createContext({
     window: { QB: qb },
@@ -53,6 +54,28 @@ function loadLiveHelpers(): {
 }
 
 describe("live renderer helpers", () => {
+  it("keeps the account out of markup until a user setting explicitly permits it", () => {
+    const snapshot = { provider: "codex", status: "ok", windows: [], identity: { email: "fixture@example.invalid" } };
+    for (const settings of [{}, { anonymizeAccounts: true }]) {
+      const html = loadLiveHelpers(settings).renderStandard(snapshot, "Codex", "", 1);
+      expect(html).toContain("Account 1");
+      expect(html).not.toContain(snapshot.identity.email);
+    }
+    expect(loadLiveHelpers({ anonymizeAccounts: false }).renderStandard(snapshot, "Codex", "", 1))
+      .toContain(snapshot.identity.email);
+  });
+
+  it("shows a known zero separately from partial or unavailable pricing", () => {
+    const helpers = loadLiveHelpers();
+    const badge = (amount: number, missingPricingModels?: string[]) => helpers.renderStandard({
+      provider: "claude", status: "ok", windows: [],
+      costFactor: { apiCostUSD: amount, factor: 0, missingPricingModels, tokenUsage: { totalTokens: 10 } },
+    }, "Claude", "", 1);
+    expect(badge(0)).toContain("$0.00");
+    expect(badge(0, ["unknown"])).toContain("Pricing unavailable");
+    expect(badge(1, ["unknown"])).toContain("$1.00 · Partial pricing");
+    expect(badge(1, ["unknown"])).not.toContain("× sub");
+  });
   it("keeps preparing window budgets out of the hydration cache", () => {
     const script = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "tabs", "live.js"), "utf8");
     expect(script).toMatch(/windowBudget:get[\s\S]{0,220}isPortableDataPreparing\(data\)/);

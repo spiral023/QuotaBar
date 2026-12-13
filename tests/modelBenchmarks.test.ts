@@ -38,18 +38,34 @@ describe("model-benchmarks.json", () => {
     }
   });
 
+  it("rounds the published v5.0.2 scores from high upward, including persistent", () => {
+    const index = raw().indexes.intelligence;
+    expect(index.source).toContain("v5.0.2");
+    expect(index.scores).toMatchObject({
+      "claude-fable-5-2": Math.round((62 + 62 + 65) / 3),
+      "gpt-6.3-astra": Math.round((61 + 62 + 64 + 63) / 4),
+      "claude-opus-5-5": Math.round((52 + 58 + 59) / 3),
+      "kimi-k3.1-pro": 47,
+      "gemini-4-neon": (62 + 60) / 2,
+      "gemini-4-hydrogen": Math.round((51 + 54) / 2),
+      "qwen4-35b-a3b": (23 + 25) / 2,
+      "deepseek-v4.1-flash-1017": 31,
+      "gemma-4-31b": 4,
+    });
+  });
+
   it("includes Coding Agent Index scores averaged from high reasoning upward", () => {
     const json = raw();
 
     expect(json.indexes.codingAgent.scores).toMatchObject({
-      "claude-fable-5": 77,
-      "claude-opus-4-8": 73,
-      "gpt-5.5": 76,
-      "gpt-5.6-sol": 79,
-      "gpt-5.6-terra": 74,
-      "gpt-5.6-luna": 71,
+      "gemini-4-neon": 59,
+      "claude-fable-5-2": Math.round((58 + 58 + 56) / 3),
+      "gpt-6.3-astra": Math.round((55 + 54 + 54) / 3),
+      "gpt-6.2-sol": Math.round((50 + 49 + 47) / 3),
+      "qwen3.8-max": 33,
+      "mistral-large-4": 41,
     });
-    expect(json.indexes.codingAgent.source).toContain("Coding Agent Index");
+    expect(json.indexes.codingAgent.source).toContain("Coding Agent Index v2.1");
   });
 
   it("explains that averaging applies only when multiple reasoning variants exist", () => {

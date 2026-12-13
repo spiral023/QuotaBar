@@ -283,3 +283,37 @@
     .hr-empty-icon { color: var(--t400); opacity: 0.5; }
     .hr-empty-text { font-size: 12px; color: var(--t300); font-weight: 500; }
     .hr-empty-sub  { font-size: 10px; color: var(--t400); }
+
+    .hr-interactive-chart { cursor: pointer; }
+    .hr-day-link, .hr-day-close {
+      cursor: pointer; border: 0; background: transparent; padding: 2px 0;
+      font: inherit; color: var(--t100);
+    }
+    .hr-day-link { text-decoration: underline dotted var(--t400); text-underline-offset: 3px; }
+    .hr-day-close { font-size: 10px; color: var(--green); padding: 3px 6px; }
+    .hr-day-link:hover, #hr-day summary:hover { color: var(--green); }
+    #hr-day { scroll-margin-block: 8px; }
+    #hr-day[hidden] { display: none; }
+    .hr-day-body { color: var(--t300); font-size: 10px; }
+    .hr-day-note { margin: 0 0 8px; }
+    .hr-day-grid {
+      display: grid; grid-template-columns: minmax(0, 1fr) 64px 46px 76px;
+      align-items: baseline; gap: 4px; padding: 6px 4px;
+      border-top: 1px solid var(--border);
+    }
+    .hr-day-head { color: var(--t400); font-size: 9px; text-transform: uppercase; }
+    .hr-day-grid > span:first-child { overflow-wrap: anywhere; }
+    .hr-day-grid > span:not(:first-child) {
+      text-align: right; font-family: 'IBM Plex Mono', monospace; font-variant-numeric: tabular-nums;
+    }
+    #hr-day summary { cursor: pointer; list-style: none; }
+    #hr-day summary > span:first-child::before {
+      content: '▸'; display: inline-block; width: 12px; color: var(--green);
+    }
+    #hr-day details[open] > summary > span:first-child::before { content: '▾'; }
+    .hr-project > summary { color: var(--t100); font-weight: 600; }
+    .hr-project small { font-size: 9px; color: var(--t400); font-weight: 400; }
+    .hr-session > summary { padding-left: 16px; }
+    .hr-day-model { padding-left: 40px; background: rgba(255,255,255,0.025); }
+    .hr-day-list { max-height: min(44vh, 300px); overflow-y: auto; }
+    .hr-day-link:focus-visible, #hr-day :focus-visible { outline: 1px solid var(--green); outline-offset: -1px; }

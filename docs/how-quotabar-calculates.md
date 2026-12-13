@@ -11,7 +11,7 @@ QuotaBar reads local JSONL files written by Claude Code and Codex CLI and derive
 | Claude | `~/.claude/projects/**/*.jsonl` | One JSON line per assistant message |
 | Codex | `~/.codex/sessions/**/*.jsonl` | One JSON line per token-count event |
 
-Files are read fresh on every poll cycle. There is no in-memory cache between refreshes.
+The live cards read local provider logs. The portable importer tracks file changes and stores usage separately from quota snapshots. History, Models and Analytics use the portable store. The provider reports the current quota directly, independently of local token counts.
 
 ---
 
@@ -19,7 +19,7 @@ Files are read fresh on every poll cycle. There is no in-memory cache between re
 
 ### Which lines are counted?
 
-Each line in the Claude JSONL has a `type` field. Only lines with `type: "assistant"` that contain a `message.usage` object are counted:
+QuotaBar looks for a dated message with usage counts. It also recognizes messages inside progress records. A separate `advisor_message` iteration contributes usage under its own model. Other iterations are already represented by the main counters. A typical entry looks like this.
 
 ```json
 {
@@ -40,9 +40,11 @@ Each line in the Claude JSONL has a `type` field. Only lines with `type: "assist
 
 ### Deduplication
 
-Claude Code writes multiple snapshots of the same message during streaming (with incrementing token counts). QuotaBar deduplicates on `message.id`: the first line with a given ID is counted; all subsequent ones are skipped.
+The reader groups repeated snapshots by request ID and message ID. It prefers a primary message over a sidechain replay and a direct record over a nested copy. Among equivalent candidates it favors the larger usage count. Within a session, a fuller streaming snapshot keeps the earliest timestamp so it can update the existing event.
 
-**Effect:** QuotaBar counts each API request exactly once. Tools such as ccusage that do not deduplicate may report higher output-token numbers (typically ~10 % more).
+Without a request ID, the reader uses the session, message ID and timestamp. It also recognizes linked fragments with matching input counts and model. A reused message ID alone cannot establish that two calls are the same.
+
+For incremental imports, the local index retains short hashes of request ownership, including while pricing is pending. This index stays on the machine. Removing a log does not remove its imported history. Earlier imports without this index can still contain duplicates.
 
 ### Token fields
 
@@ -62,7 +64,7 @@ Important: `input_tokens` in Claude JSONL contains **only** the fresh, uncached 
 
 ### Time-window filter
 
-Before tokens are summed, QuotaBar filters on the configured cost window (see [Cost window](#cost-window)). Entries with `timestamp < windowStart` are ignored.
+The live reader resolves copies before filtering by the configured [cost window](#cost-window). A fuller copy from the next day can update a request that started on the previous day.
 
 ---
 
@@ -83,9 +85,13 @@ cost = INPUT  × input_cost_per_token
      + CACHE▷ × cache_read_input_token_cost
 ```
 
-Because `input_tokens` already contains only the uncached portion, no further subtraction is needed. CACHE+ and CACHE▷ are multiplied by their own (lower) rates — both contribute to the total.
+The four categories are separate. A cache write can have a different rate from a cache read. A recorded `costUSD` of zero counts as a known amount. If a cost needs calculation, the reader passes the recorded speed tier to the pricing calculator. A model-less Claude entry in the live estimate uses the snapshot model if available, then `claude-sonnet-4-5`.
 
-Both subtotals (step 1 + step 2) are added. If an entry without `costUSD` has no model field, the first known model or `claude-sonnet-4-5` is used as a fallback.
+### Missing prices
+
+A missing price leaves the tokens in the totals. The live badge shows **Pricing unavailable** when no positive cost is known or **Partial pricing** alongside the known amount. Focus or hover over the badge to see the affected models. **No logs available** means there were no usage records in the window.
+
+History marks incomplete amounts with an asterisk. Model tables omit affected effective rates. Cost rankings show positive known spending for named models. The analytics chart disables ROI when the selected provider or combination has incomplete prices. Selecting a fully priced provider enables it again.
 
 ---
 
@@ -114,8 +120,9 @@ Codex CLI writes two relevant line types:
 
 Codex writes either cumulative session totals (`total_token_usage`) or per-turn counts (`last_token_usage`). QuotaBar handles both:
 
-- **`last_token_usage` present:** Value used directly as a delta.
-- **Only `total_token_usage` present:** Delta = current − previous sum (difference across the session).
+- A repeated cumulative count is ignored even when the previous per-turn count appears again.
+- Otherwise, a supplied `last_token_usage` is the delta. When only `total_token_usage` is available, the reader subtracts the previous counters and clamps each difference at zero.
+- An invalid timestamp excludes that event. Reading its cumulative counters still advances the baseline so that the next valid turn does not absorb its usage.
 
 ### Token fields
 
@@ -123,26 +130,23 @@ In Codex JSONL, `input_tokens` contains the **total** of all prompt tokens — i
 
 | UI field | Calculation | Meaning |
 |---|---|---|
-| INPUT | `input_tokens − cached_input_tokens` | Fresh, uncached prompt portion |
-| CACHE ▷ | `cached_input_tokens` | Cached prompt portion |
-| OUTPUT | `output_tokens` | Generated response tokens |
-| TOTAL | `total_tokens` from JSONL | All tokens (prompt incl. cache + output + reasoning) |
+| INPUT | `input_tokens − cached_input_tokens − cache_write_input_tokens` | Fresh prompt tokens, clamped to zero |
+| CACHE ▷ | `cached_input_tokens` | Cache reads |
+| CACHE + | `cache_write_input_tokens` | Cache writes when reported |
+| OUTPUT | `output_tokens` | Generated tokens, including reasoning |
+| TOTAL | `total_tokens` or `input_tokens + output_tokens` | Reasoning is already part of output |
 
-```
-Displayed INPUT = input_tokens − cached_input_tokens   (uncached)
-CACHE ▷         = cached_input_tokens                  (cached)
-TOTAL           = input_tokens + output_tokens + reasoning  (from JSONL)
-```
+Portable reports sum fresh input, cache reads, cache writes and output.
 
 Both providers therefore mean the same thing by INPUT: *fresh, uncached tokens*.
 
 ### Model detection
 
-The active model is read from the most recent `turn_context` entry before the token event. If none is found, `gpt-5` is used as a fallback (`isFallback: true`).
+The event model takes precedence over the current turn context. The reader falls back to `gpt-5` when neither identifies a model.
 
-### No deduplication needed
+### Forks and subagents
 
-Codex does not write duplicate events. Each token-count event corresponds to one real API turn.
+An explicit parent in session metadata and thread markers can identify a replay of earlier activity. QuotaBar excludes a bounded replay while retaining the cumulative baseline for the child's own work. If the markers do not establish both boundaries, the reader keeps the events. Two independent requests at the same instant remain distinct.
 
 ---
 
@@ -150,22 +154,16 @@ Codex does not write duplicate events. Each token-count event corresponds to one
 
 ```
 cost = INPUT  × input_cost_per_token
-     + CACHE▷ × cache_read_input_token_cost  (fallback: input_cost_per_token)
+     + CACHE▷ × cache_read_input_token_cost  (fallback to input rate)
+     + CACHE+ × cache_creation_input_token_cost  (fallback to input rate)
      + OUTPUT × output_cost_per_token
 ```
 
-Where INPUT and CACHE▷ are the UI values calculated above:
+Recorded thread settings apply to subsequent turns. Priority and fast select fast pricing. Default and standard select standard pricing. When there is no recognized recorded tier, the configured Codex tier supplies the fallback. Pending pricing retains an explicit tier for later retries.
 
-- **INPUT** = `input_tokens − cached_input_tokens` (uncached portion at full price)
-- **CACHE▷** = `cached_input_tokens` (cached portion at cache-read price if the model provides one — otherwise at the normal input price)
-
-**Speed tier:** If QuotaBar reads `service_tier = priority` (or `fast`) from `~/.codex/config`, the result is multiplied by the fast-tier factor from the LiteLLM table (typically 2×, model-dependent).
-
-**Model aliases:** Internal Codex model names are mapped before the pricing lookup:
-
-| JSONL name | Pricing lookup name |
+| Log model | Pricing lookup |
 |---|---|
-| `gpt-5-codex` | `gpt-5` |
+| `gpt-5-codex-mini` | `gpt-5.1-codex-mini` |
 | `gpt-5.3-codex` | `gpt-5.2-codex` |
 
 ---
@@ -180,26 +178,17 @@ QuotaBar filters token data to a configurable time range. The `costWindow` setti
 | `30d` | Now − 30 days | 30 (fixed) |
 | `all` | Epoch (1970-01-01) | Actual span from the data |
 
-In `all` mode, `windowDays` is not fixed upfront but calculated after reading the data: the difference between the most recent entry and today in days (minimum 1). This mode is called `calculationMode: "actual-span"` internally; the fixed modes are `"fixed"`.
+The live cost factor uses the same cutoff for usage and subscription costs. In `all` mode the charge starts at the first usage event. The displayed span is rounded up to whole days and is zero when there are no events.
 
-The window is shown as a badge in the UI (e.g. `30d` or `14d (all)`). Tooltips explain the mode (*fixed window* vs. *actual span*).
+The live 7-day window covers the last 168 hours. Calendar reports group timestamps in the selected time zone. The local calendar can have a 23-hour or 25-hour day. On 25 October 2026 in Vienna, 00:15 UTC and 01:15 UTC both read 02:15 locally. Hourly reports label them `02:00 A UTC+02:00` and `02:00 B UTC+01:00`. The daily amount includes both.
 
 ---
 
-## Token details in the live view
+## Provider cards and Quick Stats
 
-The expandable **Token Details** section below each provider card shows accumulated tokens and API costs for the currently configured cost window — **not** all-time.
+The provider cards use rolling 168-hour or 720-hour windows over available provider logs. Quick Stats uses the portable history for seven or thirty local calendar days including today. The first partial day and archived events can therefore cause a difference even when all prices are known.
 
-The time range is visible directly in the toggle label, e.g. `Token Details · 30d`.
-
-| Field | Content |
-|---|---|
-| Input | INPUT tokens for the window |
-| Output | OUTPUT tokens for the window |
-| Cache + | CACHE+ tokens (Claude only) |
-| Cache ▷ | CACHE▷ tokens for the window |
-| Total | Sum of all four |
-| Cost | Calculated API cost in USD for this window |
+Hover over or focus the period badge on a provider card to check its time window. The information icon in Quick Stats describes the stored history interval.
 
 ---
 
@@ -211,6 +200,12 @@ The History tab shows a stacked bar chart (Claude + Codex) per period. The **Cos
 - **Tokens:** Token volume per period — selectable between total, input, output, and cache (= CACHE+ + CACHE▷)
 
 The Y-axis and tooltips adjust automatically (USD vs. token units). Available resolutions: hourly, daily, weekly, monthly.
+
+Hover over or focus the Tokens tile to see the breakdown into fresh input, output, cache reads and cache writes. The table and chart combine both cache categories.
+
+In the daily view, select a bar or date to see projects in descending order of known spending. Expand a project to see its sessions, then expand a session for model details. A session crossing midnight contributes only the events on the selected day. Cache share is the sum of cache reads and writes divided by total tokens. The provider filter applies to the whole day.
+
+Project labels use the folder name. Equal folder names can share one group. With anonymization enabled, the application replaces project and session identifiers before sending the report to the dashboard. Project numbers are relative to the selected report.
 
 ---
 
@@ -232,10 +227,10 @@ The cost trend line chart aggregates API cost per bucket and shows separate seri
 The ROI (subscription factor) is:
 
 ```
-ROI = apiCostUSD / (subscriptionCostUSD × windowDays / 30)
+ROI = API-equivalent usage cost / subscription cost over the same interval
 ```
 
-Normalising by `windowDays / 30` makes any window length directly comparable to a monthly subscription price. `1×` means API-equivalent cost equals the subscription cost; `13×` means it is thirteen times the subscription cost.
+Each active plan contributes its monthly price divided by the number of days in that month. Partial days are charged only for the fraction of the local day shared by the plan and the usage window. EUR plans use the exchange rate for each day. For example, a 30 USD November plan costs 7 USD from one Monday at noon to the next. With 14 USD of API-equivalent usage, the factor is 2×.
 
 The running ROI chart shows the cumulative factor growing over time: at each date, all API cost accumulated so far is divided by all subscription cost accumulated so far.
 
@@ -271,7 +266,9 @@ Pairs are discarded when:
 
 A `resetsAt` change only counts as a real rollover when the difference exceeds 60 seconds (eliminates microsecond API jitter). The ratio is considered reliable after 200 % of accumulated 5h usage — until then the card shows "still learning…".
 
-**Multiple accounts:** The ratio is learned per plan tier (`planType`) because the window ratio is a property of the subscription, not the account. Users who switch between multiple Claude accounts (via `claude /login`) retain the learned ratio per tier; all metrics and the history chart always reflect the currently active account. The Claude card displays that account's email address (sourced from the OAuth profile endpoint; redacted in debug logs).
+The ratio is learned per plan tier (`planType`). A moving Codex reset time alone does not count as another used window in history or pressure charts. Usage must also fall, or fall by more than 15 percentage points when the reset time is missing or unchanged. The pressure chart flags observation gaps of at least five hours with no confirmed reset. It counts windows whose peak exceeds 5%.
+
+When an account or plan change is detected, notification comparisons start from the new readings. During a temporary failure the last successful reading stays visible as **Stale**. Its tooltip shows the measurement time when known. A sign-out clears the old reading. Account labels stay anonymous until settings explicitly allow displaying email addresses. Historical usage can cover multiple accounts.
 
 The state is stored in `%USERPROFILE%\.quotabar-win\window-ratio.json` (format version 4; older files are discarded and automatically re-seeded from existing debug logs). On first start the file is built once from available live debug logs. Once the accumulated total exceeds 3000 %, both sums are halved (exponential forgetting) so provider limit changes propagate over time.
 
@@ -300,7 +297,7 @@ QuotaBar optionally writes structured logs to `%USERPROFILE%\.quotabar-win\debug
 | `YYYY-MM-DD.jsonl` | Live events: app start, refresh cycles, snapshots |
 | `YYYY-MM-DD.backfill.jsonl` | Legacy daily aggregates retained as a migration input during the compatibility release |
 
-Provider JSONL files and legacy backfill records are ingestion-only inputs. QuotaBar sanitizes and stores usage events under `%USERPROFILE%\.quotabar-win\usage\events\`, stores quota observations under `%USERPROFILE%\.quotabar-win\quota\`, and serves calculation views from those portable stores. The migration state is exposed to the System tab only as `pending`, `running`, `complete`, or `failed`; its file contents are never included in System data.
+QuotaBar sanitizes and stores usage events under `%USERPROFILE%\.quotabar-win\usage\events\` and quota observations under `%USERPROFILE%\.quotabar-win\quota\`. Legacy backfill records are migration inputs. The System tab shows migration status only. The reader improvements apply to newly processed data. They do not automatically rewrite earlier events or remove old reconciliation entries.
 
 Portable exports include the sanitized usage store, quota snapshots, machine-independent settings, notification state, and a checksum manifest. The privacy boundary explicitly excludes raw provider logs, `auth.json`, `.credentials.json`, machine-specific ingestion state, application logs, caches, and backups.
 
@@ -312,14 +309,9 @@ The automatic backup is private, full, and intended for same-machine recovery. I
 
 ## Comparison with ccusage
 
-| Aspect | QuotaBar | ccusage |
-|---|---|---|
-| Claude deduplication | Yes, on `message.id` | No (counts all streaming snapshots) |
-| Claude output tokens | Typically ~10 % lower | Higher due to missing dedup |
-| Codex token counting | Aligned (< 1 % difference) | Aligned |
-| Gemini / OpenCode | Not supported | Supported |
-| Cost display | API cost + subscription factor | API cost in USD |
-| Time window | 7 d / 30 d / all selectable | Fixed to calendar month / week |
+The reference checks use [ccusage's Claude fixtures](https://github.com/ccusage/ccusage/blob/ec5196c0a7ec35f40584dc910a2d6dcac0ee40b0/rust/crates/ccusage/tests/golden/claude.rs) and [Codex issue 2046](https://github.com/ccusage/ccusage/blob/ec5196c0a7ec35f40584dc910a2d6dcac0ee40b0/rust/crates/ccusage/tests/fixtures/codex/issue_2046.jsonl). The seven-file Claude example yields 58,716 tokens. The marked Codex fork contributes 20,200 tokens. These totals describe those examples only.
+
+For a comparison, match the source files, time zone, interval, model prices and service tier. An archived QuotaBar event may remain after the original log disappears. A rolling interval can also include a different set of requests from a calendar report.
 
 ---
 

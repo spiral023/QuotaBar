@@ -42,6 +42,37 @@ function minutesAround(centerIso: string, hoursEachSide: number): string[] {
 }
 
 describe("report day bucketing across timezones", () => {
+  it.each([
+    ["Europe/Vienna", "2026-10-25T00:15:00Z", "2026-10-25T01:15:00Z", "2026-10-25 02:00", "+02:00", "+01:00"],
+    ["America/New_York", "2026-11-01T05:15:00Z", "2026-11-01T06:15:00Z", "2026-11-01 01:00", "-04:00", "-05:00"],
+    ["Australia/Lord_Howe", "2026-04-04T14:45:00Z", "2026-04-04T15:15:00Z", "2026-04-05 01:00", "+11:00", "+10:30"],
+  ])("separates repeated hours in %s without splitting the day", async (timezone, early, late, hour, first, second) => {
+    const usageEvents = fromClaudeEntries([
+      { ...entry(late), outputTokens: 99 }, { ...entry(early), outputTokens: 9 },
+    ]);
+    const report = (type: "hourly" | "daily", limit?: number) => generateUsageReport({
+      type, provider: "claude", timezone, order: "asc", source: "portable", limit,
+    }, { usageEvents });
+    expect((await report("hourly")).rows.map(r => [r.bucket, r.totalTokens])).toEqual([
+      [hour + " A UTC" + first, 10], [hour + " B UTC" + second, 100],
+    ]);
+    expect((await report("hourly", 1)).totals.totalTokens).toBe(100);
+    expect((await report("daily")).rows.map(r => r.totalTokens)).toEqual([110]);
+  });
+
+  it("uses an exact project name in portable reports for both providers", async () => {
+    const [base] = fromClaudeEntries([entry("2026-10-25T00:15:00Z")]);
+    const result = await generateUsageReport({
+      type: "daily", provider: "all", project: "alpha", timezone: "UTC", source: "portable",
+    }, { usageEvents: [
+      base, { ...base, projectName: "alpha-tools" },
+      { ...base, provider: "codex", source: "codex-log" },
+      { ...base, provider: "codex", source: "codex-log", projectName: "alpha-tools" },
+      { ...base, provider: "codex", source: "codex-log", projectName: "beta", sessionKey: "alpha" },
+    ] });
+    expect(result.rows.map(r => r.totalTokens)).toEqual([2, 2]);
+  });
+
   const transitions = [
     "2026-03-29T01:00:00.000Z", // EU spring forward
     "2026-10-25T01:00:00.000Z", // EU fall back

@@ -31,6 +31,7 @@ import { detectAppVariant } from "./appIdentity";
 import { AsyncResultCache } from "./asyncResultCache";
 import { readDataSourceInfo } from "./dataSourceStatus";
 import type { DebugRecorder } from "./debugRecorder";
+import { nextDateKey, zonedMidnightMs } from "../shared/zonedDate";
 import { configureHttpProxy, getActiveProxyUrl, httpFetch } from "./httpClient";
 import { log } from "./logging";
 import type { ModelsData } from "./modelsData";
@@ -556,8 +557,10 @@ export class DetailsWindowController {
     rendererIpc.handle("models:get", async () => {
       if (!await this.isPortableDataReady()) return PORTABLE_DATA_PREPARING;
       const settings = await loadSettings();
-      return this.modelsDataCache.get("models", () => this.requestAnalyticsWorker({
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return this.modelsDataCache.get(`models:${timeZone}`, () => this.requestAnalyticsWorker({
         task: "models",
+        timeZone,
         settings: analyticsWorkerSettings(settings),
         usageRange: { since: "1970-01-01T00:00:00.000Z", until: new Date().toISOString() },
       }) as Promise<ModelsData>);
@@ -716,41 +719,8 @@ function validTimeZone(candidate: string | undefined): string {
   }
 }
 
-function nextDateKey(dateKey: string): string {
-  const [year, month, day] = dateKey.split("-").map(Number);
-  const next = new Date(Date.UTC(year, month - 1, day + 1));
-  return next.toISOString().slice(0, 10);
-}
-
 function calendarDayDistance(since: string, until: string): number {
   return Math.max(0, Math.round((Date.parse(`${until}T00:00:00.000Z`) - Date.parse(`${since}T00:00:00.000Z`)) / 86_400_000));
-}
-
-function zonedMidnightMs(dateKey: string, timeZone: string): number {
-  const [year, month, day] = dateKey.split("-").map(Number);
-  const targetUtc = Date.UTC(year, month - 1, day);
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  });
-  let candidate = targetUtc;
-  for (let i = 0; i < 4; i++) {
-    const parts = Object.fromEntries(formatter.formatToParts(new Date(candidate)).map((part) => [part.type, part.value]));
-    const representedAsUtc = Date.UTC(
-      Number(parts.year), Number(parts.month) - 1, Number(parts.day),
-      Number(parts.hour), Number(parts.minute), Number(parts.second),
-    );
-    const correction = targetUtc - representedAsUtc;
-    candidate += correction;
-    if (correction === 0) break;
-  }
-  return candidate;
 }
 
 function resolveAnalyticsWindow(costWindow: CostWindow, periodEndMs = Date.now()): { periodStartMs: number; windowDays: number; since: string } {

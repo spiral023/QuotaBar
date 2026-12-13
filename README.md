@@ -215,6 +215,10 @@ Portable export archives are portable across Windows accounts. On import, saved 
 
 The History tab shows per-period cost and token breakdowns served from the portable usage store.
 
+Select a daily bar or date to see which projects, sessions and models contributed to that day's cost. Projects with the same folder name share one group. Account anonymization also hides project names in these details.
+
+An asterisk marks partial pricing. The known amount excludes missing prices, while the token count still includes the affected usage. QuotaBar hides ROI for incomplete totals. See [How QuotaBar calculates tokens and costs](docs/how-quotabar-calculates.md) for calculation rules and historical limitations.
+
 | Capability | Details |
 | --- | --- |
 | Resolution | Hourly · Daily · Weekly · Monthly |

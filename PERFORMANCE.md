@@ -3,7 +3,88 @@
 Langfristiges Register für Performance-Analysen, Messwerte und offene Optimierungen.
 
 Erstanalyse: 2026-09-05
-Last updated: 2026-11-15
+Last updated: 2026-12-13
+
+## Usage readers and reports — 2026-12-13
+
+The local Windows measurements below use Node 22.23.5 and synthetic inputs.
+Run `npm run build` followed by `node --expose-gc tools/benchmark-usage-readers.cjs`.
+The script checks totals and operation counts without imposing timing limits.
+
+### Sequential scans
+
+The live readers now keep pending cache hits available until their turn in the
+scan. If admitting a miss would evict the next pending entry, the caller still
+receives the parsed result without admitting it. File order, fingerprint
+checks and both limits (128 entries and 100,000 array items) remain unchanged.
+Strict ingestion still bypasses this cache.
+
+Each synthetic Codex file contains 700 events. The test visits the same
+ordered set seven times per size and reports the median of the final five
+visits. Times cover file stats, opening streams, parsing and collecting events.
+
+| Files | Streams before → after | Median before → after | Repeat after |
+|---:|---:|---:|---:|
+| 128 | 0 → 0 | 27 → 23 ms | 26 ms |
+| 129 | 129 → 1 | 594 → 31 ms | 34 ms |
+| 192 | 192 → 64 | 886 → 328 ms | 332 ms |
+
+The separate `node --expose-gc tools/benchmark-cache-churn.cjs` workload
+reported 21.29, 21.28, 21.28 and 21.29 MiB of post-GC heap after visiting
+128, 256, 384 and 512 files. The oldest entry was evicted. Resident memory
+reached 99.37 MiB in that process. Large unchanged collections still require
+file stats and rereads beyond capacity. Serving the live cards from a shared
+completed import remains open.
+
+### Pricing and coverage
+
+The live readers group timestamps by pricing model. Each lookup still selects
+the historical rate for each event. The Codex calculation now obtains missing
+models and known costs in one pass. The resolver reuses validated price checksums.
+For 10,000 Codex events across five models with one missing price, a synthetic
+in-memory lookup received 20,000 calls before and five after. These are local
+function calls. The median of five warm runs went from 135 to 13 ms (15 ms on
+repeat), with USD 23.16 and the same missing model in both versions.
+
+### Import ownership and partial days
+
+An in-memory Claude ownership experiment used 300 sources of 100 events each
+and rechecked one source per trial. Against an initial full-length object
+representation, compact 128-bit digest records reduced serialized state
+including event IDs from 10,067,303 to 5,087,303 bytes. Across 30 warm trials
+the median went from 12.83 to 9.68 ms and p95 from 15.01 to 11.70 ms. Retained
+heap above baseline went from 14.62 to 12.48 MiB. This compares two index
+designs. The older release without ownership tracking paid neither index cost.
+
+Daily range selection now requests each clipped day once across all model
+groups. In 24 synthetic comparisons (10,080 events each, Vienna spring and
+autumn transitions, 2/8/16/32 model groups, 7/30/all windows), event counts,
+tokens and costs rounded to micro-USD matched raw filtering. For 32 groups,
+callback counts fell from 64 to 2 with two clipped days and from 32 to 1
+with one clipped day. The test counts callbacks, not physical disk reads.
+
+An hourly check across all 418 time zones returned by this Node runtime
+compared 3,661,680 UTC instants in 2026 to Intl. The local date, hour and
+offset labels agreed. Separate unit cases cover repeated hours in Vienna,
+New York and Lord Howe. Multi-day memory behavior and historical sources
+that predate the ownership index need further evaluation.
+
+### Stability checks
+
+A 55-minute run on the initial fork-reader build started with 129 synthetic
+Codex files and 258 events. Each minute it appended two events and checked
+the live reader, portable store and Vienna daily totals against an independent
+count. All checks passed through 368 events. Immediate repeat imports detected
+zero changed files. The final post-GC heap sample was 7 MiB. An accelerated
+replay of the same 55 updates on the final build also passed. With the other
+tests stopped, that build took 21, 26 and 285 ms (medians for 128, 129 and
+192 files). The pricing benchmark took 15 ms with five lookups.
+
+An isolated Electron run switched filters 60 times with 10,000 synthetic
+events and inspected project and session details. Each check found one active
+chart and the selected provider's data. No renderer errors were observed.
+A separate smoke run with 100,000 synthetic events covered all seven tabs at
+900 × 660 and 750 × 520. These checks do not measure multi-day memory growth.
 
 ## Current status — 2026-11-15
 

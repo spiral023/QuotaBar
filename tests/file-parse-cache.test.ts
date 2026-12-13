@@ -11,6 +11,32 @@ afterEach(async () => {
 });
 
 describe("FileParseCache", () => {
+  it("does not evict the next scan hit to admit a miss at either capacity limit", async () => {
+    await fs.mkdir(tmpRoot, { recursive: true });
+    const files = ["a", "b", "c"].map(name => ({ file: path.join(tmpRoot, name) }));
+    for (const { file } of files) await fs.writeFile(file, "fixture");
+    for (const cache of [new FileParseCache<number[]>(2), new FileParseCache<number[]>(10, 4)]) {
+      const scan = async () => {
+        const get = cache.startScan(files);
+        const opened: string[] = [];
+        for (const { file } of files) {
+          expect(await get(file, async () => {
+            opened.push(path.basename(file));
+            return [1, 2];
+          })).toEqual([1, 2]);
+          expect(cache.size).toBeLessThanOrEqual(2);
+        }
+        return opened;
+      };
+      expect(await scan()).toEqual(["a", "b", "c"]);
+      expect(await scan()).toEqual(["a"]);
+      expect(await scan()).toEqual(["a"]);
+      await fs.appendFile(files[1].file, "changed");
+      expect(await scan()).toEqual(["a", "b"]);
+      expect(await scan()).toEqual(["a"]);
+    }
+  });
+
   it("evicts the least recently used file while retaining hot entries", async () => {
     await fs.mkdir(tmpRoot, { recursive: true });
     const files = ["a", "b", "c"].map(name => path.join(tmpRoot, name));

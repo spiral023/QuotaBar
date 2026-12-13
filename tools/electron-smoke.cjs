@@ -38,7 +38,102 @@ delete process.env.ELECTRON_RUN_AS_NODE;
         await page.click(`#tab-${tab}`);
         await page.waitForFunction(() => !document.body.innerText.includes('Preparing data'));
         process.stdout.write(`Checked tab ${tab} at ${width}\n`);
-        if (tab === 'analytics') await page.waitForSelector('#an-line-canvas');
+        if (tab === 'live') {
+          await page.waitForSelector('#content .prov-account');
+          assert.equal(await page.locator('#content .prov-account').count(), 2);
+          assert.equal(await page.locator('#content').evaluate(el => el.outerHTML.includes('@example.invalid')), false);
+          const costs = page.locator('#content .b-cost');
+          assert.deepEqual((await costs.allTextContents()).sort(), ['$1.00 · Partial pricing', 'Pricing unavailable']);
+          await costs.first().focus();
+          await page.waitForFunction(() => document.getElementById('qb-portal-tip')?.textContent.includes('fixture-unpriced'));
+          await costs.first().blur();
+          const cached = page.locator('#content .b-stale[data-tip^="Last successful reading"]');
+          await cached.focus();
+          await page.waitForFunction(() => document.getElementById('qb-portal-tip')?.textContent.includes('Last successful reading'));
+          await cached.blur();
+          await page.waitForFunction(() => document.getElementById('qs-api-cost-lbl')?.textContent === 'Partial pricing');
+          assert.equal(await page.textContent('#qs-roi'), '—');
+          assert.match(await page.getAttribute('#qs-api-cost-tip', 'data-tip'), /30 local calendar days/);
+          await page.locator('#content .b-window').first().focus();
+          await page.waitForFunction(() => document.getElementById('qb-portal-tip')?.textContent.includes('720 hours'));
+          await page.locator('#content .b-window').first().blur();
+          assert.doesNotMatch(await page.textContent('#top-models-body'), /fixture-unpriced/);
+        }
+        if (tab === 'analytics') {
+          await page.waitForSelector('#an-line-canvas');
+          await page.waitForFunction(() => document.getElementById('an-donut-center')?.textContent.includes('Partial pricing'));
+          assert.doesNotMatch(await page.textContent('#an-top-models-body'), /fixture-unpriced/);
+          const roi = page.locator('#an-ctype-pills [data-ctype="roi"]');
+          assert.equal(await roi.isDisabled(), true);
+          await page.click('#an-provider-pills [data-prov="claude"]');
+          assert.equal(await roi.isEnabled(), true);
+          await roi.click();
+          await page.click('#an-provider-pills [data-prov="all"]');
+          assert.equal(await roi.isDisabled(), true);
+          assert.match(await page.textContent('#an-line-title'), /PARTIAL PRICING/);
+        }
+        if (tab === 'history') {
+          await page.waitForFunction(() => document.getElementById('hr-results')?.textContent.includes('Partial pricing'));
+          assert.match(await page.textContent('.hr-foot-total .cost-cell'), /\*$/);
+          await page.click('#hr-token-type-row [data-ttype="cache"]');
+          const sumCache = await page.evaluate(() => {
+            const chart = Chart.getChart(document.getElementById('hr-bar-canvas'));
+            return chart.data.datasets.flatMap(d => d.data).reduce((sum, n) => sum + n, 0);
+          });
+          const totals = await page.locator('#hr-results [data-ccreate]').evaluate(el => ({
+            reads: Number(el.dataset.cread), writes: Number(el.dataset.ccreate),
+          }));
+          assert.ok(totals.reads > 0 && totals.writes > 0);
+          assert.equal(sumCache, totals.reads + totals.writes);
+          await page.locator('#hr-kpi-tokens').focus();
+          await page.waitForFunction(() => document.getElementById('qb-portal-tip')?.textContent.includes('Cache Create'));
+          await page.locator('#hr-kpi-tokens').blur();
+          await page.click('#hr-token-type-row [data-ttype="output"]');
+          await page.waitForFunction(() => {
+            const chart = Chart.getChart(document.getElementById('hr-bar-canvas'));
+            return chart && chart.getDatasetMeta(0).data.some(bar => bar.height > 4);
+          });
+          const point = await page.evaluate(() => {
+            const chart = Chart.getChart(document.getElementById('hr-bar-canvas'));
+            const bars = chart.getDatasetMeta(0).data;
+            const tallest = bars.reduce((a, b) => a.height > b.height ? a : b);
+            return { ...tallest.getCenterPoint(), day: chart.data.labels[bars.indexOf(tallest)] };
+          });
+          await page.locator('#hr-bar-canvas').click({ position: { x: point.x, y: point.y } });
+          await page.waitForSelector('#hr-day .hr-project');
+          assert.ok((await page.textContent('#hr-day .hr-section-title')).includes(point.day));
+          assert.doesNotMatch(await page.innerHTML('#hr-day'), /private-alpha|private-beta|synthetic-/);
+          assert.match(await page.textContent('#hr-day'), /Project 1/);
+          const project = page.locator('.hr-project').first();
+          if (!await project.evaluate(el => el.open)) await project.locator(':scope > summary').click();
+          const session = page.locator('.hr-session > summary').first();
+          await session.focus();
+          await session.press('Enter');
+          await page.waitForSelector('.hr-day-model');
+          await page.locator('#hr-day').evaluate(el => el.scrollIntoView({ block: 'center' }));
+          await page.screenshot({ animations: 'disabled', path: path.join(output, `${width}-projects.png`) });
+          await page.click('.hr-day-close');
+          const date = page.locator('.hr-day-link').first();
+          await date.press('Enter');
+          await page.waitForSelector('#hr-day .hr-project');
+          await page.click('.hr-day-close');
+          assert.equal(await date.evaluate(el => el === document.activeElement), true);
+          await page.locator('#hr-kpi-tokens').evaluate(el => el.scrollIntoView({ block: 'start' }));
+        }
+        if (tab === 'models') {
+          await page.waitForSelector('#mod-table caption');
+          assert.match(await page.textContent('#mod-table caption'), /Partial pricing/);
+          assert.match(await page.textContent('#mod-table .mod-total'), /\*\s*—/);
+          assert.match(await page.textContent('#mod-cost-section'), /Partial pricing/);
+          for (const [key, title] of [['codingAgent', 'CODING AGENT'], ['intelligence', 'INTELLIGENCE']]) {
+            await page.click(`[data-benchmark-index="${key}"]`);
+            assert.equal(await page.textContent('#mod-scatter-title'), `COST vs. ${title} INDEX`);
+            assert.equal(await page.isVisible('#mod-scatter-canvas'), true);
+            assert.equal(await page.isVisible('#mod-scatter-empty'), false);
+            assert.equal(await page.locator('.mod-scatter-head').evaluate(el => el.scrollWidth > el.clientWidth), false);
+          }
+          await page.locator('#mod-scatter-title').evaluate(el => el.closest('.an-section').scrollIntoView());
+        }
         if (tab === 'system') await page.waitForSelector('#sys-export-portable-data');
         await page.screenshot({ animations: 'disabled', path: path.join(output, `${width}-${tab}.png`) });
       }

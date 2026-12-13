@@ -87,7 +87,7 @@
   }
 
   function _bucketLabel(dateStr, agg) {
-    if (agg === 'hourly') return dateStr.slice(11, 16); // "HH:00"
+    if (agg === 'hourly') return dateStr.slice(11);
     const d = new Date(dateStr + 'T00:00:00Z');
     if (agg === 'monthly') return d.toLocaleDateString('en-US', { month: 'short', year: '2-digit', timeZone: 'UTC' });
     if (agg === 'weekly') return 'W' + _isoWeekNum(dateStr);

@@ -3,18 +3,20 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Settings } from "../config/settings";
 import { defaultSettings } from "../config/settings";
-import { normalizeModelName, isIgnoredModel } from "../shared/modelNames";
+import { normalizeModelName, isIgnoredModel, modelFamilyKey } from "../shared/modelNames";
 import { getSharedUsageStore, PortableUsageStore } from "../portable/usageStore";
 import type { PortableUsageEvent } from "../portable/types";
 import { isNeutralInternalMarker } from "../portable/eventAdapters";
+import { lacksStoredPrice } from "../pricing/stored-cost";
 
 export interface ModelDay {
-  date: string; // YYYY-MM-DD (UTC)
+  partialPricing?: boolean;
+  date: string; // YYYY-MM-DD in the selected report timezone
   provider: "claude" | "codex";
   model: string; // normalisiert
   inputTokens: number;
   outputTokens: number;
-  cacheCreationTokens: number; // Codex: immer 0
+  cacheCreationTokens: number;
   cacheReadTokens: number;
   totalTokens: number;
   costUSD: number;
@@ -52,6 +54,7 @@ export interface ModelsData {
 }
 
 export interface ModelsDataDeps {
+  timeZone?: string;
   settings?: Settings;
   usageEvents?: PortableUsageEvent[];
   usageStore?: PortableUsageStore;
@@ -68,21 +71,22 @@ export async function buildModelsData(deps: ModelsDataDeps = {}): Promise<Models
     since: "1970-01-01T00:00:00.000Z",
     until: new Date().toISOString(),
   };
+  const zone = deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const rollups = deps.usageEvents !== undefined
-    ? aggregateDaily(deps.usageEvents, "UTC")
-    : await (deps.usageStore ?? getSharedUsageStore()).readDaily("UTC", usageRange);
-  const events = rollups.map((row) => row.rawEvent);
+    ? aggregateDaily(deps.usageEvents, zone)
+    : await (deps.usageStore ?? getSharedUsageStore()).readDaily(zone, usageRange);
 
   const dayMap = new Map<string, ModelDay>();
-  for (const event of events) {
+  for (const { day, rawEvent: event } of rollups) {
     if (isNeutralInternalMarker(event)) continue;
-    addDay(dayMap, event.occurredAt.slice(0, 10), event.provider, event.model, {
+    addDay(dayMap, day, event.provider, event.model, {
       inputTokens: event.inputTokens,
       outputTokens: event.outputTokens,
       cacheCreationTokens: event.cacheCreationTokens,
       cacheReadTokens: event.cacheReadTokens,
       totalTokens: event.inputTokens + event.outputTokens + event.cacheCreationTokens + event.cacheReadTokens,
       costUSD: storedCost(event),
+      ...(lacksStoredPrice(event) ? { partialPricing: true } : {}),
       inputCostUSD: event.inputCostUSD ?? 0,
       outputCostUSD: event.outputCostUSD ?? 0,
       cacheCreationCostUSD: event.cacheCreationCostUSD ?? 0,
@@ -94,6 +98,13 @@ export async function buildModelsData(deps: ModelsDataDeps = {}): Promise<Models
     .sort((a, b) => a.date.localeCompare(b.date) || a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model));
 
   const { benchmarks, benchmarksAsOf, benchmarkIndexes } = await readBenchmarks(deps.benchmarksFile ?? DEFAULT_BENCHMARKS_FILE);
+  // Match provider-qualified IDs without changing usage groups or pricing keys.
+  for (const model of new Set(days.map(day => day.model))) {
+    const key = benchmarkModelKey(model);
+    for (const { scores } of Object.values(benchmarkIndexes)) {
+      if (scores[model] === undefined && typeof scores[key] === "number") scores[model] = scores[key];
+    }
+  }
   const pricing = collectPricing(rollups);
 
   return {
@@ -101,6 +112,19 @@ export async function buildModelsData(deps: ModelsDataDeps = {}): Promise<Models
     minModelTokenSharePct: settings.minModelTokenSharePct,
     generatedAt: new Date().toISOString(),
   };
+}
+
+function benchmarkModelKey(model: string): string {
+  const key = model.trim().toLowerCase()
+    .replace(/^(?:ollama|ollama_chat|lmstudio|lm_studio|llamacpp|vllm|local|hf|huggingface|openrouter|together_ai|deepinfra|nebius|groq)\//, "")
+    .replace(/^(?:qwen|qwencloud|dashscope|google|gemini|vertex_ai|deepseek(?:-ai)?|moonshotai|moonshot|mistralai|mistral|nvidia|minimax(?:ai)?|z-ai|zai|zai-org|openai|anthropic|xai)\//, "")
+    .replace(/\.gguf$/, "")
+    .replace(/[-:]i?q[2-8](?:[_-][0-9kmsl]+)*$/, "")
+    .replace(/-gguf$/, "")
+    .replace(/[ _]+/g, "-")
+    .replace(/^qwen-?4[:-]35b(?:-a3b)?$/, "qwen4-35b-a3b")
+    .replace(/^(claude-\w+-\d+)\.(\d+)$/, "$1-$2");
+  return modelFamilyKey(key);
 }
 
 type DayTotals = Omit<ModelDay, "date" | "provider" | "model">;
@@ -112,8 +136,8 @@ function addDay(
   rawModel: string,
   totals: DayTotals,
 ): void {
-  if (isIgnoredModel(rawModel)) return;
-  const model = normalizeModelName(rawModel);
+  if (rawModel === "<synthetic>") return;
+  const model = isIgnoredModel(rawModel) ? "Unknown model" : normalizeModelName(rawModel);
   const key = `${date}\0${provider}\0${model}`;
   const existing = map.get(key);
   if (existing) {
@@ -123,6 +147,7 @@ function addDay(
     existing.cacheReadTokens += totals.cacheReadTokens;
     existing.totalTokens += totals.totalTokens;
     existing.costUSD += totals.costUSD;
+    if (totals.partialPricing) existing.partialPricing = true;
     existing.inputCostUSD += totals.inputCostUSD;
     existing.outputCostUSD += totals.outputCostUSD;
     existing.cacheCreationCostUSD += totals.cacheCreationCostUSD;

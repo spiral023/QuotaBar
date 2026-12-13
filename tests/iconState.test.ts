@@ -51,12 +51,12 @@ describe("buildIconState", () => {
     expect(state.bars).toEqual([{ provider: "codex", usedPercent: 30, isStale: false }]);
   });
 
-  it("prefers the fiveHour window when both fiveHour and weekly are present", () => {
+  it("shows a more restrictive weekly window even when a five-hour window exists", () => {
     const state = buildIconState([snap("codex", "ok", [
       { name: "fiveHour", usedPercent: 25 },
       { name: "weekly", usedPercent: 80 },
     ])]);
-    expect(state.bars).toEqual([{ provider: "codex", usedPercent: 25, isStale: false }]);
+    expect(state.bars).toEqual([{ provider: "codex", usedPercent: 80, isStale: false }]);
   });
 
   it("sets hasError=true when any snapshot is stale", () => {

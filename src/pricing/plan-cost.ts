@@ -1,12 +1,8 @@
 import type { PlanPeriod } from "../config/settings";
 import type { FxLookup } from "./fx-fetcher";
+import { nextDateKey, zonedMidnightMs } from "../shared/zonedDate";
 
-const DAY_MS = 86_400_000;
-
-function localDayBounds(day: string): { start: number; end: number } {
-  const start = new Date(`${day}T00:00:00`).getTime(); // lokale Mitternacht
-  return { start, end: start + DAY_MS };
-}
+export interface BillingInterval { startMs: number; endMs: number }
 
 function daysInLocalMonth(day: string): number {
   const date = new Date(`${day}T00:00:00`);
@@ -14,26 +10,24 @@ function daysInLocalMonth(day: string): number {
   return new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
 }
 
-// Anteil des Tages [start,end), in dem [from,to) aktiv ist (0..1).
-function activeFraction(plan: PlanPeriod, dayStart: number, dayEnd: number): number {
-  const from = new Date(plan.startsAt).getTime();
-  const to = plan.endsAt ? new Date(plan.endsAt).getTime() : Number.POSITIVE_INFINITY;
-  const lo = Math.max(from, dayStart);
-  const hi = Math.min(to, dayEnd);
-  if (hi <= lo) return 0;
-  return (hi - lo) / DAY_MS;
-}
-
 export function dailySubCostUSD(
   plans: PlanPeriod[], provider: "claude" | "codex", day: string, fx: FxLookup,
+  interval?: BillingInterval, timeZone?: string,
 ): number {
-  const { start, end } = localDayBounds(day);
+  if (plans.length === 0) return 0;
+  const tomorrow = nextDateKey(day);
+  const start = timeZone ? zonedMidnightMs(day, timeZone) : Date.parse(`${day}T00:00:00`);
+  const end = timeZone ? zonedMidnightMs(tomorrow, timeZone) : Date.parse(`${tomorrow}T00:00:00`);
+  const since = Math.max(start, interval?.startMs ?? start);
+  const until = Math.min(end, interval?.endMs ?? end);
+  if (until <= since) return 0;
   let sum = 0;
   for (const p of plans) {
     if (p.provider !== provider) continue;
-    const frac = activeFraction(p, start, end);
-    if (frac <= 0) continue;
-    const perDay = (p.amount / daysInLocalMonth(day)) * frac;
+    const from = Math.max(since, Date.parse(p.startsAt));
+    const to = p.endsAt ? Math.min(until, Date.parse(p.endsAt)) : until;
+    if (to <= from) continue;
+    const perDay = (p.amount / daysInLocalMonth(day)) * ((to - from) / (end - start));
     sum += p.currency === "EUR" ? perDay * fx.rate("EURUSD", day).value : perDay;
   }
   return sum;
@@ -42,10 +36,12 @@ export function dailySubCostUSD(
 export function periodSubCostUSD(
   plans: PlanPeriod[], provider: "claude" | "codex",
   sinceDay: string, untilDay: string, fx: FxLookup,
+  interval?: BillingInterval,
 ): number {
+  if (plans.length === 0) return 0;
   let sum = 0;
   for (const day of eachLocalDay(sinceDay, untilDay)) {
-    sum += dailySubCostUSD(plans, provider, day, fx);
+    sum += dailySubCostUSD(plans, provider, day, fx, interval);
   }
   return sum;
 }

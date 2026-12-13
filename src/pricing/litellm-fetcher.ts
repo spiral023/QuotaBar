@@ -5,6 +5,7 @@ import { httpFetch } from "../main/httpClient";
 import { log } from "../main/logging";
 import { recordDataSourceStatus } from "../main/dataSourceStatus";
 import { getLiteLLMModelPricesPath } from "../config/paths";
+import { modelFamilyKey } from "../shared/modelNames";
 
 export type { ModelPricing };
 
@@ -28,7 +29,76 @@ const SONNET_4_PRICING: ModelPricing = {
   cache_read_input_token_cost: 3e-7,
 };
 
+function perMillion(input: number, output: number, read: number, write?: number): ModelPricing {
+  return {
+    input_cost_per_token: input / 1e6,
+    output_cost_per_token: output / 1e6,
+    cache_read_input_token_cost: read / 1e6,
+    ...(write === undefined ? {} : { cache_creation_input_token_cost: write / 1e6 }),
+  };
+}
+
+// Standard USD rates from LiteLLM, 2026-12-12. Match only known IDs and
+// provider routes so a partial name cannot silently select a paid variant.
+const STANDARD_RATES: Record<string, ModelPricing> = {
+  "gpt-5.6": perMillion(5, 30, .5, 6.25),
+  "gpt-5.6-sol": perMillion(5, 30, .5, 6.25),
+  "gpt-5.6-terra": perMillion(2, 12, .2, 2.5),
+  "gpt-5.6-luna": perMillion(.2, 1.2, .02, .25),
+  "gpt-6-astra": perMillion(10, 50, 1, 12.5),
+  "gpt-6-sol": perMillion(2, 10, .2, 2.5),
+  "gpt-6-luna": perMillion(.1, .5, .01, .125),
+  "gpt-6.1-sol": perMillion(2, 10, .1, 2.5),
+  "gpt-6.1-terra": perMillion(1, 5, .05, 1.25),
+  "gpt-6.2-astra": perMillion(8, 40, .4, 10),
+  "gpt-6.2-sol": perMillion(2, 10, .1, 2.5),
+  "gpt-6.3-astra": perMillion(8, 40, .4, 10),
+  "gemini-4-neon": perMillion(3, 15, .15),
+  "gemini-4-carbon": perMillion(4, 20, .2),
+  "gemini-4-argon": perMillion(4, 20, .2),
+  "gemini-4-hydrogen": perMillion(1.5, 7.5, .075),
+  "gemini-3.8-flash": perMillion(.75, 3.75, .075),
+  "gemini-3.5-flash-lite": perMillion(.3, 2.5, .03),
+  "gemini-3.1-flash-lite": perMillion(.25, 1.5, .025),
+  // QwenCloud international, 5-minute writes: https://docs.qwencloud.com/models/qwen4-35b-a3b
+  "qwen4-35b-a3b": perMillion(.06, .36, .003, .075),
+  "qwen4-max": perMillion(1.5, 4.5, .075, 1.875),
+  "qwen3.8-max": perMillion(2, 6, .25),
+  "kimi-k3.1-pro": perMillion(2, 10, .2, 2),
+  "kimi-k3": perMillion(3, 15, .3, 3),
+  "glm-5.4": perMillion(1.4, 4.4, .26),
+  "glm-5.3": perMillion(1.4, 4.4, .26),
+  "glm-5.3-flash": perMillion(.15, .5, .03),
+  "grok-4.7": perMillion(2, 6, .5),
+  "mistral-large-4": perMillion(.7, 2.1, .07),
+  "minimax-m3": perMillion(.3, 1.2, .06),
+  "minimax-m3.1-flash": perMillion(.15, .6, .015),
+  "opencode_go/minimax-m4": perMillion(.8, 3.1, .05),
+  "deepinfra/qwen/qwen3.8-27b": perMillion(.4, 3, .04),
+  "dashscope/deepseek-v4-pro-0813": perMillion(1.32, 3.96, .132),
+  "dashscope/deepseek-v4.1-flash-1017": perMillion(.3, 1.2, .006),
+  "deepinfra/deepseek-ai/deepseek-v4.1-flash-1017": perMillion(.14, .42, .0042),
+};
+
+// Prefer the native provider's live entry over a bare fallback when available.
+const NATIVE_ROUTES: Record<string, string[]> = {
+  gpt: ["openai"],
+  gemini: ["gemini", "google", "vertex_ai"],
+  qwen: ["dashscope", "qwencloud"],
+  kimi: ["moonshot"],
+  glm: ["zai"],
+  grok: ["xai"],
+  mistral: ["mistral"],
+  minimax: ["minimax"],
+};
+
+function nativeRoutes(model: string): string[] {
+  const family = model.match(/^[a-z]+/)?.[0] ?? "";
+  return Object.hasOwn(NATIVE_ROUTES, family) ? NATIVE_ROUTES[family] : [];
+}
+
 const FALLBACK_PRICES: Record<string, ModelPricing> = {
+  ...STANDARD_RATES,
   "claude-opus-4": {
     input_cost_per_token: 1.5e-5,
     output_cost_per_token: 7.5e-5,
@@ -213,14 +283,20 @@ export class LiteLLMFetcher {
 
   private lookup(modelName: string, pricing: Map<string, ModelPricing>): ModelPricing | null {
     if (pricing.has(modelName)) return pricing.get(modelName)!;
+    const lower = modelName.trim().toLowerCase();
+    if (/^(?:local|ollama|ollama_chat|lmstudio|lm_studio|llamacpp|vllm)\/|\.gguf$|[-:]i?q[2-8](?:[_-][0-9kmsl]+)*$/.test(lower)) return null;
+    if (pricing.has(lower)) return pricing.get(lower)!;
+    const [route, id] = lower.split("/");
+    const key = modelFamilyKey(id && lower === route + "/" + id && nativeRoutes(id).includes(route) ? id : lower);
+    if (Object.hasOwn(STANDARD_RATES, key)) return pricing.get(key)!;
     for (const prefix of ["openai/", "azure/", "openrouter/openai/", "anthropic/", "claude-3-5-", "claude-3-", "claude-"]) {
       const key = `${prefix}${modelName}`;
       if (pricing.has(key)) return pricing.get(key)!;
     }
-    const lower = modelName.toLowerCase();
     if (lower.length < 5) return null;
     const matches: ModelPricing[] = [];
     for (const [key, value] of pricing) {
+      if (value === STANDARD_RATES[key]) continue;
       const k = key.toLowerCase();
       if (containsSameVersion(lower, k) || containsSameVersion(k, lower)) matches.push(value);
     }
@@ -262,7 +338,11 @@ function buildPricingMap(json: Record<string, unknown>): Map<string, ModelPricin
     }
   }
   for (const [key, value] of Object.entries(FALLBACK_PRICES)) {
-    if (!map.has(key)) map.set(key, value);
+    if (map.has(key)) continue;
+    const liveKey = Object.hasOwn(STANDARD_RATES, key)
+      ? nativeRoutes(key).map(route => route + "/" + key).find(candidate => map.has(candidate))
+      : undefined;
+    map.set(key, liveKey ? map.get(liveKey)! : value);
   }
   return map;
 }

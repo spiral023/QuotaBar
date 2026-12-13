@@ -116,6 +116,25 @@ describe("normalizeSettings includes notifications", () => {
 // ── Rule 1: Confirmed limit reset ─────────────────────────────────────────
 
 describe("rule: confirmedReset", () => {
+  it("seeds a new account without firing a reset, including across cached startup and failed polls", () => {
+    const engine = new NotificationEngine();
+    for (const offline of [false, true]) {
+      const state = new NotificationStateStore();
+      const cached = { ...snap("codex", [{ name: "weekly", usedPercent: 99 }], "stale"),
+        identity: { accountId: "old-account" } };
+      const fresh = { ...snap("codex", [{ name: "weekly", usedPercent: 1 }]),
+        identity: { accountId: "new-account" } };
+      state.setLastPercent("codex", "weekly", 99);
+      const error = snap("codex", [], "error");
+      if (offline) engine.evaluate(ctx([error], [cached]), state);
+      expect(engine.evaluate(ctx([fresh], [offline ? error : cached]), state)).toEqual([]);
+      expect(state.getLastPercent("codex", "weekly")).toBe(1);
+      expect(JSON.stringify(state.serialize())).not.toContain("account");
+      const high = { ...fresh, windows: cached.windows };
+      expect(engine.evaluate(ctx([high], [fresh]), state).length).toBeGreaterThan(0);
+    }
+  });
+
   let engine: NotificationEngine;
   let state: NotificationStateStore;
 

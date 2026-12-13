@@ -10,8 +10,8 @@ import { calculateCostBreakdown, sumBreakdown, ZERO_BREAKDOWN } from "../pricing
 import { HistoricalPricingResolver } from "../pricing/historical-pricing-resolver";
 import { readClaudeUsageEntriesForPeriod, type ClaudeUsageEntry } from "../pricing/jsonl-reader";
 import { LiteLLMFetcher } from "../pricing/litellm-fetcher";
-import { reconcileStoredCost } from "../pricing/stored-cost";
-import { dateParts } from "../shared/zonedDate";
+import { lacksStoredPrice, reconcileStoredCost } from "../pricing/stored-cost";
+import { dateParts, zonedHourKey } from "../shared/zonedDate";
 import { readBackfillDayRecords } from "./backfill-reader";
 import type { BackfillDayRecord, BackfillPerModelEntry, CostComponents, CostMode, ModelBreakdown, ReportRequest, ReportResult, ReportRow, ReportTotals } from "./types";
 
@@ -155,6 +155,7 @@ async function buildClaudeRows(
     rows.push({
       bucket: request.type === "session" ? localDate(lastActivity ?? list[0].timestamp, request.timezone) : bucket,
       provider: "claude",
+      ...(useStoredCosts && list.some(lacksStoredPrice) ? { partialPricing: true } : {}),
       ...(project ? { project } : request.type === "session" || request.project ? { project: list[0].project } : {}),
       ...(request.type === "session" ? { session: list[0].session } : {}),
       ...(lastActivity ? { lastActivity } : {}),
@@ -174,7 +175,9 @@ async function buildCodexRows(
   useStoredCosts: boolean,
 ): Promise<ReportRow[]> {
   const filtered = request.project
-    ? events.filter((event) => event.directory.includes(request.project!) || event.session.includes(request.project!))
+    ? events.filter((event) => useStoredCosts
+      ? event.directory === request.project
+      : event.directory.includes(request.project!) || event.session.includes(request.project!))
     : events;
   const dated = filtered.filter((event) => entryInDateRange(event.timestamp, request.timezone, request.since, request.until));
   const buckets = new Map<string, CodexTokenEvent[]>();
@@ -199,6 +202,7 @@ async function buildCodexRows(
     rows.push({
       bucket: request.type === "session" ? localDate(lastActivity ?? list[0].timestamp, request.timezone) : bucket,
       provider: "codex",
+      ...(useStoredCosts && list.some(lacksStoredPrice) ? { partialPricing: true } : {}),
       ...(directory ? { directory } : request.type === "session" ? { directory: list[0].directory } : {}),
       ...(request.type === "session" ? { session: list[0].session } : {}),
       ...(lastActivity ? { lastActivity } : {}),
@@ -335,6 +339,7 @@ async function costClaudeEntries(
         input_tokens: entry.inputTokens,
         output_tokens: entry.outputTokens,
         cache_creation_input_tokens: entry.cacheCreationTokens,
+        speed: entry.speed,
         cache_read_input_tokens: entry.cacheReadTokens,
       }, pricing) : ZERO_BREAKDOWN;
       costUSD += sumBreakdown(entryComponents);
@@ -345,7 +350,8 @@ async function costClaudeEntries(
         cacheReadCostUSD: components.cacheReadCostUSD + entryComponents.cacheReadCostUSD,
       };
     }
-    return { model, ...totals, costUSD, ...components };
+    return { model, ...totals, costUSD, ...components,
+      ...(useStoredCosts && list.some(lacksStoredPrice) ? { partialPricing: true } : {}) };
   }));
   return { totals: sumBreakdowns(breakdowns), breakdowns };
 }
@@ -366,9 +372,9 @@ async function costCodexBreakdowns(
     const totals = list.reduce((acc, event) => ({
       // INPUT shows uncached tokens only (input − cached), consistent with the
       // Claude reader and the live-tab path in subscription-factor.ts.
-      inputTokens: acc.inputTokens + Math.max(0, event.inputTokens - event.cachedInputTokens),
+      inputTokens: acc.inputTokens + Math.max(0, event.inputTokens - event.cachedInputTokens - (event.cacheCreationTokens ?? 0)),
       outputTokens: acc.outputTokens + event.outputTokens,
-      cacheCreationTokens: acc.cacheCreationTokens,
+      cacheCreationTokens: acc.cacheCreationTokens + (event.cacheCreationTokens ?? 0),
       cacheReadTokens: acc.cacheReadTokens + event.cachedInputTokens,
       totalTokens: acc.totalTokens + event.totalTokens,
       costUSD: 0,
@@ -381,6 +387,7 @@ async function costCodexBreakdowns(
       model,
       ...totals,
       costUSD: storedCosts ? storedCosts.reduce((sum, stored) => sum + stored.costUSD, 0) : sumBreakdown(c),
+      ...(useStoredCosts && list.some(lacksStoredPrice) ? { partialPricing: true } : {}),
       ...c,
     };
   }));
@@ -447,36 +454,10 @@ function bucketFor(timestamp: string, type: string, timezone: string): string {
   const date = new Date(timestamp);
   if (type === "monthly") return localDate(timestamp, timezone).slice(0, 7);
   if (type === "weekly") return isoWeekBucket(date, timezone);
-  if (type === "hourly") return localHour(timestamp, timezone);
+  if (type === "hourly") return zonedHourKey(date, timezone);
   return localDate(timestamp, timezone);
 }
 
-const hourFormatters = new Map<string, Intl.DateTimeFormat>();
-
-function hourFormatterFor(timezone: string): Intl.DateTimeFormat {
-  let fmt = hourFormatters.get(timezone);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat("en-CA", {
-      timeZone: timezone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      hour12: false,
-    });
-    hourFormatters.set(timezone, fmt);
-  }
-  return fmt;
-}
-
-function localHour(timestamp: string, timezone: string): string {
-  const parts = hourFormatterFor(timezone).formatToParts(new Date(timestamp));
-  const y = parts.find(p => p.type === "year")?.value  ?? "0000";
-  const m = parts.find(p => p.type === "month")?.value ?? "01";
-  const d = parts.find(p => p.type === "day")?.value   ?? "01";
-  const h = parts.find(p => p.type === "hour")?.value  ?? "00";
-  return `${y}-${m}-${d} ${pad(Number(h))}:00`;
-}
 
 function localDate(timestamp: string, timezone: string): string {
   const parts = dateParts(new Date(timestamp), timezone);

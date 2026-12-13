@@ -128,6 +128,7 @@ describe("portable renderer preparing behavior", () => {
     h.QB.weeklyBudgetChart = (_context: unknown, _series: unknown, _forecast: unknown, resetsAt: string) => { chartResets.push(resetsAt); return { destroy() {} }; };
     h.run(path.join(renderer, "shared", "ipc.js")); h.run(path.join(renderer, "tabs", "live.js"));
     const snapshot = (email: string, resetsAt: string) => [{ provider: "claude", status: "ok", identity: { email }, windows: [{ name: "weekly", usedPercent: 10, resetsAt }], windowBudget: { learning: false, windowsPerWeek: 2, usedWindows: .2, remainingWindows: 1.8 } }];
+    h.QB.settings = { anonymizeAccounts: false };
     h.QB.renderLive(snapshot("old@example.com", "2026-07-20T00:00:00.000Z")); await flush();
     expect(h.timers.pendingCount()).toBe(1);
     h.QB.renderLive(snapshot("new@example.com", "2026-07-21T00:00:00.000Z")); await flush();

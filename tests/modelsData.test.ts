@@ -10,14 +10,34 @@ const settings = { ...defaultSettings, pricingOfflineMode: true };
 const benchmarksFile = path.join(__dirname, "..", "src", "config", "model-benchmarks.json");
 
 describe("buildModelsData portable aggregation", () => {
+  it("matches qualified model names without inventing missing coding scores", async () => {
+    const models = [
+      "Qwen/Qwen4-35B-A3B", "qwen4-35b", "google/gemini-4-neon", "qwen4-35b-custom",
+      "lmstudio/Qwen4-35B-A3B-Q4_K_M.gguf", "ollama/qwen4:35b", "Qwen 4 35B",
+      "qwen3.8-max", "dashscope/qwen3.8-max-0902", "qwen3.8-max-2026-09-02", "qwen3.8-max-1201",
+      "openrouter/z-ai/glm-5.4", "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    ];
+    const usageEvents = fromCodexEvents(models.map(model => ({
+      timestamp: "2026-01-02T08:00:00.000Z", model, isFallback: false, session: model, directory: ".",
+      inputTokens: 20, cachedInputTokens: 4, outputTokens: 5, reasoningOutputTokens: 2, totalTokens: 25, costUSD: .8,
+    })));
+    const data = await buildModelsData({ settings, usageEvents, benchmarksFile });
+    expect(models.map(model => data.benchmarks[model])).toEqual([
+      24, 24, 61, undefined, 24, 24, 24, 34, 34, 34, undefined, 39, 31,
+    ]);
+    expect(models.map(model => data.benchmarkIndexes.codingAgent.scores[model])).toEqual([
+      undefined, undefined, 59, undefined, undefined, undefined, undefined, 33, 33, 33, undefined, undefined, 37,
+    ]);
+  });
+
   it("reads an explicitly bounded portable range and never needs provider history", async () => {
     const store = new PortableUsageStore("unused");
     const read = vi.spyOn(store, "readDaily").mockResolvedValue([]);
     await buildModelsData({ settings, usageStore: store, usageRange: { since: "2026-01-01T00:00:00.000Z", until: "2026-01-31T23:59:59.999Z" }, benchmarksFile });
-    expect(read).toHaveBeenCalledWith("UTC", { since: "2026-01-01T00:00:00.000Z", until: "2026-01-31T23:59:59.999Z" });
+    expect(read).toHaveBeenCalledWith(Intl.DateTimeFormat().resolvedOptions().timeZone, { since: "2026-01-01T00:00:00.000Z", until: "2026-01-31T23:59:59.999Z" });
   });
 
-  it("normalizes models, filters internal models and sorts UTC provider days", async () => {
+  it("keeps unknown usage visible while normalizing model names", async () => {
     const usageEvents = [
       ...fromClaudeEntries([
         { provider: "claude" as const, timestamp: "2026-01-03T08:00:00.000Z", model: "claude-haiku-4-5-20251001", project: "p", session: "s", inputTokens: 10, outputTokens: 2, cacheCreationTokens: 1, cacheReadTokens: 3, costUSD: .4 },
@@ -26,12 +46,23 @@ describe("buildModelsData portable aggregation", () => {
       ]),
       ...fromCodexEvents([{ timestamp: "2026-01-02T08:00:00.000Z", model: "gpt-5.5", isFallback: false, session: "x", directory: ".", inputTokens: 20, cachedInputTokens: 4, outputTokens: 5, reasoningOutputTokens: 2, totalTokens: 25, costUSD: .8 }]),
     ];
-    const data = await buildModelsData({ settings, usageEvents, benchmarksFile });
+    const data = await buildModelsData({ settings, usageEvents, benchmarksFile, timeZone: "UTC" });
     expect(data.days.map(({ date, provider, model }) => ({ date, provider, model }))).toEqual([
+      { date: "2026-01-01", provider: "claude", model: "Unknown model" },
       { date: "2026-01-02", provider: "codex", model: "gpt-5.5" },
       { date: "2026-01-03", provider: "claude", model: "claude-haiku-4-5" },
     ]);
-    expect(data.days[1]).toMatchObject({ inputTokens: 15, outputTokens: 3, cacheCreationTokens: 1, cacheReadTokens: 5, costUSD: .5 });
+    expect(data.days[0].totalTokens).toBe(1000);
+    expect(data.days[2]).toMatchObject({ inputTokens: 15, outputTokens: 3, cacheCreationTokens: 1, cacheReadTokens: 5, costUSD: .5 });
+  });
+
+  it("uses the same Vienna day as History at DST and year boundaries", async () => {
+    const usageEvents = fromCodexEvents(["2026-03-29T22:15:00Z", "2026-12-31T23:15:00Z"].map(timestamp => ({
+      timestamp, model: "gpt-5.5", isFallback: false, session: "s", directory: ".",
+      inputTokens: 1, cachedInputTokens: 0, outputTokens: 1, reasoningOutputTokens: 0, totalTokens: 2,
+    })));
+    const data = await buildModelsData({ settings, usageEvents, benchmarksFile, timeZone: "Europe/Vienna" });
+    expect(data.days.map(row => row.date)).toEqual(["2026-03-30", "2027-01-01"]);
   });
 
   it("uses stored authoritative cost components and does not recalculate event cost", async () => {
@@ -54,8 +85,10 @@ describe("buildModelsData portable aggregation", () => {
   it("derives available model pricing metadata from stored components without LiteLLM I/O", async () => {
     const usageEvents = fromClaudeEntries([{ provider: "claude", timestamp: "2026-01-01T00:00:00.000Z", model: "claude-haiku-4-5", project: "p", session: "s", inputTokens: 1_000_000, outputTokens: 1, cacheCreationTokens: 0, cacheReadTokens: 500_000, inputCostUSD: .8, cacheReadCostUSD: .04, costUSD: .84 }]);
     const data = await buildModelsData({ settings, usageEvents, benchmarksFile });
-    const scores = (JSON.parse(fs.readFileSync(benchmarksFile, "utf8")) as { indexes: { intelligence: { scores: Record<string, number> } } }).indexes.intelligence.scores;
-    expect(data.benchmarks["claude-opus-4-8"]).toBe(scores["claude-opus-4-8"]);
+    expect(data.benchmarks).toEqual(data.benchmarkIndexes.intelligence.scores);
+    expect(data.benchmarks["claude-haiku-4-5"]).toBe(7);
+    expect(data.benchmarks).not.toHaveProperty("claude-opus-4-8");
+    expect(Object.keys(data.benchmarkIndexes).sort()).toEqual(["codingAgent", "intelligence"]);
     expect(data.pricing["claude-haiku-4-5"].inputPerMTok).toBeCloseTo(.8);
     expect(data.pricing["claude-haiku-4-5"].cacheReadPerMTok).toBeCloseTo(.08);
     expect(fs.readFileSync(path.join(__dirname, "..", "src", "main", "modelsData.ts"), "utf8")).not.toContain("LiteLLMFetcher");

@@ -117,11 +117,37 @@ export class HistoricalPricingResolver implements ModelPricingLookup {
         const resolvedPricing = normalizePricing(historical?.pricing ?? currentPricing);
         return {
           pricing: resolvedPricing,
-          pricingVersion: `litellm:${pricingChecksum(resolvedPricing)}`,
+          // Epoch checksums were verified on load or computed above.
+          pricingVersion: `litellm:${historical?.checksum ?? checksum}`,
         };
       });
     });
   }
+}
+
+/** Resolve once per model, preserving the event order and individual epochs. */
+export async function resolveUsagePrices<T extends { timestamp: string }>(
+  events: readonly T[],
+  resolver: Pick<HistoricalPricingResolver, "getModelPricingBatch">,
+  modelFor: (event: T) => string,
+): Promise<{ rates: (ModelPricing | null)[]; missing: string[] }> {
+  const groups = new Map<string, number[]>();
+  const rates = new Array<ModelPricing | null>(events.length);
+  const missing = new Set<string>();
+  events.forEach((event, index) => {
+    const model = modelFor(event);
+    const group = groups.get(model) ?? [];
+    group.push(index);
+    groups.set(model, group);
+  });
+  for (const [model, indexes] of groups) {
+    const prices = await resolver.getModelPricingBatch(model, indexes.map(i => events[i].timestamp));
+    indexes.forEach((index, i) => {
+      rates[index] = prices[i]?.pricing ?? null;
+      if (!rates[index]) missing.add(model);
+    });
+  }
+  return { rates, missing: [...missing] };
 }
 
 /** Clears path-keyed resolver state between isolated tests that remove or corrupt history files. */

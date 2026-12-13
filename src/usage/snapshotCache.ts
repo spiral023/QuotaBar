@@ -23,6 +23,7 @@ export function markSnapshotsFromCache(snapshots: UsageSnapshot[], nowIso = new 
     return {
       ...snapshot,
       status: "stale",
+      measuredAt: snapshot.updatedAt,
       updatedAt: nowIso,
       errorMessage: "Showing cached data while refreshing",
     };

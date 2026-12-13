@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PricingEngine, earliestTimestampMs } from "../src/pricing/subscription-factor";
 import { defaultSettings, type Settings } from "../src/config/settings";
 import type { ModelPricing } from "../src/pricing/cost-calculator";
@@ -33,16 +33,62 @@ function makeSnapshot(provider: string, overrides: Partial<UsageSnapshot> = {}):
   };
 }
 
-function daysInCurrentLocalMonth(): number {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-}
-
 afterEach(() => {
   resetHistoricalPricingResolverCacheForTests();
 });
 
 describe("PricingEngine", () => {
+  it("does not mark free usage or zero-token synthetic messages as missing prices", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "quotabar-zero-pricing-"));
+    const timestamp = new Date(Date.now() - 1000).toISOString();
+    const lookup = vi.fn(async () => null);
+    const resolver = new HistoricalPricingResolver({ getModelPricing: lookup }, { historyPath: path.join(root, "fixture.json") });
+    try {
+      await fs.writeFile(path.join(root, "session.jsonl"), [
+        { timestamp, message: { model: "<synthetic>", usage: { output_tokens: 0 } } },
+        { timestamp, message: { model: "fixture-free", usage: { output_tokens: 30 } }, costUSD: 0 },
+      ].map(row => JSON.stringify(row)).join("\n"));
+      const engine = new PricingEngine(settings, root, undefined, undefined, undefined, { pricingResolver: resolver });
+      const result = await engine.calculateFactor(makeSnapshot("claude"));
+      expect(result).toMatchObject({ label: "$0.00", apiCostUSD: 0, tokenUsage: { totalTokens: 30 } });
+      expect(result?.missingPricingModels).toBeUndefined();
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it.each(["claude", "codex"] as const)("matches %s usage and plan cost from Monday noon to Monday noon", async (provider) => {
+    const start = new Date(2026, 10, 9, 12).getTime();
+    const end = new Date(2026, 10, 16, 12).getTime();
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "quotabar-seven-days-"));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(end);
+    try {
+      const rows = [start - 1, start, end - 1, end + 1].map((ms) => {
+        const timestamp = new Date(ms).toISOString();
+        const usage = { output_tokens: 7_000_000, total_tokens: 7_000_000 };
+        return provider === "claude"
+          ? { timestamp, message: { model: "test-model", usage } }
+          : { timestamp, type: "event_msg", payload: { type: "token_count", info: { model: "test-model", last_token_usage: usage } } };
+      });
+      await fs.writeFile(path.join(root, "session.jsonl"), rows.map(row => JSON.stringify(row)).join("\n"));
+      const resolver = new HistoricalPricingResolver({ getModelPricing: async () => ({ output_cost_per_token: 1e-6 }) }, {
+        historyPath: path.join(root, "prices.json"),
+      });
+      const engine = new PricingEngine({
+        ...settings, costWindow: "7d", plans: [{ ...settings.plans[0], provider, amount: 30 }],
+      }, root, root, path.join(root, "config.toml"), undefined, { pricingResolver: resolver });
+      const result = await engine.calculateFactor(makeSnapshot(provider));
+      expect(result?.subscriptionCostUSD).toBe(7);
+      expect(result?.apiCostUSD).toBe(14);
+      expect(result?.factor).toBe(2);
+      expect(result?.windowDays).toBe(7);
+    } finally {
+      clock.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("uses historical Claude price epochs for the Cost Factor", async () => {
     const claudeDir = path.join(os.tmpdir(), `quotabar-sf-historical-${Date.now()}`);
     const historyPath = path.join(claudeDir, "pricing-history.json");
@@ -112,12 +158,11 @@ describe("PricingEngine", () => {
   it("returns zero cost for Claude when no JSONL dir exists", async () => {
     const engine = new PricingEngine(settings, "/nonexistent/path");
     const result = await engine.calculateFactor(makeSnapshot("claude"));
-    // No entries means sinceDay = untilDay = today, so the plan window is a single day.
-    // Monthly plan cost is prorated by the number of days in the current local month.
     expect(result!.apiCostUSD).toBe(0);
     expect(result!.isEstimate).toBe(false);
-    expect(result!.factor).toBe(0);
-    expect(result!.subscriptionCostUSD).toBeCloseTo(20 / daysInCurrentLocalMonth(), 6);
+    expect(result!.factor).toBeNull();
+    expect(result!.subscriptionCostUSD).toBe(0);
+    expect(result!.label).toBe("No logs available");
   });
 
   it("returns 'No logs available' for Codex when sessions dir is empty", async () => {
@@ -132,25 +177,17 @@ describe("PricingEngine", () => {
     expect(result!.subscriptionCostUSD).toBe(0);
   });
 
-  it("returns real cost for Codex when JSONL events exist", async () => {
-    const resetsAt = new Date(Date.now() + 7 * 24 * 3600 * 1000);
-    const billingStart = new Date(resetsAt.getTime() - 7 * 24 * 3600 * 1000);
-    const eventTime = new Date(billingStart.getTime() + 1000).toISOString(); // 1 second after billing start
-
-    // Build a session directory path matching the billing start date
-    const year = billingStart.getUTCFullYear();
-    const month = String(billingStart.getUTCMonth() + 1).padStart(2, "0");
-    const day = String(billingStart.getUTCDate()).padStart(2, "0");
-
-    const sessionsDir = path.join(os.tmpdir(), `quotabar-sf-test-${Date.now()}`);
-    const sessionFile = path.join(sessionsDir, `${year}/${month}/${day}`);
+  it("charges the Codex all-time plan from the first usage event to the cutoff", async () => {
+    const eventTime = new Date(2026, 10, 16, 6).toISOString();
+    const sessionsDir = await fs.mkdtemp(path.join(os.tmpdir(), "quotabar-sf-test-"));
+    const sessionFile = path.join(sessionsDir, "2026/11/16");
     await fs.mkdir(sessionFile, { recursive: true });
     await fs.writeFile(
       path.join(sessionFile, "session.jsonl"),
       [
         JSON.stringify({ timestamp: eventTime, type: "turn_context", payload: { model: "gpt-4o" } }),
         JSON.stringify({
-          timestamp: new Date(billingStart.getTime() + 2000).toISOString(), // 2 seconds after billing start
+          timestamp: eventTime,
           type: "event_msg",
           payload: {
             type: "token_count",
@@ -164,20 +201,17 @@ describe("PricingEngine", () => {
       "utf8",
     );
 
+    const clock = vi.spyOn(Date, "now").mockReturnValue(new Date(2026, 10, 16, 12).getTime());
     try {
       const engine = new PricingEngine(settings, "/nonexistent/claude", sessionsDir, "/nonexistent/config.toml");
-      const snapshot = makeSnapshot("codex", {
-        windows: [{ name: "weekly", usedPercent: 5, resetsAt: resetsAt.toISOString() }],
-      });
-      const result = await engine.calculateFactor(snapshot);
+      const result = await engine.calculateFactor(makeSnapshot("codex"));
       expect(result).not.toBeUndefined();
       expect(result!.factor).not.toBeNull();
       expect(result!.isEstimate).toBe(false);
       expect(result!.apiCostUSD).toBeGreaterThan(0);
-      // Events are near now, so sinceDay = untilDay = today (single day).
-      // Monthly plan cost is prorated by the number of days in the current local month.
-      expect(result!.subscriptionCostUSD).toBeCloseTo(10 / daysInCurrentLocalMonth(), 6);
+      expect(result!.subscriptionCostUSD).toBeCloseTo((10 / 30) * (6 / 24), 8);
     } finally {
+      clock.mockRestore();
       await fs.rm(sessionsDir, { recursive: true, force: true });
     }
   });
@@ -295,6 +329,9 @@ describe("PricingEngine", () => {
       const engine = new PricingEngine(settings, claudeDir);
       const result = await engine.calculateFactor(makeSnapshot("claude"));
       expect(result!.missingPricingModels).toContain("zzz-unpriced-9000");
+      expect(result!.label).toBe("Pricing unavailable");
+      expect(result!.factor).toBeNull();
+      expect(result!.isEstimate).toBe(true);
       expect(result!.apiCostUSD).toBe(0);
     } finally {
       await fs.rm(claudeDir, { recursive: true, force: true });

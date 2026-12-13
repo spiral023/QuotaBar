@@ -59,6 +59,8 @@ export interface PortableIngestState {
     provider?: PortableProvider;
     path?: string;
     eventIds?: string[];
+    claudeClaims?: string[];
+    pendingPricing?: true;
     active?: boolean;
   }>;
 }

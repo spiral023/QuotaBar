@@ -1,3 +1,5 @@
+import { usageTimestamp } from "../shared/usageTimestamp";
+import { lacksStoredPrice } from "../pricing/stored-cost";
 import type { CodexTokenEvent } from "../pricing/codex-log-reader";
 import type { ClaudeUsageEntry } from "../pricing/jsonl-reader";
 import { basenameAnySeparator, plainClaudeProjectName } from "../shared/projectName";
@@ -58,7 +60,7 @@ export function fromClaudeEntries(entries: readonly ClaudeUsageEntry[]): Portabl
       ...(entry.outputCostUSD !== undefined ? { outputCostUSD: entry.outputCostUSD } : {}),
       ...(entry.cacheCreationCostUSD !== undefined ? { cacheCreationCostUSD: entry.cacheCreationCostUSD } : {}),
       ...(entry.cacheReadCostUSD !== undefined ? { cacheReadCostUSD: entry.cacheReadCostUSD } : {}),
-      ...(entry.pricingVersion !== undefined ? { pricingVersion: entry.pricingVersion } : {}),
+      ...priceMetadata(entry),
     };
   });
 }
@@ -70,7 +72,7 @@ export function fromCodexEvents(events: readonly CodexTokenEvent[]): PortableUsa
     const provenance = reverseProvenance.get(entry);
     const occurredAt = normalizeTimestamp(entry.timestamp, "Codex");
     const identitySession = providerIdentitySession(entry.session, entry.sourceEventId);
-    const ordinal = entry.sourceEventId ? 0 : nextOrdinal(ordinals, "codex", occurredAt, entry.model, identitySession);
+    const ordinal = entry.sourceEventId ? 0 : entry.sourceOrdinal ?? nextOrdinal(ordinals, "codex", occurredAt, entry.model, identitySession);
     const projectName = basenameAnySeparator(entry.projectName);
     return {
       schemaVersion: PORTABLE_STORE_VERSION,
@@ -82,9 +84,9 @@ export function fromCodexEvents(events: readonly CodexTokenEvent[]): PortableUsa
       sessionKey: provenance?.sessionKey ?? sessionKey("codex", entry.session),
       source: "codex-log",
       synthetic: false,
-      inputTokens: Math.max(entry.inputTokens - entry.cachedInputTokens, 0),
+      inputTokens: Math.max(entry.inputTokens - entry.cachedInputTokens - (entry.cacheCreationTokens ?? 0), 0),
       outputTokens: entry.outputTokens,
-      cacheCreationTokens: 0,
+      cacheCreationTokens: entry.cacheCreationTokens ?? 0,
       cacheReadTokens: entry.cachedInputTokens,
       reasoningOutputTokens: entry.reasoningOutputTokens,
       ...(entry.costUSD !== undefined ? { costUSD: entry.costUSD } : {}),
@@ -92,7 +94,7 @@ export function fromCodexEvents(events: readonly CodexTokenEvent[]): PortableUsa
       ...(entry.outputCostUSD !== undefined ? { outputCostUSD: entry.outputCostUSD } : {}),
       ...(entry.cacheCreationCostUSD !== undefined ? { cacheCreationCostUSD: entry.cacheCreationCostUSD } : {}),
       ...(entry.cacheReadCostUSD !== undefined ? { cacheReadCostUSD: entry.cacheReadCostUSD } : {}),
-      ...(entry.pricingVersion !== undefined ? { pricingVersion: entry.pricingVersion } : {}),
+      ...priceMetadata(entry),
     };
   });
 }
@@ -121,6 +123,7 @@ export function toClaudeEntries(events: readonly PortableUsageEvent[]): ClaudeUs
         cacheCreationTokens: event.cacheCreationTokens,
         cacheReadTokens: event.cacheReadTokens,
         ...(costUSD !== undefined ? { costUSD } : {}),
+        ...(event.costUSD === undefined && componentCost !== undefined && lacksStoredPrice(event) ? { partialPricing: true } : {}),
         ...(event.inputCostUSD !== undefined ? { inputCostUSD: event.inputCostUSD } : {}),
         ...(event.outputCostUSD !== undefined ? { outputCostUSD: event.outputCostUSD } : {}),
         ...(event.cacheCreationCostUSD !== undefined ? { cacheCreationCostUSD: event.cacheCreationCostUSD } : {}),
@@ -136,7 +139,7 @@ export function toCodexEvents(events: readonly PortableUsageEvent[]): CodexToken
   return events
     .filter((event) => event.provider === "codex" && !isNeutralInternalMarker(event))
     .map((event) => {
-      const inputTokens = event.inputTokens + event.cacheReadTokens;
+      const inputTokens = event.inputTokens + event.cacheReadTokens + event.cacheCreationTokens;
       const projectName = basenameAnySeparator(event.projectName);
       const entry: CodexTokenEvent = {
         timestamp: event.occurredAt,
@@ -147,6 +150,7 @@ export function toCodexEvents(events: readonly PortableUsageEvent[]): CodexToken
         ...(projectName ? { projectName } : {}),
         inputTokens,
         cachedInputTokens: event.cacheReadTokens,
+        ...(event.cacheCreationTokens ? { cacheCreationTokens: event.cacheCreationTokens } : {}),
         outputTokens: event.outputTokens,
         reasoningOutputTokens: event.reasoningOutputTokens,
         totalTokens: inputTokens + event.outputTokens,
@@ -180,30 +184,9 @@ export function isNeutralInternalMarker(event: PortableUsageEvent): boolean {
 }
 
 function normalizeTimestamp(value: string, provider: "Claude" | "Codex"): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(value);
-  if (!match) throw new Error(`Invalid ${provider} timestamp`);
-  const [, yearText, monthText, dayText, hourText, minuteText, secondText, zone] = match;
-  const year = Number(yearText);
-  const month = Number(monthText);
-  const day = Number(dayText);
-  const hour = Number(hourText);
-  const minute = Number(minuteText);
-  const second = Number(secondText);
-  const offset = zone === "Z" ? null : zone.slice(1).split(":").map(Number);
-  const daysInMonth = daysForMonth(year, month);
-  const invalidOffset = offset && (offset[0] > 14 || offset[1] > 59 || (offset[0] === 14 && offset[1] !== 0));
-  if (day < 1 || day > daysInMonth || hour > 23 || minute > 59 || second > 59 || invalidOffset) {
-    throw new Error(`Invalid ${provider} timestamp`);
-  }
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) throw new Error(`Invalid ${provider} timestamp`);
-  return date.toISOString();
-}
-
-function daysForMonth(year: number, month: number): number {
-  if (month < 1 || month > 12) return 0;
-  if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
-  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+  const normalized = usageTimestamp(value);
+  if (!normalized) throw new Error(`Invalid ${provider} timestamp`);
+  return normalized;
 }
 
 function providerIdentitySession(rawSession: string, sourceEventId: string | undefined): string {
@@ -214,8 +197,14 @@ function providerIdentitySession(rawSession: string, sourceEventId: string | und
     : rawSession;
 }
 
+/** Preserve a recorded tier across deferred pricing without changing the portable format. */
+function priceMetadata(entry: ClaudeUsageEntry | CodexTokenEvent): { pricingVersion?: string } {
+  if (entry.pricingVersion !== undefined) return { pricingVersion: entry.pricingVersion };
+  return entry.speed ? { pricingVersion: `pending;speed=${entry.speed}` } : {};
+}
+
 function requireValidCodexTokens(entry: CodexTokenEvent): void {
-  const values = [entry.inputTokens, entry.cachedInputTokens, entry.outputTokens, entry.reasoningOutputTokens, entry.totalTokens];
+  const values = [entry.inputTokens, entry.cachedInputTokens, entry.cacheCreationTokens ?? 0, entry.outputTokens, entry.reasoningOutputTokens, entry.totalTokens];
   if (values.some((value) => !Number.isFinite(value) || value < 0)) {
     throw new Error("Invalid Codex token counts");
   }

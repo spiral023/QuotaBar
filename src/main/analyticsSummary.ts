@@ -1,4 +1,5 @@
 import type { ReportRow } from "../reports/types";
+import { isIgnoredModel } from "../shared/modelNames";
 import type { ClaudeUsageEntry } from "../pricing/jsonl-reader";
 import type { UsageSnapshot } from "../providers/types";
 import type { CodexTokenEvent } from "../pricing/codex-log-reader";
@@ -24,6 +25,7 @@ export interface ProviderTriple<T> {
 }
 
 export interface AnalyticsSummary {
+  partialPricing?: ProviderTriple<boolean>;
   apiCostUSD: { claude: number; codex: number; total: number };
   subscriptionCostUSD: { claude: number; codex: number; total: number };
   roiFactor: { claude: number; codex: number; combined: number };
@@ -74,6 +76,7 @@ export function buildTopModels(
   }
   const total = Array.from(map.values()).reduce((s, m) => s + m.costUSD, 0);
   return Array.from(map.values())
+    .filter(m => m.costUSD > 0 && !isIgnoredModel(m.model))
     .map(({ model, provider, costUSD }) => ({
       model,
       provider,

@@ -12,6 +12,16 @@ function snap(provider: string, usedPercent: number): UsageSnapshot {
 }
 
 describe("tray presentation order", () => {
+  it("reflects an exhausted week and a stale value even when a five-hour window comes first", () => {
+    const snapshot = snap("codex", 12);
+    snapshot.windows.push({ name: "weekly", usedPercent: 100 });
+    expect(buildTooltip([snapshot])).toContain("Codex: 100% weekly");
+    snapshot.status = "stale";
+    expect(buildTooltip([snapshot])).toContain("100% weekly (stale)");
+    snapshot.status = "not_authenticated";
+    expect(buildTooltip([snapshot])).toBe("QuotaBar");
+  });
+
   it("lists tooltip providers in the configured order", () => {
     const snapshots = [snap("claude", 50), snap("codex", 75)];
 

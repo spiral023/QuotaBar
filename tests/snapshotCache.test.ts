@@ -49,6 +49,7 @@ describe("snapshot cache", () => {
     expect(result[0]).toMatchObject({
       provider: "claude",
       status: "stale",
+      measuredAt: "2026-05-26T10:00:00.000Z",
       updatedAt: "2026-05-26T11:00:00.000Z",
       errorMessage: "Showing cached data while refreshing",
     });

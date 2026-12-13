@@ -63,8 +63,8 @@ export async function buildContextMenu(
       { type: "separator" },
       {
         label: actions.updateVersion
-          ? `Update ${actions.updateVersion} bereit – jetzt neu starten`
-          : "Update bereit – jetzt neu starten",
+          ? `Update ${actions.updateVersion} ready – restart now`
+          : "Update ready – restart now",
         click: () => actions.installUpdate(),
       },
     );
@@ -107,7 +107,7 @@ function snapshotToMenuLines(displayName: string, snapshot: UsageSnapshot): stri
 
 function formatCostFactorLine(cost: CostFactorResult): string {
   if (cost.factor === null) return `  API-equiv: ${cost.label}`;
-  if (cost.apiCostUSD === 0 && !cost.isEstimate) return "  API-equiv: $0.00 (no data)";
+  if (cost.apiCostUSD === 0 && !cost.isEstimate) return "  API-equiv: $0.00";
   const prefix = cost.isEstimate ? "~" : "";
   return `  API-equiv: ${prefix}$${cost.apiCostUSD.toFixed(2)} (${cost.label})`;
 }

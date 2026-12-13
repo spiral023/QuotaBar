@@ -3,8 +3,8 @@ import {
   scaleBreakdownTo,
   sumBreakdown,
   type CostBreakdown,
-  type ModelPricing,
 } from "../pricing/cost-calculator";
+import { codexBreakdown, codexPricingModel } from "../pricing/codex-pricing";
 import type { VersionedModelPricing } from "../pricing/historical-pricing-resolver";
 import type { PortableUsageEvent } from "./types";
 
@@ -16,12 +16,6 @@ export interface PortablePricingResolver {
 }
 
 export const PORTABLE_COST_ENRICHMENT_VERSION = 1 as const;
-
-const CODEX_MODEL_ALIASES: Readonly<Record<string, string>> = {
-  "gpt-5.3-codex": "gpt-5.2-codex",
-  // Released Nov 2025 at gpt-5-mini rates; LiteLLM only lists its 5.1 successor.
-  "gpt-5-codex-mini": "gpt-5.1-codex-mini",
-};
 
 /**
  * Models with no published price and no known underlying model. When the price
@@ -56,7 +50,14 @@ export async function enrichPortableEventCosts(
       result[index] = zeroCost(event, ZERO_TOKEN_PRICING_VERSION);
       continue;
     }
-    const model = event.provider === "codex" ? (CODEX_MODEL_ALIASES[event.model] ?? event.model) : event.model;
+    // A recorded zero is authoritative. Looking up an unavailable rate here
+    // could turn a free request into a pricing gap or an endless retry.
+    if (event.source === "claude-log" && event.costUSD === 0
+      && (event.pricingVersion === undefined || event.pricingVersion.startsWith("pending;"))) {
+      result[index] = zeroCost(event, "recorded-zero");
+      continue;
+    }
+    const model = event.provider === "codex" ? codexPricingModel(event.model) : event.model;
     const key = JSON.stringify([event.provider, model]);
     const group = groups.get(key) ?? { model, indexes: [] };
     group.indexes.push(index);
@@ -78,9 +79,13 @@ export async function enrichPortableEventCosts(
         }
         continue;
       }
+      const recorded = event.pricingVersion === "pending;speed=fast" ? "fast"
+        : event.pricingVersion === "pending;speed=standard" ? "standard" : undefined;
+      const speed = recorded ?? (event.provider === "codex" ? codexSpeed : "standard");
       const calculated = event.provider === "codex"
-        ? codexBreakdown(event, price.pricing, codexSpeed)
+        ? codexBreakdown(event, price.pricing, speed)
         : calculateCostBreakdown({
+            speed,
             input_tokens: event.inputTokens,
             output_tokens: event.outputTokens,
             cache_creation_input_tokens: event.cacheCreationTokens,
@@ -93,8 +98,8 @@ export async function enrichPortableEventCosts(
         ...event,
         costUSD: event.costUSD ?? sumBreakdown(components),
         ...components,
-        pricingVersion: event.provider === "codex"
-          ? `${price.pricingVersion};speed=${codexSpeed}`
+        pricingVersion: event.provider === "codex" || recorded
+          ? `${price.pricingVersion};speed=${speed}`
           : price.pricingVersion,
       };
     }
@@ -141,20 +146,4 @@ function hasCompleteStoredCost(event: PortableUsageEvent): boolean {
     && event.cacheCreationCostUSD !== undefined
     && event.cacheReadCostUSD !== undefined
     && event.pricingVersion !== undefined;
-}
-
-function codexBreakdown(
-  event: PortableUsageEvent,
-  pricing: ModelPricing,
-  speed: "standard" | "fast",
-): CostBreakdown {
-  const multiplier = speed === "fast" ? (pricing.provider_specific_entry?.fast ?? 2) : 1;
-  return {
-    inputCostUSD: event.inputTokens * (pricing.input_cost_per_token ?? 0) * multiplier,
-    outputCostUSD: event.outputTokens * (pricing.output_cost_per_token ?? 0) * multiplier,
-    cacheCreationCostUSD: 0,
-    cacheReadCostUSD: event.cacheReadTokens
-      * (pricing.cache_read_input_token_cost ?? pricing.input_cost_per_token ?? 0)
-      * multiplier,
-  };
 }
