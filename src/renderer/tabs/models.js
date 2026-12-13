@@ -257,7 +257,7 @@ window.QB = window.QB || {};
         ${hasBenchmarks ? `
         <div class="an-section">
           <div class="an-section-head mod-scatter-head">
-            <span class="an-section-title">COST vs. INTELLIGENCE</span>
+            <span class="an-section-title" id="mod-scatter-title"></span>
             <div class="hr-seg mod-benchmark-switch" role="group" aria-label="Benchmark index">
               ${Object.entries(_data.benchmarkIndexes || { intelligence: benchmark }).map(([key, index]) =>
                 `<button class="hr-seg-btn${key === _benchmarkIndex ? ' active' : ''}" data-benchmark-index="${QB.esc(key)}" aria-pressed="${key === _benchmarkIndex}">${QB.esc(index.label)}</button>`).join('')}
@@ -352,6 +352,8 @@ window.QB = window.QB || {};
 
   function syncBenchmarkContent() {
     const benchmark = selectedBenchmark();
+    const title = document.getElementById('mod-scatter-title');
+    if (title) title.textContent = 'COST vs. ' + benchmarkAxisTitle(benchmark).toUpperCase();
     document.querySelectorAll('[data-benchmark-index]').forEach((button) => {
       const active = button.dataset.benchmarkIndex === _benchmarkIndex;
       button.classList.toggle('active', active);
@@ -407,6 +409,7 @@ window.QB = window.QB || {};
     const prevAll = calc.previousRange(_data.days, _from, _to);
     const prev = _provider === 'all' ? prevAll : prevAll.filter((d) => d.provider === _provider);
     const k = calc.computeKpis(days, prev, selectedBenchmark().scores, _data.minModelTokenSharePct || 0);
+    const partial = days.some(d => d.partialPricing);
 
     const trend = (deltaPct, invert) => {
       if (deltaPct == null) return '';
@@ -421,7 +424,7 @@ window.QB = window.QB || {};
         <div class="an-stat-lbl">Avg $/MTok effective</div>
         <span class="kv-fill"></span>
         <div class="an-stat-val">${k.effPerMTok != null ? '$' + k.effPerMTok.toFixed(2) : '—'}${trend(k.effPerMTokDeltaPct, true)}</div>
-        <div class="mod-kpi-sub">Total cost ÷ total tokens, incl. cache</div>
+        <div class="mod-kpi-sub">${partial ? 'Partial pricing · Rate unavailable' : 'Total cost ÷ total tokens, incl. cache'}</div>
       </div>
       <div class="an-stat-tile">
         <div class="an-stat-lbl">Active models</div>
@@ -430,7 +433,7 @@ window.QB = window.QB || {};
           ? `<span class="mod-kpi-trend flat">${k.activeModelsDelta >= 0 ? '+' : ''}${k.activeModelsDelta}</span>` : ''}</div>
       </div>
       <div class="an-stat-tile">
-        <div class="an-stat-lbl">Top by cost</div>
+        <div class="an-stat-lbl">${partial ? 'Top by known cost' : 'Top by cost'}</div>
         <span class="kv-fill"></span>
         <div class="an-stat-val" title="${k.topCost ? QB.esc(k.topCost.model) : ''}">${k.topCost ? QB.esc(shortName(k.topCost.model)) : '—'}</div>
         <div class="mod-kpi-sub">${k.topCost ? '$' + k.topCost.costUSD.toFixed(0) + ' · ' + k.topCost.sharePct.toFixed(0) + '%' : ''}</div>
@@ -450,8 +453,8 @@ window.QB = window.QB || {};
       <div class="an-stat-tile">
         <div class="an-stat-lbl">Top-3 share</div>
         <span class="kv-fill"></span>
-        <div class="an-stat-val">${k.top3SharePct.toFixed(0)}%</div>
-        <div class="mod-kpi-sub">Cost concentration</div>
+        <div class="an-stat-val">${partial ? '—' : k.top3SharePct.toFixed(0) + '%'}</div>
+        <div class="mod-kpi-sub">${partial ? 'Partial pricing' : 'Cost concentration'}</div>
       </div>`;
   }
 
@@ -469,6 +472,7 @@ window.QB = window.QB || {};
           inputTokens: m.inputTokens, outputTokens: m.outputTokens,
           cacheCreationTokens: m.cacheCreationTokens, cacheReadTokens: m.cacheReadTokens,
           totalTokens: m.totalTokens, costUSD: m.costUSD,
+          partialPricing: m.partialPricing,
           inputCostUSD: m.inputCostUSD || 0, outputCostUSD: m.outputCostUSD || 0,
           cacheCreationCostUSD: m.cacheCreationCostUSD || 0, cacheReadCostUSD: m.cacheReadCostUSD || 0,
         });
@@ -759,9 +763,9 @@ window.QB = window.QB || {};
       inputTokens: (r) => QB.fmtTokens(r.inputTokens),
       outputTokens: (r) => QB.fmtTokens(r.outputTokens),
       cacheReadTokens: (r) => QB.fmtTokens(r.cacheReadTokens),
-      cacheCreationTokens: (r) => r.provider === 'codex' ? '—' : QB.fmtTokens(r.cacheCreationTokens),
+      cacheCreationTokens: (r) => r.provider === 'codex' && !r.cacheCreationTokens ? '—' : QB.fmtTokens(r.cacheCreationTokens),
       totalTokens: (r) => QB.fmtTokens(r.totalTokens),
-      costUSD: (r) => '$' + r.costUSD.toFixed(2),
+      costUSD: (r) => r.partialPricing && !r.costUSD ? '—' : '$' + r.costUSD.toFixed(2) + (r.partialPricing ? '*' : ''),
       effPerMTok: (r) => r.effPerMTok != null ? '$' + r.effPerMTok.toFixed(2) : '—',
       score: (r) => r.score != null ? r.score : '—',
       scorePerDollar: (r) => r.scorePerDollar != null ? r.scorePerDollar.toFixed(1) : '—',
@@ -780,20 +784,24 @@ window.QB = window.QB || {};
       costUSD: acc.costUSD + r.costUSD,
     }), { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0, costUSD: 0 });
 
+    const partial = rows.some(r => r.partialPricing);
+    const totalCost = fmt.costUSD({ ...totals, partialPricing: partial });
+    const totalRate = !partial && totals.totalTokens > 0 ? '$' + ((totals.costUSD / totals.totalTokens) * 1e6).toFixed(2) : '—';
     const totalRow = compact
       ? `<td class="txt">Σ ${rows.length}</td>
          <td>${QB.fmtTokens(totals.outputTokens)}</td>
-         <td>$${totals.costUSD.toFixed(2)}</td>
-         <td>${totals.totalTokens > 0 ? '$' + ((totals.costUSD / totals.totalTokens) * 1e6).toFixed(2) : '—'}</td>
+         <td>${totalCost}</td>
+         <td>${totalRate}</td>
          <td></td>`
       : `<td class="txt">Σ ${rows.length} models</td>
          <td>${QB.fmtTokens(totals.inputTokens)}</td><td>${QB.fmtTokens(totals.outputTokens)}</td>
          <td>${QB.fmtTokens(totals.cacheReadTokens)}</td><td>${QB.fmtTokens(totals.cacheCreationTokens)}</td>
-         <td>${QB.fmtTokens(totals.totalTokens)}</td><td>$${totals.costUSD.toFixed(2)}</td>
-         <td>${totals.totalTokens > 0 ? '$' + ((totals.costUSD / totals.totalTokens) * 1e6).toFixed(2) : '—'}</td>
+         <td>${QB.fmtTokens(totals.totalTokens)}</td><td>${totalCost}</td>
+         <td>${totalRate}</td>
          <td colspan="6"></td>`;
 
     table.innerHTML = `
+      ${partial ? '<caption>* Partial pricing. Shares use known costs only.</caption>' : ''}
       <thead><tr>${cols.map(([key, label, cls]) => `
         <th class="${cls === 'txt' ? 'txt' : ''} ${_sortKey === key ? (_sortDesc ? 'sorted-desc' : 'sorted-asc') : ''}" data-key="${key}">
           ${label}${_sortKey === key ? '<span class="sort-caret">▾</span>' : ''}
@@ -827,7 +835,7 @@ window.QB = window.QB || {};
     el.hidden = false;
     el.className = 'an-section';
 
-    const fmtUSD = (v) => '$' + v.toFixed(2);
+    const fmtUSD = (v, partial) => partial && !v ? '—' : '$' + v.toFixed(2);
     const fmtRate = (v) => v != null ? '$' + v.toFixed(2) : '—';
 
     const blocks = withData.map((p) => {
@@ -838,14 +846,14 @@ window.QB = window.QB || {};
           <td class="mod-cost-type"><span class="mod-cost-tdot" style="background:${COST_TYPE_COLORS[r.key] || OTHER_COLOR}"></span>${QB.esc(r.label)}</td>
           <td class="mod-cost-share">${r.tokenPct.toFixed(1)}%</td>
           <td>${QB.fmtTokens(r.tokens)}</td>
-          <td>${fmtUSD(r.costUSD)}</td>
+          <td>${fmtUSD(r.costUSD, p.partialPricing)}</td>
           <td class="mod-cost-perm">${fmtRate(r.perMTok)}</td>
         </tr>`).join('');
       return `
         <div class="mod-cost-provider" style="--prov-col:${col}">
           <div class="mod-cost-hd">
             <span class="mod-cost-name"><span class="mod-cost-dot"></span>${name}</span>
-            <span class="mod-cost-spend">${fmtUSD(p.totalCostUSD)}</span>
+            <span class="mod-cost-spend">${p.partialPricing ? 'Partial pricing · ' : ''}${fmtUSD(p.totalCostUSD, p.partialPricing)}</span>
           </div>
           <table class="mod-cost-table">
             <thead><tr><th>Token type</th><th class="mod-cost-share">Share</th><th>Amount</th><th>Cost</th><th class="mod-cost-perm">$/MTok</th></tr></thead>
@@ -855,7 +863,7 @@ window.QB = window.QB || {};
                 <td>Total</td>
                 <td class="mod-cost-share">100.0%</td>
                 <td>${QB.fmtTokens(p.totalTokens)}</td>
-                <td>${fmtUSD(p.totalCostUSD)}</td>
+                <td>${fmtUSD(p.totalCostUSD, p.partialPricing)}</td>
                 <td class="mod-cost-effcell">${fmtRate(p.effPerMTok)}</td>
               </tr>
             </tbody>

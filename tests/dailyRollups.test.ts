@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildModelsData } from "../src/main/modelsData";
-import { aggregateDaily } from "../src/portable/dailyRollups";
+import { aggregateDaily, selectDailyRollups } from "../src/portable/dailyRollups";
 import { fromClaudeEntries, fromCodexEvents } from "../src/portable/eventAdapters";
 import type { PortableUsageEvent } from "../src/portable/types";
 import { PortableUsageStore } from "../src/portable/usageStore";
@@ -24,6 +24,36 @@ describe("persisted daily rollups", () => {
     store = new PortableUsageStore(root);
   });
   afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+
+  it("reads each clipped day once and avoids counting a fully covered group twice", async () => {
+    const data = Array.from({ length: 32 }, (_, i) =>
+      ["2026-03-28T07:00Z", "2026-03-28T14:00Z", "2026-03-29T05:00Z", "2026-03-29T17:00Z"]
+        .map((time, j) => event(`${i}-${j}`, new Date(time).toISOString(), { model: `test-${i}` }))).flat();
+    data.push(event("full", "2026-03-29T06:00:00.000Z", { model: "full" }));
+    const zone = "Europe/Vienna";
+    const between = (since: string, until: string) => data.filter(e => e.occurredAt >= since && e.occurredAt <= until);
+    const read = vi.fn(async ({ since, until }) => between(since, until));
+    const start = "2026-03-28T12:00:00.000Z", end = "2026-03-29T12:00:00.000Z";
+    const actual = await selectDailyRollups(aggregateDaily(data, zone), zone,
+      { since: Date.parse(start), until: Date.parse(end) }, read);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(actual).toEqual(aggregateDaily(between(start, end), zone));
+  });
+
+  it("propagates partial pricing across UTC partitions and drops the warning outside that range", async () => {
+    const known = event("a".repeat(64), "2026-03-31T23:30:00.000Z");
+    const missing = event("b".repeat(64), "2026-04-01T00:30:00.000Z", {
+      costUSD: undefined, inputCostUSD: undefined, cacheReadCostUSD: undefined,
+    });
+    await store.upsert([known, missing]);
+    const zone = "Europe/Vienna";
+    const report = await generateUsageReport({ type: "daily", timezone: zone, provider: "claude" }, { usageStore: store });
+    expect(report.rows).toMatchObject([{ bucket: "2026-04-01", costUSD: 2, partialPricing: true }]);
+    const data = await buildModelsData({ usageStore: store, timeZone: zone });
+    expect(data.days).toMatchObject([{ costUSD: 2, partialPricing: true }]);
+    const clipped = await store.readDaily(zone, { until: known.occurredAt });
+    expect(clipped[0].reportEvent.pricingVersion).toBeUndefined();
+  });
 
   it("reuses persisted rows in a fresh store without reading any JSONL or changing the revision", async () => {
     await store.upsert([event("one", "2026-01-01T01:00:00.000Z"), event("two", "2026-01-01T02:00:00.000Z")]);

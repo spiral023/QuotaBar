@@ -1,13 +1,13 @@
 import { getClaudeProjectsDirs, getCodexConfigPaths, getCodexSessionsDirs } from "../config/paths";
 import type { CostWindow, Settings } from "../config/settings";
 import type { CostFactorResult, UsageSnapshot } from "../providers/types";
-import { calculateCodexApiCost, findUnpricedCodexModels, readCodexSpeedTierFromPaths } from "./codex-cost-calculator";
+import { calculateCodexUsageCost, readCodexSpeedTierFromPaths } from "./codex-cost-calculator";
 import { readCodexTokensForPeriod } from "./codex-log-reader";
 import { calculateCostFromTokens } from "./cost-calculator";
 import { sharedFxFetcher } from "./fx-fetcher";
 import { aggregateClaudeEntries, readClaudeUsageEntriesForPeriod } from "./jsonl-reader";
 import { LiteLLMFetcher } from "./litellm-fetcher";
-import { HistoricalPricingResolver } from "./historical-pricing-resolver";
+import { HistoricalPricingResolver, resolveUsagePrices } from "./historical-pricing-resolver";
 import { periodSubCostUSD } from "./plan-cost";
 import { log } from "../main/logging";
 
@@ -40,7 +40,7 @@ export class PricingEngine {
     try {
       switch (snapshot.provider) {
         case "claude": return await this.calculateClaudeFactor(snapshot);
-        case "codex": return await this.calculateCodexFactor(snapshot);
+        case "codex": return await this.calculateCodexFactor();
         default: return undefined;
       }
     } catch (error) {
@@ -51,61 +51,53 @@ export class PricingEngine {
 
   private async calculateClaudeFactor(snapshot: UsageSnapshot): Promise<CostFactorResult> {
     const currentSettings = await this.resolveSettings();
-    const { billingStart, windowLabel, windowDays, calculationMode } = resolveBillingStart(currentSettings.costWindow, snapshot, "claude");
+    const window = resolveBillingWindow(currentSettings.costWindow);
     const entries = await readClaudeUsageEntriesForPeriod(
       this.claudeProjectsDir ?? getClaudeProjectsDirs({ claudeRoots: currentSettings.claudeRoots ?? [] }),
-      billingStart,
+      window.start, window.end,
     );
     const tokens = aggregateClaudeEntries(entries);
 
     let apiCostUSD = 0;
-    const missingPricingModels = new Set<string>();
     // Ein Durchlauf trennt Einträge mit vorberechneten Kosten von solchen ohne
     // und summiert die bekannten Kosten — ersetzt den separaten filter+reduce.
     const entriesWithoutCost: typeof entries = [];
     for (const entry of entries) {
-      if (entry.costUSD === undefined) entriesWithoutCost.push(entry);
-      else apiCostUSD += entry.costUSD ?? 0;
+      if (entry.costUSD !== undefined) apiCostUSD += entry.costUSD;
+      else if (entry.inputTokens || entry.outputTokens || entry.cacheReadTokens || entry.cacheCreationTokens) {
+        entriesWithoutCost.push(entry);
+      }
     }
-    for (const entry of entriesWithoutCost) {
-      const modelName = entry.model && entry.model !== "unknown"
-        ? entry.model
-        : snapshot.model ?? "claude-sonnet-4-5";
-      const pricing = await this.pricingResolver.getModelPricing(modelName, entry.timestamp);
-      if (!pricing) { missingPricingModels.add(modelName); continue; }
+    const { rates, missing } = await resolveUsagePrices(entriesWithoutCost, this.pricingResolver, entry =>
+      entry.model && entry.model !== "unknown" ? entry.model : snapshot.model ?? "claude-sonnet-4-5");
+    for (const [index, entry] of entriesWithoutCost.entries()) {
+      const pricing = rates[index];
+      if (!pricing) continue;
       apiCostUSD += calculateCostFromTokens(
         {
           input_tokens: entry.inputTokens,
           output_tokens: entry.outputTokens,
           cache_creation_input_tokens: entry.cacheCreationTokens,
+          speed: entry.speed,
           cache_read_input_tokens: entry.cacheReadTokens,
         },
         pricing,
       );
     }
 
-    const effectiveDays = windowDays > 0
-      ? windowDays
-      : computeActualDaysFromEntries(entries.map(e => e.timestamp));
-    const sinceDay = localDayKey(billingStart.getTime() > 0 ? billingStart.getTime()
-      : (earliestTimestampMs(entries.map(e => e.timestamp)) ?? Date.now()));
-    const untilDay = localDayKey(Date.now());
-    const needsFx = currentSettings.plans.some(p => p.provider === "claude" && p.currency === "EUR");
-    if (needsFx) await sharedFxFetcher.ensureRange(sinceDay, untilDay);
-    const fx = sharedFxFetcher.lookup();
-    const periodSubCost = periodSubCostUSD(currentSettings.plans, "claude", sinceDay, untilDay, fx);
-    const subscriptionCostUSD = periodSubCost;
-    const factor = periodSubCost > 0 ? apiCostUSD / periodSubCost : null;
+    const { subscriptionCostUSD, windowDays } = await subscriptionForWindow(currentSettings.plans, "claude", window, entries);
+    const incomplete = missing.length > 0;
+    const factor = !incomplete && entries.length > 0 && subscriptionCostUSD > 0 ? apiCostUSD / subscriptionCostUSD : null;
     return {
       apiCostUSD,
       subscriptionCostUSD,
       factor,
-      isEstimate: false,
-      windowLabel,
-      windowDays: effectiveDays,
-      calculationMode,
-      label: formatLabel(apiCostUSD, factor, false),
-      missingPricingModels: missingPricingModels.size > 0 ? [...missingPricingModels] : undefined,
+      isEstimate: incomplete,
+      windowLabel: currentSettings.costWindow,
+      windowDays,
+      calculationMode: window.calculationMode,
+      label: entries.length === 0 ? "No logs available" : formatLabel(apiCostUSD, factor, incomplete),
+      missingPricingModels: incomplete ? missing : undefined,
       tokenUsage: {
         inputTokens: tokens.inputTokens,
         outputTokens: tokens.outputTokens,
@@ -117,47 +109,38 @@ export class PricingEngine {
     };
   }
 
-  private async calculateCodexFactor(snapshot: UsageSnapshot): Promise<CostFactorResult> {
+  private async calculateCodexFactor(): Promise<CostFactorResult> {
     const currentSettings = await this.resolveSettings();
-    const { billingStart, windowLabel, windowDays, calculationMode } = resolveBillingStart(currentSettings.costWindow, snapshot, "codex");
+    const window = resolveBillingWindow(currentSettings.costWindow);
     const events = await readCodexTokensForPeriod(
       this.codexSessionsDir ?? getCodexSessionsDirs({ codexHomes: currentSettings.codexHomes ?? [] }),
-      billingStart,
+      window.start, window.end,
     );
+    const { subscriptionCostUSD, windowDays } = await subscriptionForWindow(currentSettings.plans, "codex", window, events);
     if (events.length === 0) {
       return {
         apiCostUSD: 0,
-        subscriptionCostUSD: 0,
+        subscriptionCostUSD,
         factor: null,
         isEstimate: true,
-        windowLabel,
+        windowLabel: currentSettings.costWindow,
         windowDays,
-        calculationMode,
+        calculationMode: window.calculationMode,
         label: "No logs available",
       };
     }
     const configPaths = this.codexConfigPath ?? getCodexConfigPaths({ codexHomes: currentSettings.codexHomes ?? [] });
     const speedTier = await readCodexSpeedTierFromPaths(Array.isArray(configPaths) ? configPaths : [configPaths]);
-    const apiCostUSD = await calculateCodexApiCost(events, this.pricingResolver, speedTier);
-    const missingPricingModels = await findUnpricedCodexModels(events, this.pricingResolver);
-    const effectiveDays = windowDays > 0
-      ? windowDays
-      : computeActualDaysFromEntries(events.map(e => e.timestamp));
-    const sinceDay = localDayKey(billingStart.getTime() > 0 ? billingStart.getTime()
-      : (earliestTimestampMs(events.map(e => e.timestamp)) ?? Date.now()));
-    const untilDay = localDayKey(Date.now());
-    const needsFx = currentSettings.plans.some(p => p.provider === "codex" && p.currency === "EUR");
-    if (needsFx) await sharedFxFetcher.ensureRange(sinceDay, untilDay);
-    const fx = sharedFxFetcher.lookup();
-    const periodSubCost = periodSubCostUSD(currentSettings.plans, "codex", sinceDay, untilDay, fx);
-    const subscriptionCostUSD = periodSubCost;
-    const factor = periodSubCost > 0 ? apiCostUSD / periodSubCost : null;
+    const { apiCostUSD, missingPricingModels } = await calculateCodexUsageCost(events, this.pricingResolver, speedTier);
+    const incomplete = missingPricingModels.length > 0;
+    const factor = !incomplete && subscriptionCostUSD > 0 ? apiCostUSD / subscriptionCostUSD : null;
 
-    let inputTokens = 0, cacheReadTokens = 0, outputTokens = 0, totalTokens = 0;
+    let inputTokens = 0, cacheReadTokens = 0, cacheCreationTokens = 0, outputTokens = 0, totalTokens = 0;
     const modelSet = new Set<string>();
     for (const e of events) {
       inputTokens += e.inputTokens;
       cacheReadTokens += e.cachedInputTokens;
+      cacheCreationTokens += e.cacheCreationTokens ?? 0;
       outputTokens += e.outputTokens;
       totalTokens += e.totalTokens;
       if (e.model) modelSet.add(e.model);
@@ -167,16 +150,16 @@ export class PricingEngine {
       apiCostUSD,
       subscriptionCostUSD,
       factor,
-      isEstimate: false,
-      windowLabel,
-      windowDays: effectiveDays,
-      calculationMode,
-      label: formatLabel(apiCostUSD, factor, false),
+      isEstimate: incomplete,
+      windowLabel: currentSettings.costWindow,
+      windowDays,
+      calculationMode: window.calculationMode,
+      label: formatLabel(apiCostUSD, factor, incomplete),
       missingPricingModels: missingPricingModels.length > 0 ? missingPricingModels : undefined,
       tokenUsage: {
-        inputTokens: Math.max(0, inputTokens - cacheReadTokens), // uncached only, consistent with Claude
+        inputTokens: Math.max(0, inputTokens - cacheReadTokens - cacheCreationTokens),
         outputTokens,
-        cacheCreationTokens: 0,
+        cacheCreationTokens,
         cacheReadTokens,
         totalTokens,
         models: Array.from(modelSet),
@@ -186,19 +169,35 @@ export class PricingEngine {
 
 }
 
-function resolveBillingStart(
-  costWindow: CostWindow,
-  _snapshot: UsageSnapshot,
-  _provider: "claude" | "codex",
-): { billingStart: Date; windowLabel: string; windowDays: number; calculationMode: "fixed" | "actual-span" } {
-  if (costWindow === "7d") {
-    return { billingStart: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000), windowLabel: "7d", windowDays: 7, calculationMode: "fixed" };
-  }
-  if (costWindow === "30d") {
-    return { billingStart: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000), windowLabel: "30d", windowDays: 30, calculationMode: "fixed" };
-  }
-  // "all" — epoch start; windowDays will be computed after data is fetched
-  return { billingStart: new Date(0), windowLabel: "all", windowDays: 0, calculationMode: "actual-span" };
+const DAY_MS = 86_400_000;
+
+interface BillingWindow {
+  start: Date;
+  end: Date;
+  days: number;
+  calculationMode: "fixed" | "actual-span";
+}
+
+function resolveBillingWindow(costWindow: CostWindow): BillingWindow {
+  const end = new Date(Date.now());
+  if (costWindow === "all") return { start: new Date(0), end, days: 0, calculationMode: "actual-span" };
+  const days = costWindow === "7d" ? 7 : 30;
+  return { start: new Date(end.getTime() - days * DAY_MS), end, days, calculationMode: "fixed" };
+}
+
+async function subscriptionForWindow(
+  plans: Settings["plans"], provider: "claude" | "codex", window: BillingWindow, entries: readonly { timestamp: string }[],
+): Promise<{ subscriptionCostUSD: number; windowDays: number }> {
+  const startMs = window.calculationMode === "fixed" ? window.start.getTime() : earliestTimestampMs(entries.map(e => e.timestamp));
+  if (startMs === undefined) return { subscriptionCostUSD: 0, windowDays: 0 };
+  const endMs = window.end.getTime();
+  const sinceDay = localDayKey(startMs);
+  const untilDay = localDayKey(endMs);
+  if (plans.some(p => p.provider === provider && p.currency === "EUR")) await sharedFxFetcher.ensureRange(sinceDay, untilDay);
+  return {
+    subscriptionCostUSD: periodSubCostUSD(plans, provider, sinceDay, untilDay, sharedFxFetcher.lookup(), { startMs, endMs }),
+    windowDays: window.days || Math.max(1, Math.ceil((endMs - startMs) / DAY_MS)),
+  };
 }
 
 /**
@@ -216,18 +215,11 @@ export function earliestTimestampMs(timestamps: readonly string[]): number | und
   return earliest;
 }
 
-function computeActualDaysFromEntries(timestamps: string[]): number {
-  const earliest = earliestTimestampMs(timestamps);
-  if (earliest === undefined) return 30;
-  const spanDays = Math.ceil((Date.now() - earliest) / (24 * 3600 * 1000));
-  return Math.max(1, spanDays);
-}
-
-function formatLabel(apiCostUSD: number, factor: number | null, isEstimate: boolean): string {
+function formatLabel(apiCostUSD: number, factor: number | null, incomplete: boolean): string {
+  if (incomplete) return apiCostUSD > 0 ? `$${apiCostUSD.toFixed(2)} · Partial pricing` : "Pricing unavailable";
+  if (apiCostUSD === 0) return "$0.00";
   if (factor === null) return "No plan configured";
-  if (apiCostUSD === 0 && !isEstimate) return "$0.00 (no data)";
-  const prefix = isEstimate ? "~" : "";
-  return `${prefix}${factor.toFixed(1)}× plan`;
+  return `${factor.toFixed(1)}× plan`;
 }
 
 function localDayKey(ms: number): string {

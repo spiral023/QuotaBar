@@ -2,6 +2,7 @@ import type { UsageSnapshot, UsageWindow } from "../providers/types";
 import type { NotificationSettings } from "../config/settings";
 import type { PaceStage } from "../usage/usagePace";
 import { localISOString } from "./logging";
+import { identityConflict } from "../usage/usageStore";
 
 export type NotificationSeverity = "info" | "watch" | "warning" | "critical";
 export type NotificationOpenTab = "live" | "analytics" | "models" | "notifications" | "history" | "plans" | "system";
@@ -45,6 +46,29 @@ export class NotificationStateStore {
   private readonly staleStartedAt  = new Map<string, number>();
   private readonly resetDetectedAt = new Map<string, number>();
   private lastGlobalFiredAt        = 0;
+  private readonly lastKnown = new Map<string, UsageSnapshot>();
+
+  // Use the existing snapshot cache at startup. Never write account identifiers
+  // to notification state or to portable archives.
+  observeAccount(next: UsageSnapshot, previous?: UsageSnapshot): boolean {
+    const provider = next.provider;
+    const known = this.lastKnown.get(provider) ?? previous;
+    const changed = next.status === "not_authenticated" || known?.status === "not_authenticated"
+      || !!(known && identityConflict(known, next));
+    if (changed) {
+      for (const map of [this.lastPercent, this.lastResetsAt, this.lastPaceStage, this.resetDetectedAt]) {
+        for (const key of map.keys()) if (key.startsWith(provider + ":")) map.delete(key);
+      }
+      for (const key of this.lastFired.keys()) {
+        if (key.includes(`:${provider}:`) || key.endsWith(`:${provider}`)) this.lastFired.delete(key);
+      }
+      this.lastStatus.delete(provider);
+      this.staleStartedAt.delete(provider);
+    }
+    if (changed || next.status === "ok") this.lastKnown.set(provider, next);
+    else if (known) this.lastKnown.set(provider, known);
+    return changed;
+  }
   private _dismissedUpdateVersion: string | null = null;
 
   getDismissedUpdateVersion(): string | null {
@@ -178,8 +202,6 @@ export class NotificationEngine {
     const { current, previous, settings } = ctx;
     const now = ctx.now ?? new Date();
 
-    if (!settings.enabled) return [];
-
     const quietNow = isQuietHours(settings.quietHours, now);
     const lastGlobalFiredAt = state.getLastGlobalFiredAt();
 
@@ -187,7 +209,8 @@ export class NotificationEngine {
 
     for (const next of current) {
       const prev = previous.find(p => p.provider === next.provider);
-      events.push(...evaluateProvider(next, prev, settings, state, now));
+      const changed = state.observeAccount(next, prev);
+      if (settings.enabled) events.push(...evaluateProvider(next, prev, settings, state, now, changed));
     }
 
     let result = deduplicateEvents(events);
@@ -214,6 +237,7 @@ function evaluateProvider(
   settings: NotificationSettings,
   state: NotificationStateStore,
   now: Date,
+  changed: boolean,
 ): NotificationEvent[] {
   const events: NotificationEvent[] = [];
 
@@ -236,7 +260,7 @@ function evaluateProvider(
     if (typeof win.usedPercent !== "number") continue;
     const prevWin = prev?.windows.find(w => w.name === win.name);
 
-    events.push(...evaluateWindowRules(next, win, prevWin, settings, state, now));
+    if (!changed) events.push(...evaluateWindowRules(next, win, prevWin, settings, state, now));
 
     // Update per-window state after evaluating all rules so rules can still read
     // the previous resetsAt value.

@@ -317,7 +317,7 @@ function _renderResults(data) {
           </div>
         </div>
       </div>
-      <div class="an-wh-sub">5h windows used (≥5%) vs. possible windows per 7d window based on usage — shows whether the plan is being maxed out.</div>
+      <div class="an-wh-sub">5h windows used (peak above 5%) compared with the estimated number available each week.</div>
       <div class="an-chart-wrap"><canvas id="an-wh-canvas"></canvas></div>
       <div id="an-wh-note" class="an-wh-empty" hidden></div>
     </div>
@@ -397,6 +397,14 @@ function _buildLineChart(data) {
   if (_lineChart) { _lineChart.destroy(); _lineChart = null; }
   const ctx = document.getElementById('an-line-canvas');
   if (!ctx || typeof Chart === 'undefined') return;
+
+  const partial = !!data.partialPricing?.[_provider];
+  if (partial) _chartMode = 'cost';
+  document.querySelectorAll('#an-ctype-pills button').forEach(btn => {
+    btn.disabled = partial && btn.dataset.ctype === 'roi';
+    btn.classList.toggle('active', btn.dataset.ctype === _chartMode);
+  });
+  _updateLineTitle();
 
   const buckets = _agg === 'hourly'
     ? (_hourlyBuckets || [])
@@ -553,7 +561,7 @@ function _bindLineToggles() {
 
 function _updateLineTitle() {
   const el = document.getElementById('an-line-title');
-  if (el) el.textContent = _lineTitle();
+  if (el) el.textContent = _lineTitle() + (_lastData?.partialPricing?.[_provider] ? ' · PARTIAL PRICING' : '');
 }
 
 function _buildDonut(data) {
@@ -574,7 +582,9 @@ function _buildDonut(data) {
   const roi    = data.roiFactor?.combined ?? 0;
   const center = document.getElementById('an-donut-center');
   if (center) {
-    center.innerHTML = `
+    center.innerHTML = data.partialPricing?.all
+      ? '<div class="an-donut-center-val">—</div><div class="an-donut-center-lbl">Partial pricing</div>'
+      : `
       <div class="an-donut-center-val" style="color:${QB.roiColor(roi)}">${roi.toFixed(1)}×</div>
       <div class="an-donut-center-lbl">ROI</div>
     `;
@@ -645,6 +655,7 @@ function _buildStats(data) {
                : tokensFor(claudeTok) + tokensFor(codexTok);
 
   const sessions = _pick(data.sessionStats, {});
+  const partial = data.partialPricing?.[_provider];
 
   const tiles = [
     { lbl: 'Active days',      val: `${data.activeDays ?? 0}/${data.windowDays ?? 30}` },
@@ -653,8 +664,8 @@ function _buildStats(data) {
     { lbl: 'Sessions',         val: `${sessions.count ?? 0}` },
     { lbl: 'Ses/day',          val: `${sessions.sessionsPerActiveDay ?? 0}` },
     { lbl: 'Total hours',      val: `${sessions.totalHours ?? 0} h` },
-    { lbl: 'API cost',         val: `$${apiCost.toFixed(0)}`,   color: 'var(--t100)' },
-    { lbl: 'ROI',              val: `${roi.toFixed(1)}×`,       color: QB.roiColor(roi) },
+    { lbl: partial ? 'Known cost' : 'API cost', val: partial && !apiCost ? '—' : `$${apiCost.toFixed(0)}`, color: 'var(--t100)' },
+    { lbl: 'ROI', val: partial ? '—' : `${roi.toFixed(1)}×`, color: partial ? 'var(--t400)' : QB.roiColor(roi) },
     { lbl: 'Tokens',           val: QB.fmtTokens(tokens) },
   ];
 
@@ -750,6 +761,7 @@ function _pressureColumn(title, dist) {
       <div class="an-pcol-head">${QB.esc(title)} · <b>${dist.hotCount}/${dist.total}</b> hot (&gt;=90%)</div>
       <div class="an-threshold">${rows}</div>
       <div class="an-pcol-worst">Worst ${QB.esc(worst)}</div>
+      ${dist.uncertainGaps ? `<div class="an-pcol-worst">Unconfirmed resets after gaps: ${dist.uncertainGaps}</div>` : ''}
     </div>`;
 }
 
@@ -768,19 +780,20 @@ function _buildFiveHourPressure(data) {
 function _buildCostEfficiency(data) {
   const elTiles = document.getElementById('an-cost-eff');
   if (!elTiles) return;
+  const partial = data.partialPricing?.[_provider];
   const eff = _pick(data.costEfficiency, {
     costPer1kOutputTokens: 0, costPerActiveHour: 0, subCostPerActiveHour: 0,
     costPerSession: 0, outputTokensPerActiveHour: 0, tokensPerSession: 0,
   });
 
   const tiles = [
-    { lbl: '$/1k output',  val: `$${(eff.costPer1kOutputTokens ?? 0).toFixed(3)}` },
-    { lbl: '$/hr (API)',   val: `$${(eff.costPerActiveHour ?? 0).toFixed(2)}` },
+    { lbl: '$/1k output',  val: partial ? '—' : `$${(eff.costPer1kOutputTokens ?? 0).toFixed(3)}` },
+    { lbl: '$/hr (API)',   val: partial ? '—' : `$${(eff.costPerActiveHour ?? 0).toFixed(2)}` },
   ];
   if ((eff.subCostPerActiveHour ?? 0) > 0) {
     tiles.push({ lbl: '$/hr (sub)', val: `$${eff.subCostPerActiveHour.toFixed(2)}` });
   }
-  tiles.push({ lbl: '$/session',   val: `$${(eff.costPerSession ?? 0).toFixed(2)}` });
+  tiles.push({ lbl: '$/session',   val: partial ? '—' : `$${(eff.costPerSession ?? 0).toFixed(2)}` });
   tiles.push({ lbl: 'Out tok/hr',  val: QB.fmtTokens(Math.round(eff.outputTokensPerActiveHour ?? 0)) });
   tiles.push({ lbl: 'Tok/session', val: QB.fmtTokens(Math.round(eff.tokensPerSession ?? 0)) });
 

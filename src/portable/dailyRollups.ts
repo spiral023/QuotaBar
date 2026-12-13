@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import path from "node:path";
-import { reconcileStoredCost } from "../pricing/stored-cost";
+import { lacksStoredPrice, PARTIAL_PRICING, reconcileStoredCost } from "../pricing/stored-cost";
 import { writeFileAtomic } from "../shared/atomicFile";
 import { zonedDayKey } from "../shared/zonedDate";
 import { isNeutralInternalMarker } from "./eventAdapters";
@@ -19,7 +19,7 @@ export interface DailyUsageRollup {
 }
 
 const REVISION_FILE = "daily-rollups-revision";
-const VERSION = 3;
+const VERSION = 4;
 interface RollupRevision { epoch: string; partitions: Record<string, string> }
 export interface RollupSource { month: string; identity: string }
 interface CachedPartition { identity: string; rows: DailyUsageRollup[] }
@@ -91,6 +91,10 @@ export function aggregateDaily(events: readonly PortableUsageEvent[], timeZone: 
       rows.set(key, row);
     }
     row.count++;
+    if (lacksStoredPrice(event)) {
+      row.reportEvent.pricingVersion = PARTIAL_PRICING;
+      row.rawEvent.pricingVersion = PARTIAL_PRICING;
+    }
     if (event.occurredAt < row.firstActivity) row.firstActivity = event.occurredAt;
     for (const target of [row.reportEvent, row.rawEvent]) {
       if (event.occurredAt > target.occurredAt) target.occurredAt = event.occurredAt;
@@ -130,17 +134,28 @@ export async function selectDailyRollups(
   readRange: (range: { since: string; until: string }) => Promise<PortableUsageEvent[]>,
 ): Promise<DailyUsageRollup[]> {
   const result: DailyUsageRollup[] = [];
+  const partial = new Map<string, { first: number; last: number; ids: Set<string> }>();
   for (const row of rows) {
     const first = Date.parse(row.firstActivity), last = Date.parse(row.reportEvent.occurredAt);
     if ((bounds.since !== undefined && last < bounds.since) || (bounds.until !== undefined && first > bounds.until)) continue;
     if ((bounds.since === undefined || first >= bounds.since) && (bounds.until === undefined || last <= bounds.until)) result.push(row);
     else {
-      const events = await readRange({
-        since: new Date(Math.max(first, bounds.since ?? first)).toISOString(),
-        until: new Date(Math.min(last, bounds.until ?? last)).toISOString(),
-      });
-      const groups = aggregateDaily(events.filter((event) => event.provider === row.reportEvent.provider && event.model === row.reportEvent.model), timeZone);
-      result.push(...groups.filter((group) => group.reportEvent.id === row.reportEvent.id));
+      const slice = partial.get(row.day) ?? { first, last, ids: new Set<string>() };
+      slice.first = Math.min(slice.first, first);
+      slice.last = Math.max(slice.last, last);
+      slice.ids.add(row.reportEvent.id);
+      partial.set(row.day, slice);
+    }
+  }
+  // Read each clipped day once across providers and models. Fully covered
+  // groups in the same interval were already added from the daily cache.
+  for (const { first, last, ids } of partial.values()) {
+    const events = await readRange({
+      since: new Date(Math.max(first, bounds.since ?? first)).toISOString(),
+      until: new Date(Math.min(last, bounds.until ?? last)).toISOString(),
+    });
+    for (const group of aggregateDaily(events, timeZone)) {
+      if (ids.has(group.reportEvent.id)) result.push(group);
     }
   }
   return result.sort((a, b) => a.firstActivity.localeCompare(b.firstActivity));
@@ -163,6 +178,7 @@ function mergePartitions(partitions: Record<string, CachedPartition>): DailyUsag
       prior.pricing.cacheComplete &&= row.pricing.cacheComplete;
       for (const field of ["reportEvent", "rawEvent"] as const) {
         const target = prior[field], source = row[field];
+        if (source.pricingVersion === PARTIAL_PRICING) target.pricingVersion = PARTIAL_PRICING;
         if (source.occurredAt > target.occurredAt) target.occurredAt = source.occurredAt;
         for (const key of tokenKeys) target[key] += source[key];
         for (const key of ["costUSD", ...costKeys] as const) target[key]! += source[key]!;

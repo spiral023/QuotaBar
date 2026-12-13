@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.5.0 - 2026-12-13
+
+### New in QuotaBar 2.5.0
+
+- Select a day in History to explore projects, sessions, models and cache usage. Account anonymization also hides project and session names.
+- See which limit is closer to exhaustion in the tray. Stale readings are marked, and account switches reset alert state.
+- Updated model benchmarks, aliases and offline pricing. An asterisk flags incomplete costs. Token totals still include unpriced usage.
+
+### Accuracy and performance
+
+- Reduce duplicate counts for Codex forks and Claude transcript copies. Existing archives are preserved without retroactive corrections.
+- Improve pricing for cached input and fast requests, and distinguish repeated hours during daylight saving transitions.
+- Reduce repeated log reads and redundant price lookups for large histories.
+
 ## 2.4.3 - 2026-11-23
 
 ### Fixes

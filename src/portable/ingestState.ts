@@ -13,6 +13,9 @@ export interface CurrentIngestSourceState {
   ctimeNs: string;
   processedAt: string;
   eventIds: string[];
+  /** Local-only digests for Claude parent links and request ownership. */
+  claudeClaims?: string[];
+  pendingPricing?: true;
   active: boolean;
 }
 
@@ -166,6 +169,8 @@ function parseDelta(value: unknown): PortableIngestStateDelta {
       ctimeNs: current.ctimeNs,
       processedAt: current.processedAt,
       eventIds: uniqueSorted(current.eventIds),
+      ...(current.claudeClaims ? { claudeClaims: [...current.claudeClaims] } : {}),
+      ...(current.pendingPricing ? { pendingPricing: true } : {}),
       active: current.active,
     };
   }
@@ -240,6 +245,8 @@ function parseState(value: unknown): ParsedPortableIngestState {
       ctimeNs: current.ctimeNs,
       processedAt: current.processedAt,
       eventIds: uniqueSorted(current.eventIds),
+      ...(current.claudeClaims ? { claudeClaims: [...current.claudeClaims] } : {}),
+      ...(current.pendingPricing ? { pendingPricing: true } : {}),
       active: current.active,
     };
   }
@@ -274,8 +281,14 @@ function isOwnedLegacySource(source: Record<string, unknown>): source is {
 }
 
 function isCurrentSourceRecord(source: Record<string, unknown>): boolean {
+  const claims = source.claudeClaims;
+  if (source.pendingPricing !== undefined && (source.pendingPricing !== true || claims === undefined)) return false;
+  if (claims !== undefined && (source.provider !== "claude" || !Array.isArray(claims)
+    || !claims.every(value => typeof value === "string" && /^(?:[a-f0-9]{32}){1,2}$/.test(value)))) return false;
   return hasExactKeys(source, [
     "provider", "path", "size", "mtimeNs", "ctimeNs", "processedAt", "eventIds", "active",
+    ...(claims !== undefined ? ["claudeClaims"] : []),
+    ...(source.pendingPricing ? ["pendingPricing"] : []),
   ]) && isProvider(source.provider) && typeof source.path === "string" && path.isAbsolute(source.path)
     && isDecimal(source.size) && isDecimal(source.mtimeNs) && isDecimal(source.ctimeNs)
     && isTimestamp(source.processedAt) && isEventIds(source.eventIds) && typeof source.active === "boolean";

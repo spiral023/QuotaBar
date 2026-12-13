@@ -143,7 +143,7 @@ function providerIconHtml(provider) {
 }
 
 function effectiveUsageWindow(fiveH, weekly) {
-  const windows = [fiveH, weekly].filter(w => typeof w?.usedPercent === 'number');
+  const windows = [fiveH, weekly].filter(w => Number.isFinite(w?.usedPercent));
   if (windows.length === 0) return null;
   return windows.reduce((best, win) => win.usedPercent > best.usedPercent ? win : best);
 }
@@ -338,14 +338,22 @@ async function hydrateWindowBudgets(snapshots, gen) {
 function windowBadgeHtml(cf) {
   if (!cf || !cf.windowLabel) return '';
   const days = cf.windowDays ?? '?';
-  const mode = cf.calculationMode === 'actual-span' ? 'actual span' : 'fixed window';
   const text = cf.calculationMode === 'actual-span' ? `${days}d (all)` : cf.windowLabel;
-  const tip = `Cost window: ${cf.windowLabel}\nDays: ${days}\nMode: ${mode}`;
-  return `<span class="badge b-window" data-tip="${QB.esc(tip)}">${QB.esc(text)}</span>`;
+  const tip = cf.calculationMode === 'actual-span'
+    ? 'All available provider logs. Quick Stats also includes archived usage.'
+    : `Last ${cf.windowLabel === '7d' ? 168 : 720} hours of provider logs. Quick Stats uses local calendar days including today.`;
+  return `<span class="badge b-window" tabindex="0" data-tip="${QB.esc(tip)}">${QB.esc(text)}</span>`;
 }
 
 function costBadgeHtml(cf) {
   if (!cf) return '';
+  if (cf.missingPricingModels?.length) {
+    const label = cf.apiCostUSD > 0 ? `$${cf.apiCostUSD.toFixed(2)} · Partial pricing` : 'Pricing unavailable';
+    const hint = 'Prices are missing for ' + cf.missingPricingModels.join(', ') +
+      '. Token totals include these models. The subscription comparison is unavailable.';
+    return `<span class="badge b-cost" tabindex="0" data-tip="${QB.esc(hint)}">${label}</span>`;
+  }
+  if (cf.apiCostUSD === 0 && cf.tokenUsage?.totalTokens > 0) return '<span class="badge b-cost">$0.00</span>';
   const roiTip = cf.factor !== null
     ? `API cost ÷ proportional subscription price\nfor ${cf.windowLabel || 'this window'} (${cf.windowDays ?? '?'}d).\n1× = subscription equivalent.`
     : '';
@@ -417,7 +425,13 @@ function renderStandard(snap, name, delay, acctIdx) {
   const bars = barGroups.join('');
 
   const bdgs = [];
-  if (snap.status === 'stale') bdgs.push(`<span class="badge b-stale">Stale</span>`);
+  if (snap.status === 'stale') {
+    const measured = Date.parse(snap.measuredAt);
+    const hint = Number.isFinite(measured)
+      ? 'Last successful reading: ' + new Date(measured).toLocaleString()
+      : 'The last successful reading could not be dated.';
+    bdgs.push(`<span class="badge b-stale" tabindex="0" data-tip="${QB.esc(hint)}">Stale</span>`);
+  }
   if (weekly?.pace) bdgs.push(`<span class="badge ${paceClass(weekly.pace.stage)}">${paceLabel(weekly.pace.stage)}</span>`);
   const costHtml = costBadgeHtml(snap.costFactor);
   if (costHtml) bdgs.push(costHtml);
@@ -436,7 +450,7 @@ function renderStandard(snap, name, delay, acctIdx) {
             <span class="card-chevron">›</span>
           </div>
         </div>
-        ${snap.identity?.email ? (QB.settings?.anonymizeAccounts ? `<div class="prov-account" title="${QB.esc(snap.identity.email)}">Account ${acctIdx}</div>` : `<div class="prov-account" title="Active account">${QB.esc(snap.identity.email)}</div>`) : ''}
+        ${snap.identity?.email ? (QB.settings?.anonymizeAccounts !== false ? `<div class="prov-account">Account ${acctIdx}</div>` : `<div class="prov-account" title="Active account">${QB.esc(snap.identity.email)}</div>`) : ''}
         ${bars}
         ${bdgs.length ? `<div class="badges">${bdgs.join('')}</div>` : ''}
         ${windowBudgetCollapseHtml(snap)}

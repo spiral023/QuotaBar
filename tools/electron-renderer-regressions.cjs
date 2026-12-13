@@ -3,6 +3,42 @@ const path = require('node:path');
 
 /** Exercise request ordering and literal text through the real Chromium DOM. */
 module.exports = async function rendererRegressions(electron, page, output) {
+  await page.click('#tab-history');
+  await page.waitForSelector('.hr-day-link');
+  const history = await page.evaluate(async () => {
+    const ipc = QB.ipc;
+    const pending = [];
+    QB.ipc = { ...ipc, invoke(channel, ...args) {
+      if (channel !== 'reports:get' || args[0]?.type !== 'session') return ipc.invoke(channel, ...args);
+      return new Promise(resolve => pending.push(resolve));
+    } };
+    const buttons = document.querySelectorAll('.hr-day-link');
+    const panel = document.querySelector('#hr-day');
+    const respond = async (index, label) => {
+      pending[index]({ rows: [{
+        provider: 'claude', project: 'fixture-private', costUSD: 1, totalTokens: 10,
+        modelBreakdowns: [{ model: label, costUSD: 1, totalTokens: 10 }],
+      }] });
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    };
+    try {
+      buttons[0].click();
+      buttons[buttons.length - 1].click();
+      await respond(1, '<i id="fixture-tag">current</i>');
+      await respond(0, 'old-response');
+      const current = panel.textContent.includes('current') && !panel.textContent.includes('old-response');
+      const safe = !panel.querySelector('#fixture-tag') && !panel.innerHTML.includes('fixture-private');
+      buttons[0].click();
+      panel.querySelector('.hr-day-close').click();
+      await respond(2, 'closed-response');
+      return { current, safe, closed: panel.hidden && panel.childElementCount === 0 };
+    } finally {
+      QB.ipc = ipc;
+      QB.closeHistoryDay();
+    }
+  });
+  assert.deepEqual(history, { current: true, safe: true, closed: true });
+
   await page.click('#tab-analytics');
   await page.waitForSelector('#an-line-canvas');
   await page.evaluate(async () => {

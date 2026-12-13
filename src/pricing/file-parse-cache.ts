@@ -20,8 +20,24 @@ export class FileParseCache<T> {
 
   get size(): number { return this.entries.size; }
 
-  async get(filePath: string, parse: () => Promise<T>): Promise<T> {
+  /** Avoid displacing a pending hit during a sequential scan larger than
+   * the cache. Keep the original file order and recheck every fingerprint. */
+  startScan(files: readonly { file: string }[]): (file: string, parse: () => Promise<T>) => Promise<T> {
+    const pending = new Set<string>();
+    for (const { file } of files) {
+      const key = path.resolve(file);
+      if (this.entries.has(key)) pending.add(key);
+    }
+    return (file, parse) => this.lookup(file, parse, pending);
+  }
+
+  get(filePath: string, parse: () => Promise<T>): Promise<T> {
+    return this.lookup(filePath, parse);
+  }
+
+  private async lookup(filePath: string, parse: () => Promise<T>, pending?: Set<string>): Promise<T> {
     const resolved = path.resolve(filePath);
+    pending?.delete(resolved);
     const fingerprint = await fileFingerprint(resolved);
     if (fingerprint === null) { this.remove(resolved); return parse(); }
     const existing = this.entries.get(resolved);
@@ -36,8 +52,12 @@ export class FileParseCache<T> {
     if (items > this.maxItems) return value;
     // Another asynchronous parse may have completed for the same file meanwhile.
     this.remove(resolved);
+    while (this.entries.size >= this.maxEntries || this.items + items > this.maxItems) {
+      const oldest = this.entries.keys().next().value!;
+      if (pending?.has(oldest)) return value;
+      this.remove(oldest);
+    }
     this.entries.set(resolved, { fingerprint, value, items }); this.items += items;
-    while (this.entries.size > this.maxEntries || this.items > this.maxItems) this.remove(this.entries.keys().next().value!);
     return value;
   }
 

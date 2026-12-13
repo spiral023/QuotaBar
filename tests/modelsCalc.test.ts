@@ -160,6 +160,22 @@ describe("filterRange / previousRange", () => {
 });
 
 describe("buildRateSeries", () => {
+  it("preserves both fall-back hours in gap-filled charts and leaves incomplete rates empty", () => {
+    const hours = [
+      "2026-10-25 01:00", "2026-10-25 02:00 A UTC+02:00", "2026-10-25 02:00 B UTC+01:00", "2026-10-25 03:00",
+    ];
+    const cells = hours.map((time, i) => day(time, "gpt-5.5", { outputTokens: i + 1, partialPricing: i === 1 }));
+    const stack = calc.buildStack(cells, "output", "hourly", 0, true);
+    expect(stack.buckets).toEqual(hours);
+    expect(stack.series[0].values).toEqual([1, 2, 3, 4]);
+    const rate = calc.buildRateSeries(cells, "hourly", true);
+    expect(rate.buckets).toEqual(hours);
+    expect(rate.codex[1]).toBeNull();
+    expect(rate.total[1]).toBeNull();
+    expect(rate.total[2]).toBeGreaterThan(0);
+    expect(calc.fillReportBuckets(["2026-W52", "2027-W01"], "weekly")).toEqual(["2026-W52", "2026-W53", "2027-W01"]);
+  });
+
   it("computes effective $/MTok per provider and total per bucket", () => {
     const days = [
       // Tag 1: Claude $2 / 1M = $2/MTok; Codex $1 / 2M = $0.5/MTok
@@ -529,6 +545,18 @@ describe("providerRibbon", () => {
 });
 
 describe("providerCostBreakdown", () => {
+  it("keeps known costs but suppresses rates for providers with missing prices", () => {
+    const results = calc.providerCostBreakdown([
+      day("2026-01-01", "gpt-5.5", { inputCostUSD: 1 }),
+      day("2026-01-02", "gpt-5.5", { costUSD: 0, partialPricing: true }),
+      day("2026-01-02", "claude-sonnet"),
+    ]);
+    const partial = results.find(p => p.provider === "codex")!;
+    expect(partial).toMatchObject({ partialPricing: true, totalCostUSD: 1, totalTokens: 300, effPerMTok: null });
+    expect(partial.rows.every(row => row.perMTok === null)).toBe(true);
+    expect(results.find(p => p.provider === "claude")!.effPerMTok).toBeGreaterThan(0);
+  });
+
   const days = [
     day("2026-01-05", "claude-opus-4-8", {
       inputTokens: 100_000, outputTokens: 50_000, cacheReadTokens: 200_000, cacheCreationTokens: 10_000,

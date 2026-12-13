@@ -2,6 +2,29 @@ import { describe, expect, it } from "vitest";
 import { LiteLLMFetcher } from "../src/pricing/litellm-fetcher";
 
 describe("LiteLLMFetcher (offline mode)", () => {
+  it.each([
+    ["openai/gpt-6.3-astra", 8, 40, .4],
+    ["gpt-6.1-sol-2026-09-29", 2, 10, .1],
+    ["google/gemini-4-neon", 3, 15, .15],
+    ["gemini-4-hydrogen", 1.5, 7.5, .075],
+    ["qwencloud/qwen4-35b-a3b", .06, .36, .003],
+    ["dashscope/qwen3.8-max-0902", 2, 6, .25],
+    ["dashscope/deepseek-v4.1-flash-1017", .3, 1.2, .006],
+    ["deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017", .14, .42, .0042],
+  ])("uses standard USD rates per million tokens for %s", async (model, input, output, read) => {
+    expect(await new LiteLLMFetcher(true).getModelPricing(model)).toMatchObject({
+      input_cost_per_token: input / 1e6,
+      output_cost_per_token: output / 1e6,
+      cache_read_input_token_cost: read / 1e6,
+    });
+  });
+
+  it.each(["ollama/qwen4-35b-a3b", "local/gpt-5.5", "qwen4-35b-a3b-Q4_K_M.gguf",
+    "qwen3.8-max-1201", "gpt-6.3-astra-custom", "other/glm-5.4", "deepseek-v4.1-flash-1017",
+  ])("does not infer an API rate for %s", async model => {
+    expect(await new LiteLLMFetcher(true).getModelPricing(model)).toBeNull();
+  });
+
   it("returns fallback pricing for claude-sonnet-4-5", async () => {
     const fetcher = new LiteLLMFetcher(true);
     const pricing = await fetcher.getModelPricing("claude-sonnet-4-5");

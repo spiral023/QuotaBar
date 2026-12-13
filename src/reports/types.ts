@@ -30,6 +30,7 @@ export interface CostComponents {
 }
 
 export interface ModelBreakdown extends CostComponents {
+  partialPricing?: boolean;
   model: string;
   inputTokens: number;
   outputTokens: number;
@@ -49,6 +50,7 @@ export interface ReportTotals {
 }
 
 export interface ReportRow extends ReportTotals {
+  partialPricing?: boolean;
   bucket: string;
   provider: "claude" | "codex";
   project?: string;

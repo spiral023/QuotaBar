@@ -1,6 +1,21 @@
 import type { CostComponents } from "../reports/types";
 import { ZERO_BREAKDOWN } from "./cost-calculator";
 
+/** Derived rows retain a coverage flag even when their known costs add up to zero. */
+export const PARTIAL_PRICING = "partial-pricing";
+
+export function lacksStoredPrice(item: CostComponents & {
+  pricingVersion?: string; partialPricing?: boolean; costUSD?: number; inputTokens: number; outputTokens: number;
+  cacheReadTokens?: number; cacheCreationTokens?: number;
+}): boolean {
+  if (item.partialPricing || item.pricingVersion === PARTIAL_PRICING || item.pricingVersion === "unpriced-model") return true;
+  if (item.costUSD !== undefined) return false;
+  return (item.inputTokens > 0 && item.inputCostUSD === undefined)
+    || (item.outputTokens > 0 && item.outputCostUSD === undefined)
+    || ((item.cacheReadTokens ?? 0) > 0 && item.cacheReadCostUSD === undefined)
+    || ((item.cacheCreationTokens ?? 0) > 0 && item.cacheCreationCostUSD === undefined);
+}
+
 export function reconcileStoredCost(item: CostComponents & { costUSD?: number }): {
   costUSD: number;
   inputCostUSD: number;

@@ -114,18 +114,31 @@
   // zwischen erstem und letztem vorhandenen Bucket ergänzt (leere Lücken).
   function bucketAxis(days, granularity, fillGaps) {
     const bucketOf = bucketFnFor(granularity);
-    const present = Array.from(new Set(days.map(bucketOf))).sort();
-    if (!fillGaps || present.length < 2) return present;
+    const keys = days.map(bucketOf);
+    return fillGaps ? fillReportBuckets(keys, granularity) : Array.from(new Set(keys)).sort();
+  }
+
+  // Both panels request the renderer's local zone. Keep all actual buckets,
+  // including offset-qualified repetitions, when filling gaps in local time.
+  function fillReportBuckets(keys, granularity) {
+    const present = Array.from(new Set(keys)).sort();
+    if (present.length < 2) return present;
     const max = present[present.length - 1];
-    const seq = [];
+    const seq = new Set(present);
+    const repeated = new Set(granularity === 'hourly'
+      ? present.filter(key => key.length > 16).map(key => key.slice(0, 16)) : []);
     let cur = present[0];
-    for (let i = 0; i < 100000 && cur <= max; i++) {
-      seq.push(cur);
+    for (let i = 0; cur <= max; i++) {
+      if (i >= 10000) return present;
+      if (granularity !== 'hourly' || (!repeated.has(cur)
+        && new Date(cur.slice(0, 16).replace(' ', 'T')).getHours() === Number(cur.slice(11, 13)))) {
+        seq.add(cur);
+      }
       const nxt = nextBucket(cur, granularity);
       if (!nxt || nxt <= cur) break;
       cur = nxt;
     }
-    return seq;
+    return Array.from(seq).sort();
   }
 
   /**
@@ -189,8 +202,9 @@
       const lane = d.provider === 'claude' ? acc.claude : acc.codex;
       lane[i].cost += d.costUSD; lane[i].tokens += d.totalTokens;
       acc.total[i].cost += d.costUSD; acc.total[i].tokens += d.totalTokens;
+      if (d.partialPricing) lane[i].partial = acc.total[i].partial = true;
     }
-    const rate = (lane) => lane.map((x) => x.tokens > 0 ? (x.cost / x.tokens) * 1e6 : null);
+    const rate = (lane) => lane.map((x) => x.tokens > 0 && !x.partial ? (x.cost / x.tokens) * 1e6 : null);
     return { buckets, claude: rate(acc.claude), codex: rate(acc.codex), total: rate(acc.total) };
   }
 
@@ -226,6 +240,7 @@
       m.cacheReadTokens += d.cacheReadTokens;
       m.totalTokens += d.totalTokens;
       m.costUSD += d.costUSD;
+      if (d.partialPricing) m.partialPricing = true;
       if (d.date < m.firstUsed) m.firstUsed = d.date;
       if (d.date > m.lastUsed) m.lastUsed = d.date;
     }
@@ -245,16 +260,19 @@
     const prevCost = prevAgg.reduce((s, m) => s + m.costUSD, 0);
     const prevTokens = prevAgg.reduce((s, m) => s + m.totalTokens, 0);
 
-    const byCost = agg.slice().sort((a, b) => b.costUSD - a.costUSD);
-    const byOutput = agg.slice().sort((a, b) => b.outputTokens - a.outputTokens);
+    // Unknown usage contributes to totals but cannot win a model ranking.
+    const ranked = agg.filter((m) => m.model !== 'Unknown model');
+    const byCost = ranked.filter(m => m.costUSD > 0).sort((a, b) => b.costUSD - a.costUSD);
+    const byOutput = ranked.slice().sort((a, b) => b.outputTokens - a.outputTokens);
 
-    const effPerMTok = effPerMTokOf(totalCost, totalTokens);
-    const prevEff = effPerMTokOf(prevCost, prevTokens);
+    const effPerMTok = agg.some(m => m.partialPricing) ? null : effPerMTokOf(totalCost, totalTokens);
+    const prevEff = prevAgg.some(m => m.partialPricing) ? null : effPerMTokOf(prevCost, prevTokens);
 
     // "Preis/Leistung": kaum genutzte Modelle (Token-Anteil < Schwelle)
     // ausschließen, damit ein 1-%-Modell die Wertung nicht dominiert.
     let bestValue = null;
-    for (const m of agg) {
+    for (const m of ranked) {
+      if (m.partialPricing) continue;
       const score = benchmarks[m.model];
       const eff = effPerMTokOf(m.costUSD, m.totalTokens);
       if (typeof score !== 'number' || !eff) continue;
@@ -267,8 +285,8 @@
     }
 
     return {
-      activeModels: agg.length,
-      activeModelsDelta: prevDays.length > 0 ? agg.length - prevAgg.length : null,
+      activeModels: ranked.length,
+      activeModelsDelta: prevDays.length > 0 ? ranked.length - prevAgg.filter((m) => m.model !== 'Unknown model').length : null,
       topCost: byCost[0]
         ? { model: byCost[0].model, provider: byCost[0].provider, costUSD: byCost[0].costUSD,
             sharePct: totalCost > 0 ? (byCost[0].costUSD / totalCost) * 100 : 0 }
@@ -290,7 +308,7 @@
     const totalCost = agg.reduce((s, m) => s + m.costUSD, 0);
     const totalTokens = agg.reduce((s, m) => s + m.totalTokens, 0);
     return agg.map((m) => {
-      const eff = effPerMTokOf(m.costUSD, m.totalTokens);
+      const eff = m.partialPricing ? null : effPerMTokOf(m.costUSD, m.totalTokens);
       const score = typeof benchmarks[m.model] === 'number' ? benchmarks[m.model] : null;
       const cacheBase = m.inputTokens + m.cacheReadTokens;
       return {
@@ -534,6 +552,7 @@
       e.cacheCreationTokens += d.cacheCreationTokens;
       e.totalTokens += d.totalTokens;
       e.costUSD += d.costUSD;
+      if (d.partialPricing) e.partialPricing = true;
       e.inputCostUSD += d.inputCostUSD || 0;
       e.outputCostUSD += d.outputCostUSD || 0;
       e.cacheReadCostUSD += d.cacheReadCostUSD || 0;
@@ -546,7 +565,7 @@
         .map((t) => ({
           key: t.key, label: t.label,
           tokens: e[t.tokensKey], costUSD: e[t.costKey],
-          perMTok: perMTok(e[t.costKey], e[t.tokensKey]),
+          perMTok: e.partialPricing ? null : perMTok(e[t.costKey], e[t.tokensKey]),
           tokenPct: e.totalTokens > 0 ? (e[t.tokensKey] / e.totalTokens) * 100 : 0,
         }))
         .filter((r) => r.tokens > 0);
@@ -555,7 +574,8 @@
         rows,
         totalTokens: e.totalTokens,
         totalCostUSD: e.costUSD,
-        effPerMTok: perMTok(e.costUSD, e.totalTokens),
+        ...(e.partialPricing ? { partialPricing: true } : {}),
+        effPerMTok: e.partialPricing ? null : perMTok(e.costUSD, e.totalTokens),
         // true, sobald das Backend Per-Typ-Kosten geliefert hat (nach v2-Rebuild).
         hasCostBreakdown: componentSum > 0,
       };
@@ -579,5 +599,5 @@
     };
   }
 
-  return { isoAddDays, filterWindow, previousWindow, filterRange, previousRange, metricOf, isoWeek, bucketFnFor, nextBucket, bucketAxis, buildStack, buildRateSeries, modelColorOrder, aggregateByModel, computeKpis, tableRows, scatterPoints, scatterBubbleColors, scatterAxisColorScale, scatterOptimumRegion, scatterTrendCurve, trendResidual, adoptionTimeline, cacheEfficiency, providerRibbon, tokenTypeBreakdown, providerCostBreakdown };
+  return { isoAddDays, filterWindow, previousWindow, filterRange, previousRange, metricOf, isoWeek, bucketFnFor, nextBucket, bucketAxis, fillReportBuckets, buildStack, buildRateSeries, modelColorOrder, aggregateByModel, computeKpis, tableRows, scatterPoints, scatterBubbleColors, scatterAxisColorScale, scatterOptimumRegion, scatterTrendCurve, trendResidual, adoptionTimeline, cacheEfficiency, providerRibbon, tokenTypeBreakdown, providerCostBreakdown };
 });

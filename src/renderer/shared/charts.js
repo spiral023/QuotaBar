@@ -125,6 +125,7 @@ QB.charts.createStackedBar = function(ctx, labels, datasets, opts) {
     data: { labels, datasets },
     plugins: [QB.charts.planChangePlugin],
     options: {
+      ...(opts?.onClick ? { onClick: opts.onClick } : {}),
       responsive: true,
       maintainAspectRatio: false,
       animation: { duration: 300 },

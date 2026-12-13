@@ -19,6 +19,7 @@ import {
   type SourceFileRef,
 } from "../pricing/jsonl-reader";
 import { fromClaudeEntries, fromCodexEvents } from "./eventAdapters";
+import { ClaudeClaims } from "./claudeClaims";
 import { PORTABLE_COST_ENRICHMENT_VERSION } from "./costEnrichment";
 import {
   applyPortableIngestJournal,
@@ -299,7 +300,7 @@ async function ingestExclusive(
     }
     const value = { size: fingerprint.size, mtimeNs: fingerprint.mtimeNs, ctimeNs: fingerprint.ctimeNs };
     fingerprints.set(source.key, value);
-    if (!previous || !previous.active || !sameFingerprint(previous, value)) {
+    if (!previous || !previous.active || previous.pendingPricing || !sameFingerprint(previous, value)) {
       // Already read at exactly this fingerprint and its events reconciled; only
       // the missing price kept it out of the state, so reading it again is moot.
       const pending = retryMemo?.unresolved.get(source.key);
@@ -310,9 +311,10 @@ async function ingestExclusive(
   }
 
   const batches = new Map<string, PortableUsageEvent[]>();
+  const claudeClaims = new ClaudeClaims();
   const failedKeys = new Set<string>();
   for (const key of changedKeys) {
-    await readSource(sourceByKey.get(key) as KnownSource, readClaude, readCodex, options.enrichCosts, batches, failedKeys, errors);
+    await readSource(sourceByKey.get(key) as KnownSource, readClaude, readCodex, options.enrichCosts, batches, failedKeys, errors, claudeClaims);
   }
 
   const collisionOwners = new Set<string>();
@@ -331,13 +333,14 @@ async function ingestExclusive(
   }
   for (const ownerKey of [...collisionOwners].sort(compareText)) {
     if (!batches.has(ownerKey) && sourceByKey.has(ownerKey)) {
-      await readSource(sourceByKey.get(ownerKey) as KnownSource, readClaude, readCodex, options.enrichCosts, batches, failedKeys, errors);
+      await readSource(sourceByKey.get(ownerKey) as KnownSource, readClaude, readCodex, options.enrichCosts, batches, failedKeys, errors, claudeClaims);
     }
   }
+  claudeClaims.resolve(previousState);
   const unresolvedCostKeys = new Set<string>();
   if (enrichCosts) {
     for (const [sourceKey, events] of batches) {
-      if (events.some((event) => !hasCompleteCost(event))) unresolvedCostKeys.add(sourceKey);
+      if (events.some((event) => claudeClaims.includes(event) && !hasCompleteCost(event))) unresolvedCostKeys.add(sourceKey);
     }
   }
 
@@ -360,7 +363,7 @@ async function ingestExclusive(
   for (const source of knownSources) {
     const events = batches.get(source.key);
     if (!events) continue;
-    incoming.push(...events.filter(({ id }) => !protectedIds.has(id)));
+    incoming.push(...events.filter(event => !protectedIds.has(event.id) && claudeClaims.includes(event)));
     const wasChanged = changedKeys.includes(source.key);
     const intersectsProtected = events.some(({ id }) => protectedIds.has(id));
     if (wasChanged && !intersectsProtected) successfulChanged += 1;
@@ -370,7 +373,11 @@ async function ingestExclusive(
     } else {
       nextUnresolved.delete(source.key);
     }
-    if (!intersectsProtected && !unresolvedCostKeys.has(source.key)) {
+    // Persist ownership even while a price is missing. Otherwise another file
+    // can claim the same request during the retry interval or after restart.
+    const claims = claudeClaims.state(source.key, previousByKey.get(source.key)?.claudeClaims);
+    const pending = unresolvedCostKeys.has(source.key);
+    if (!intersectsProtected && (!pending || claims.claudeClaims)) {
       const fingerprint = fingerprints.get(source.key);
       if (fingerprint) {
         removeLegacySource(nextSources, source);
@@ -379,7 +386,9 @@ async function ingestExclusive(
           path: source.path,
           ...fingerprint,
           processedAt: new Date().toISOString(),
-          eventIds: [...new Set(events.map(({ id }) => id))].sort(),
+          eventIds: [...new Set(events.filter(event => claudeClaims.includes(event)).map(({ id }) => id))].sort(),
+          ...claims,
+          ...(pending ? { pendingPricing: true } : {}),
           active: true,
         };
       }
@@ -469,6 +478,7 @@ async function readSource(
   batches: Map<string, PortableUsageEvent[]>,
   failedKeys: Set<string>,
   errors: IngestError[],
+  claudeClaims: ClaudeClaims,
 ): Promise<void> {
   let providerEvents: ClaudeUsageEntry[] | CodexTokenEvent[];
   try {
@@ -486,6 +496,7 @@ async function readSource(
       : fromCodexEvents(providerEvents as CodexTokenEvent[]);
     const events = enrichCosts ? await enrichCosts(normalized.map(clonePortableEvent)) : normalized;
     if (enrichCosts && !preservesCostOnlyChanges(normalized, events)) throw new Error("invalid cost enrichment");
+    if (source.provider === "claude") claudeClaims.collect(source.key, providerEvents as ClaudeUsageEntry[], events);
     batches.set(source.key, events);
   } catch {
     failedKeys.add(source.key);

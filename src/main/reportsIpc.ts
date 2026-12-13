@@ -3,6 +3,7 @@ import { getSharedUsageStore } from "../portable/usageStore";
 import { planChangePoints } from "../pricing/plan-cost";
 import { generateUsageReport, portableReadRange } from "../reports/reportService";
 import type { ReportRequest } from "../reports/types";
+import { rendererReportMapper } from "../reports/rendererReport";
 import { rendererIpc } from "./rendererSecurity";
 
 const PORTABLE_DATA_PREPARING = { portableDataPreparing: true } as const;
@@ -21,7 +22,7 @@ export function registerReportIpc(isReady: () => Promise<boolean>, runtimeSettin
         ...planChangePoints(settings.plans, "claude", sinceDay, untilDay),
         ...planChangePoints(settings.plans, "codex",  sinceDay, untilDay),
       ] : [];
-      return { ...report, planChanges };
+      return { ...rendererReportMapper(settings.anonymizeAccounts !== false)(report), planChanges };
     });
 
 
@@ -41,6 +42,7 @@ export function registerReportIpc(isReady: () => Promise<boolean>, runtimeSettin
         { ...base, provider, source: "portable" },
         { settings, usageEvents },
       )));
-      return Object.fromEntries(providers.map((provider, index) => [provider, reports[index]]));
+      const present = rendererReportMapper(settings.anonymizeAccounts !== false);
+      return Object.fromEntries(providers.map((provider, index) => [provider, present(reports[index])]));
     });
 }

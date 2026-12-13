@@ -11,6 +11,32 @@ vi.mock("../src/portable/quotaStore", () => ({
 afterEach(() => vi.restoreAllMocks());
 
 describe("analytics summary portable isolation", () => {
+  it("prices the same seven-day interval in the summary, analytics total and daily chart", async () => {
+    const periodStartMs = new Date(2026, 10, 9, 12).getTime();
+    const periodEndMs = new Date(2026, 10, 16, 12).getTime();
+    const usageEvents = fromClaudeEntries([{
+      provider: "claude", timestamp: new Date(periodStartMs).toISOString(), model: "test-model",
+      project: "test", session: "one", inputTokens: 10, outputTokens: 0,
+      cacheCreationTokens: 0, cacheReadTokens: 0, costUSD: 14,
+    }]);
+    const input = {
+      periodStartMs, periodEndMs, nowMs: periodEndMs, since: "2026-11-09", until: "2026-11-16",
+      windowDays: 7, cacheHitRate: { claude: 0, codex: 0 }, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      settings: { ...defaultSettings, plans: [{
+        id: "plan", name: "Plan", provider: "claude" as const, currency: "USD" as const,
+        startsAt: "2026-01-01T00:00:00Z", endsAt: null, amount: 30,
+      }] },
+    };
+    const summary = await runAnalyticsTask({ ...input, task: "summary" }, { usageEvents });
+    const analytics = await runAnalyticsTask({ ...input, task: "get" }, { usageEvents });
+    for (const result of [summary, analytics]) {
+      expect(result.apiCostUSD.total).toBe(14);
+      expect(result.subscriptionCostUSD.total).toBe(7);
+      expect(result.roiFactor.combined).toBe(2);
+    }
+    expect(analytics.dailyBuckets.map(day => day.claudeSubUSD)).toEqual([0.5, 1, 1, 1, 1, 1, 1, 0.5]);
+  });
+
   it("reuses one module-level portable store across prewarm and summary tasks", async () => {
     const receivers: unknown[] = [];
     const read = vi.spyOn(PortableUsageStore.prototype, "read").mockImplementation(async function (this: PortableUsageStore) { receivers.push(this); return []; });

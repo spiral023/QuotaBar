@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { FileParseCache } from "./file-parse-cache";
 import { basenameAnySeparator } from "../shared/projectName";
+import { usageTimestamp } from "../shared/usageTimestamp";
 
 export interface CodexTokenEvent {
   timestamp: string;
@@ -14,6 +15,8 @@ export interface CodexTokenEvent {
   projectName?: string;
   inputTokens: number;
   cachedInputTokens: number;
+  cacheCreationTokens?: number;
+  speed?: "standard" | "fast";
   outputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
@@ -24,11 +27,14 @@ export interface CodexTokenEvent {
   cacheReadCostUSD?: number;
   pricingVersion?: string;
   sourceEventId?: string;
+  /** Original encounter ordinal when replay filtering removed earlier events. */
+  sourceOrdinal?: number;
 }
 
 type TokenTotals = {
   input_tokens: number;
   cached_input_tokens: number;
+  cache_write_input_tokens: number;
   output_tokens: number;
   reasoning_output_tokens: number;
   total_tokens: number;
@@ -76,9 +82,9 @@ export async function listCodexSourceFilesStrict(sessionsDir: string | string[])
   return refs;
 }
 
-/** Parses the given Codex source files. If billingStart is passed, older events are filtered out. */
-export async function readCodexTokensFromFiles(refs: CodexSourceFileRef[], billingStart?: Date): Promise<CodexTokenEvent[]> {
-  return readCodexEvents(refs, billingStart, false);
+/** Filter parsed events so earlier records still establish cumulative usage deltas. */
+export async function readCodexTokensFromFiles(refs: CodexSourceFileRef[], billingStart?: Date, billingEnd?: Date): Promise<CodexTokenEvent[]> {
+  return readCodexEvents(refs, billingStart, billingEnd, false);
 }
 
 /** Strict ingestion reader: outer stream errors propagate and failed parses are not cached. */
@@ -87,21 +93,29 @@ export async function readCodexTokensFromFilesStrict(
   billingStart?: Date,
   dependencies: StrictCodexReaderDependencies = {},
 ): Promise<CodexTokenEvent[]> {
-  return readCodexEvents(refs, billingStart, true, dependencies);
+  return readCodexEvents(refs, billingStart, undefined, true, dependencies);
 }
 
 async function readCodexEvents(
   refs: CodexSourceFileRef[],
   billingStart: Date | undefined,
+  billingEnd: Date | undefined,
   strict: boolean,
   dependencies: StrictCodexReaderDependencies = {},
 ): Promise<CodexTokenEvent[]> {
   const events: CodexTokenEvent[] = [];
+  const cached = strict ? undefined : codexFileCache.startScan(refs);
   for (const ref of refs) {
-    const parsed = strict
-      ? await parseCodexJsonlFile(ref.file, ref.baseDir, true, dependencies)
-      : await codexFileCache.get(ref.file, () => parseCodexJsonlFile(ref.file, ref.baseDir));
-    events.push(...(billingStart ? parsed.filter((event) => new Date(event.timestamp) >= billingStart) : parsed));
+    const parsed = cached
+      ? await cached(ref.file, () => parseCodexJsonlFile(ref.file, ref.baseDir))
+      : await parseCodexJsonlFile(ref.file, ref.baseDir, true, dependencies);
+    for (const event of parsed) {
+      if (billingStart || billingEnd) {
+        const ms = Date.parse(event.timestamp);
+        if (!Number.isFinite(ms) || (billingStart && ms < billingStart.getTime()) || (billingEnd && ms > billingEnd.getTime())) continue;
+      }
+      events.push(event);
+    }
   }
   return events;
 }
@@ -109,9 +123,10 @@ async function readCodexEvents(
 export async function readCodexTokensForPeriod(
   sessionsDir: string | string[],
   billingStart: Date,
+  billingEnd?: Date,
 ): Promise<CodexTokenEvent[]> {
   const refs = await listCodexSourceFiles(sessionsDir);
-  return readCodexTokensFromFiles(refs, billingStart);
+  return readCodexTokensFromFiles(refs, billingStart, billingEnd);
 }
 
 async function parseCodexJsonlFile(
@@ -124,6 +139,8 @@ async function parseCodexJsonlFile(
   let currentModel: string | null = null;
   let currentProjectName: string | null = null;
   let previousTotals = zeroTotals();
+  let speed: CodexTokenEvent["speed"];
+  const fork = new ForkBoundary();
 
   try {
     const rl = createInterface({
@@ -135,13 +152,16 @@ async function parseCodexJsonlFile(
       if (!trimmed) continue;
       let entry: Record<string, unknown>;
       try {
-        entry = JSON.parse(trimmed) as Record<string, unknown>;
+        const parsed = asRecord(JSON.parse(trimmed));
+        if (!parsed) continue;
+        entry = parsed;
       } catch {
         continue;
       }
 
       if (entry.type === "session_meta" || entry.type === "turn_context") {
         const payload = asRecord(entry.payload);
+        if (entry.type === "session_meta" && payload) fork.session(payload);
         const model = payload?.model;
         if (typeof model === "string" && model) currentModel = model;
         if (payload && Object.prototype.hasOwnProperty.call(payload, "cwd")) {
@@ -150,8 +170,22 @@ async function parseCodexJsonlFile(
         continue;
       }
 
-      if (entry.type !== "event_msg") continue;
       const payload = asRecord(entry.payload);
+      if (entry.type === "token_usage_record") {
+        fork.marker(payload?.thread_id, events.length, true);
+        continue;
+      }
+      if (entry.type !== "event_msg") continue;
+      if (payload?.type === "thread_settings_applied") {
+        fork.marker(payload.thread_id, events.length, false);
+        const settings = asRecord(payload.thread_settings);
+        if (settings && Object.hasOwn(settings, "service_tier")) {
+          const tier = settings.service_tier;
+          speed = tier === "priority" || tier === "fast" ? "fast"
+            : tier === "standard" || tier === "default" ? "standard" : undefined;
+        }
+        continue;
+      }
       if (!payload || payload.type !== "token_count" || payload.info == null) continue;
       const info = asRecord(payload.info);
       if (!info) continue;
@@ -173,14 +207,18 @@ async function parseCodexJsonlFile(
         previousTotals = {
           input_tokens: previousTotals.input_tokens + d.input_tokens,
           cached_input_tokens: previousTotals.cached_input_tokens + d.cached_input_tokens,
+          cache_write_input_tokens: previousTotals.cache_write_input_tokens + d.cache_write_input_tokens,
           output_tokens: previousTotals.output_tokens + d.output_tokens,
           reasoning_output_tokens: previousTotals.reasoning_output_tokens + d.reasoning_output_tokens,
           total_tokens: previousTotals.total_tokens + d.total_tokens,
         };
       }
 
-      const timestamp = typeof entry.timestamp === "string" ? entry.timestamp : null;
-      if (!timestamp) continue;
+      const timestamp = typeof entry.timestamp === "string" ? entry.timestamp
+        : typeof entry.timestamp === "number" && Number.isSafeInteger(entry.timestamp)
+          && entry.timestamp >= 1e12 && entry.timestamp < 1e13
+          ? new Date(entry.timestamp).toISOString() : null;
+      if (!timestamp || !usageTimestamp(timestamp)) continue;
 
       let delta: TokenTotals;
       if (lastUsage) {
@@ -192,6 +230,8 @@ async function parseCodexJsonlFile(
       }
 
       const model = resolveModel(info, currentModel);
+      const read = Math.min(delta.cached_input_tokens, delta.input_tokens);
+      const write = Math.min(delta.cache_write_input_tokens, delta.input_tokens - read);
       events.push({
         timestamp,
         model,
@@ -200,7 +240,9 @@ async function parseCodexJsonlFile(
         directory: path.relative(sessionsDir, path.dirname(filePath)) || ".",
         ...(currentProjectName ? { projectName: currentProjectName } : {}),
         inputTokens: delta.input_tokens,
-        cachedInputTokens: Math.min(delta.cached_input_tokens, delta.input_tokens),
+        cachedInputTokens: read,
+        ...(write ? { cacheCreationTokens: write } : {}),
+        ...(speed ? { speed } : {}),
         outputTokens: delta.output_tokens,
         reasoningOutputTokens: delta.reasoning_output_tokens,
         totalTokens: delta.total_tokens,
@@ -212,7 +254,59 @@ async function parseCodexJsonlFile(
     // file not found or read error — return what was collected so far
   }
 
-  return events;
+  return fork.ownUsage(events);
+}
+
+function identifier(value: unknown): string | undefined {
+  return typeof value === "string" ? value.trim() || undefined : undefined;
+}
+
+/** Only discard a proven replay interval. A missing parent or an old log may
+ * have no reliable boundary. Timestamps alone cannot establish ownership. */
+class ForkBoundary {
+  private child?: string;
+  private spawned = false;
+  private start?: number;
+  private end?: number;
+  private initialized = false;
+
+  session(payload: Record<string, unknown>): void {
+    if (this.initialized) return;
+    this.initialized = true;
+    const child = identifier(payload.id);
+    const agent = asRecord(asRecord(payload.source)?.subagent);
+    const spawnParent = identifier(asRecord(agent?.thread_spawn)?.parent_thread_id);
+    const parent = identifier(payload.forked_from_id) ?? spawnParent;
+    if (!child || !parent || child === parent) return;
+    this.child = child;
+    this.spawned = !!spawnParent;
+  }
+
+  marker(value: unknown, index: number, record: boolean): void {
+    if (!this.child || this.end !== undefined) return;
+    const thread = identifier(value);
+    if (thread === this.child || (this.spawned && record && !thread)) {
+      this.end = index;
+    } else if (thread && !(this.spawned && record)) {
+      this.start ??= index;
+    }
+  }
+
+  ownUsage(events: CodexTokenEvent[]): CodexTokenEvent[] {
+    const { start, end } = this;
+    if (start === undefined || end === undefined || start >= end) return events;
+    // Keep the original identity of each surviving same-instant request. This
+    // prevents a new import from overwriting an older, unrelated stored event.
+    const ordinals = new Map<string, number>();
+    for (const [index, event] of events.entries()) {
+      if (event.sourceEventId) continue;
+      const key = JSON.stringify([Date.parse(event.timestamp), event.model]);
+      const ordinal = ordinals.get(key) ?? 0;
+      ordinals.set(key, ordinal + 1);
+      if (index >= end) event.sourceOrdinal = ordinal;
+    }
+    return events.slice(0, start).concat(events.slice(end));
+  }
 }
 
 function resolveModel(info: Record<string, unknown>, currentModel: string | null): string {
@@ -226,9 +320,10 @@ function extractTotals(obj: Record<string, unknown>): TokenTotals {
   return {
     input_tokens: positiveNumber(obj.input_tokens),
     cached_input_tokens: positiveNumber(obj.cached_input_tokens),
+    cache_write_input_tokens: positiveNumber(obj.cache_write_input_tokens),
     output_tokens: positiveNumber(obj.output_tokens),
     reasoning_output_tokens: positiveNumber(obj.reasoning_output_tokens),
-    total_tokens: positiveNumber(obj.total_tokens),
+    total_tokens: positiveNumber(obj.total_tokens) || positiveNumber(obj.input_tokens) + positiveNumber(obj.output_tokens),
   };
 }
 
@@ -236,6 +331,7 @@ function diffTotals(current: TokenTotals, prev: TokenTotals): TokenTotals {
   return {
     input_tokens: Math.max(current.input_tokens - prev.input_tokens, 0),
     cached_input_tokens: Math.max(current.cached_input_tokens - prev.cached_input_tokens, 0),
+    cache_write_input_tokens: Math.max(current.cache_write_input_tokens - prev.cache_write_input_tokens, 0),
     output_tokens: Math.max(current.output_tokens - prev.output_tokens, 0),
     reasoning_output_tokens: Math.max(current.reasoning_output_tokens - prev.reasoning_output_tokens, 0),
     total_tokens: Math.max(current.total_tokens - prev.total_tokens, 0),
@@ -251,7 +347,7 @@ function sameTotals(left: TokenTotals, right: TokenTotals): boolean {
 }
 
 function zeroTotals(): TokenTotals {
-  return { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: 0 };
+  return { input_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: 0 };
 }
 
 function positiveNumber(value: unknown): number {

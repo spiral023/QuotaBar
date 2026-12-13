@@ -137,15 +137,9 @@ export function classifyWeeklyTransition(prev: WeeklyPoint, next: WeeklyPoint): 
 
 // --- 5h window segmentation -------------------------------------------------
 //
-// Two rules are in use and intentionally kept apart (merging them changes the
-// numbers shown in Analytics):
-//
-// - Drop-confirmed (window budget series, current-period rollup): a resetsAt
-//   change counts only when usage also fell, because Codex idle windows roll
-//   resetsAt forward on every poll while usage stays flat; a fall of more than
-//   FIVE_HOUR_RESET_DROP_PCT counts on its own (covers a missing resetsAt).
-// - resetsAt-only (7d window history, 5h pressure): any resetsAt change beyond
-//   the tolerance starts a new window.
+// Codex can move an idle window's reset time on every poll. Require
+// corroboration from usage before counting another window. Claude history
+// retains its fixed reset boundaries, including rising post-reset readings.
 
 /** Usage drop (percentage points) that marks a 5h reset even without a resetsAt change. */
 export const FIVE_HOUR_RESET_DROP_PCT = 15;
@@ -164,7 +158,17 @@ export function isFiveHourResetConfirmedByDrop(prev: FiveHourPoint | null, next:
     || next.pct < prev.pct - FIVE_HOUR_RESET_DROP_PCT;
 }
 
-/** resetsAt-only rule: the window's resetsAt moved beyond the tolerance. */
+export function classifyFiveHourTransition(
+  provider: string, previous: FiveHourPoint, current: FiveHourPoint, elapsedMs: number,
+): "same" | "reset" | "uncertain" {
+  if (provider !== "codex") {
+    return isFiveHourResetByResetsAt(previous.resetsAt, current.resetsAt) ? "reset" : "same";
+  }
+  if (isFiveHourResetConfirmedByDrop(previous, current)) return "reset";
+  return elapsedMs >= 5 * 3600_000 ? "uncertain" : "same";
+}
+
+/** Fixed reset boundary, allowing for timestamp jitter. */
 export function isFiveHourResetByResetsAt(
   windowResetsAt: string | null | undefined,
   nextResetsAt: string | null | undefined,

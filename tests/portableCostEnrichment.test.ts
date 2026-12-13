@@ -31,6 +31,15 @@ function resolver(pricing: ModelPricing | null) {
 }
 
 describe("portable cost enrichment", () => {
+  it("preserves a recorded zero even for an otherwise unpriced model", async () => {
+    const pricing = resolver(null);
+    const [result] = await enrichPortableEventCosts([
+      event({ model: "ag-proxy-model", costUSD: 0 }),
+    ], pricing, "standard");
+    expect(result).toMatchObject({ pricingVersion: "recorded-zero", costUSD: 0, outputCostUSD: 0 });
+    expect(pricing.getModelPricingBatch).not.toHaveBeenCalled();
+  });
+
   it("prices events without tokens at zero even when no price exists", async () => {
     const synthetic = event({
       model: "<synthetic>",

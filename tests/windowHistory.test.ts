@@ -7,6 +7,7 @@ import {
   type PressureDist,
 } from "../src/usage/windowHistory";
 import { mergeWindowHistory } from "../src/usage/windowHistoryStore";
+import { buildCurrentWindowUsage } from "../src/usage/windowBudgetRollup";
 
 const R1 = "2026-06-08T00:00:00.000Z";
 const R2 = "2026-06-15T00:00:00.000Z";
@@ -151,6 +152,23 @@ describe("mergeWindowHistory", () => {
 });
 
 describe("buildFiveHourPressure", () => {
+  it("counts idle Codex drift once and flags long gaps without inventing resets", () => {
+    const data = [0, 5, 10, 15, 375].map((minute, i) => {
+      const time = Date.parse("2026-06-02T00:00:00Z") + minute * 60_000;
+      return obs(new Date(time).toISOString(), i < 4 ? 42 : 44,
+        new Date(time + 5 * 3600_000).toISOString(), i + 2, R1, "codex");
+    });
+    const pressure = () => buildFiveHourPressure(data, SINCE, UNTIL, "codex");
+    const counts = () => [
+      buildWindowHistory(data, NOW)[0].usedWindows,
+      buildCurrentWindowUsage(data, 10, 6).observedUsedWindows, pressure().total,
+    ];
+    expect(counts()).toEqual([1, 1, 1]);
+    expect(pressure()).toMatchObject({ uncertainGaps: 1, worst: { pct: 44 } });
+    data.push(obs("2026-06-02T11:16:00Z", 9, "2026-06-02T16:16:00Z", 7, R1, "codex"));
+    expect(counts()).toEqual([2, 2, 2]);
+  });
+
   const SINCE = Date.parse("2026-06-01T00:00:00Z");
   const UNTIL = Date.parse("2026-06-30T00:00:00Z");
   const FA = "2026-06-02T05:00:00Z";

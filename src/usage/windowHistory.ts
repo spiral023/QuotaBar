@@ -1,5 +1,5 @@
 import { resetsAtChanged } from "./windowRatio";
-import { isBonusReset, isFiveHourResetByResetsAt, isTransientWeeklySpike, USED_WINDOW_MIN_PCT } from "./weeklyTransition";
+import { isBonusReset, classifyFiveHourTransition, isTransientWeeklySpike, USED_WINDOW_MIN_PCT } from "./weeklyTransition";
 
 /**
  * Historie „genutzte vs. mögliche 5h-Fenster pro 7d-Fenster". Aus den
@@ -104,32 +104,45 @@ function segmentByWeeklyReset(obs: HistoryObservation[]): Period[] {
   return periods;
 }
 
+/** Chronological samples for one provider. A gap alone cannot prove a reset. */
+function visitFiveHourPeaks(
+  observations: HistoryObservation[],
+  visit: (start: string, peak: number) => void,
+  onGap?: (timestamp: string) => void,
+): void {
+  let start: string | undefined;
+  let peak = 0;
+  let previous: HistoryObservation | undefined;
+  let reset: string | null = null;
+  for (const sample of observations) {
+    if (!Number.isFinite(sample.fivePct)) continue;
+    const transition = previous ? classifyFiveHourTransition(
+      sample.provider,
+      { pct: previous.fivePct, resetsAt: reset },
+      { pct: sample.fivePct, resetsAt: sample.fiveResetsAt },
+      Date.parse(sample.ts) - Date.parse(previous.ts),
+    ) : "same";
+    if (transition === "uncertain") onGap?.(sample.ts);
+    if (start === undefined || transition === "reset") {
+      if (start !== undefined && peak > USED_WINDOW_MIN_PCT) visit(start, peak);
+      start = sample.ts;
+      peak = sample.fivePct;
+      reset = sample.fiveResetsAt;
+    } else {
+      peak = Math.max(peak, sample.fivePct);
+      if (sample.provider === "codex") reset = sample.fiveResetsAt ?? reset;
+    }
+    previous = sample;
+  }
+  if (start !== undefined && peak > USED_WINDOW_MIN_PCT) visit(start, peak);
+}
+
 function buildEntry(provider: string, p: Period): WindowHistoryEntry {
   const weekEnd = p.lastReset;
   const weekStart = new Date(new Date(weekEnd).getTime() - SEVEN_DAYS_MS).toISOString();
 
-  // 5h-Fenster zählen: nach fiveResetsAt segmentieren, je Fenster den Spitzenwert.
   let usedWindows = 0;
-  let curFiveReset: string | null | undefined;
-  let curFivePeak = 0;
-  let started = false;
-  const flushFive = (): void => {
-    if (started && curFivePeak > USED_WINDOW_MIN_PCT) usedWindows++;
-  };
-  for (const o of p.obs) {
-    if (!started) {
-      started = true;
-      curFiveReset = o.fiveResetsAt;
-      curFivePeak = o.fivePct;
-    } else if (isFiveHourResetByResetsAt(curFiveReset, o.fiveResetsAt)) {
-      flushFive();
-      curFiveReset = o.fiveResetsAt;
-      curFivePeak = o.fivePct;
-    } else {
-      if (o.fivePct > curFivePeak) curFivePeak = o.fivePct;
-    }
-  }
-  flushFive();
+  visitFiveHourPeaks(p.obs, () => { usedWindows++; });
 
   // maxWindows: periodenspezifisches windowsPerWeek aus validen Paaren.
   let sumFive = 0;
@@ -168,17 +181,14 @@ function buildEntry(provider: string, p: Period): WindowHistoryEntry {
 export const PRESSURE_HOT_PCT = 90;
 
 export interface PressureDist {
+  uncertainGaps?: number;
   buckets: { crit: number; high: number; mid: number; low: number; min: number };
   total: number;     // aktive Fenster (Peak > USED_WINDOW_MIN_PCT)
   hotCount: number;  // Fenster mit Peak >= PRESSURE_HOT_PCT (= buckets.crit)
   worst: { pct: number; windowStart: string } | null;
 }
 
-/**
- * Verteilung der Spitzen-Auslastung (fivePct) über die aktiven 5h-Fenster eines
- * Anbieters im Zeitraum [sinceMs, untilMs]. Segmentiert nach fiveResetsAt; je
- * Fenster zählt der Spitzenwert. Idle-Fenster (Peak <= 5 %) werden verworfen.
- */
+/** Peak usage per active five-hour window starting within the selected range. */
 export function buildFiveHourPressure(
   observations: HistoryObservation[],
   sinceMs: number,
@@ -193,16 +203,10 @@ export function buildFiveHourPressure(
     .filter((o) => o.provider === provider)
     .sort((a, b) => a.ts.localeCompare(b.ts));
 
-  let curReset: string | null | undefined;
-  let curPeak = 0;
-  let curStart: string | null = null;
-  let started = false;
-
-  const flush = (): void => {
-    if (!started || curStart === null) return;
+  let uncertainGaps = 0;
+  visitFiveHourPeaks(list, (curStart, curPeak) => {
     const startMs = new Date(curStart).getTime();
     if (!Number.isFinite(startMs) || startMs < sinceMs || startMs > untilMs) return;
-    if (curPeak <= USED_WINDOW_MIN_PCT) return;
     total++;
     if (curPeak >= PRESSURE_HOT_PCT) buckets.crit++;
     else if (curPeak >= 75) buckets.high++;
@@ -210,24 +214,10 @@ export function buildFiveHourPressure(
     else if (curPeak >= 25) buckets.low++;
     else buckets.min++;
     if (!worst || curPeak > worst.pct) worst = { pct: curPeak, windowStart: curStart };
-  };
+  }, timestamp => {
+    const ms = Date.parse(timestamp);
+    if (ms >= sinceMs && ms <= untilMs) uncertainGaps++;
+  });
 
-  for (const o of list) {
-    if (!started) {
-      started = true;
-      curReset = o.fiveResetsAt;
-      curPeak = o.fivePct;
-      curStart = o.ts;
-    } else if (isFiveHourResetByResetsAt(curReset, o.fiveResetsAt)) {
-      flush();
-      curReset = o.fiveResetsAt;
-      curPeak = o.fivePct;
-      curStart = o.ts;
-    } else if (o.fivePct > curPeak) {
-      curPeak = o.fivePct;
-    }
-  }
-  flush();
-
-  return { buckets, total, hotCount: buckets.crit, worst };
+  return { buckets, total, hotCount: buckets.crit, worst, ...(uncertainGaps ? { uncertainGaps } : {}) };
 }

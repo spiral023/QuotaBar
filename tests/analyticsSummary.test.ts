@@ -46,6 +46,15 @@ describe("buildSparkline7d", () => {
 });
 
 describe("buildTopModels", () => {
+  it("only ranks identified models with positive known spending", () => {
+    const top = buildTopModels([
+      makeRow("2026-05-01", 0, "claude", ["unpriced"]),
+      makeRow("2026-05-01", 2, "claude", ["unknown"]),
+      makeRow("2026-05-01", 3, "claude", ["sonnet"]),
+    ], [], 5);
+    expect(top).toEqual([{ provider: "claude", model: "sonnet", costUSD: 3, pctOfTotal: 0.6 }]);
+  });
+
   it("aggregates model costs across providers, sorted descending", () => {
     const claude = [makeRow("2026-05-01", 10, "claude", ["claude-sonnet-4-6"])];
     const codex  = [makeRow("2026-05-01", 20, "codex",  ["gpt-5.5"])];

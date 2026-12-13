@@ -285,7 +285,7 @@ if (!app.requestSingleInstanceLock()) {
           recomputeCostsAndIngest,
         ), 1500);
       }
-      const notificationService = new NotificationService(settings.notifications);
+      const notificationService = new NotificationService(settings.notifications, { cachedSnapshots });
       detailsWindow.setNotificationService(notificationService);
       notificationService.setActionHandlers({
         openDashboard: (tab = "live") => detailsWindow.open(

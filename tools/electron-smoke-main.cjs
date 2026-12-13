@@ -18,7 +18,7 @@ const { openOnboardingWindow } = require('../dist/main/onboardingWindow');
 global.smokeOpenOnboarding = () => openOnboardingWindow([]);
 
 app.whenReady().then(async () => {
-  await saveSettings({ ...defaultSettings, pinned: true, pricingOfflineMode: true, proxy: { mode: 'off', url: '' } });
+  await saveSettings({ ...defaultSettings, pinned: true, anonymizeAccounts: true, pricingOfflineMode: true, proxy: { mode: 'off', url: '' } });
   const store = getSharedUsageStore();
   const now = Date.now();
   const count = Number(process.env.QB_SMOKE_EVENTS || 120);
@@ -28,10 +28,13 @@ app.whenReady().then(async () => {
   await store.upsert(Array.from({ length: count }, (_, index) => ({
     schemaVersion: 1, id: String(index).padStart(64, '0'), provider: index % 2 ? 'codex' : 'claude',
     occurredAt: new Date(now - index * spacing).toISOString(),
-    model: index % 2 ? 'gpt-5.4' : 'claude-sonnet-4-6', sessionKey: `synthetic-${Math.floor(index / 6)}`,
+    projectName: index % 4 < 2 ? 'private-alpha' : 'private-beta',
+    model: index === 1 ? 'fixture-unpriced' : index % 2 ? 'gpt-6.3-astra' : 'claude-sonnet-5-5', sessionKey: `synthetic-${Math.floor(index / 6)}`,
     source: index % 2 ? 'codex-log' : 'claude-log', synthetic: false,
-    inputTokens: 1000, outputTokens: 100, cacheReadTokens: 100, cacheCreationTokens: 0, reasoningOutputTokens: 0,
-    costUSD: 0.01, inputCostUSD: 0.007, outputCostUSD: 0.002, cacheReadCostUSD: 0.001, cacheCreationCostUSD: 0,
+    inputTokens: 950, outputTokens: 100, cacheReadTokens: 100, cacheCreationTokens: 50, reasoningOutputTokens: 0,
+    ...(index === 1 ? {} : {
+      costUSD: 0.01, inputCostUSD: 0.007, outputCostUSD: 0.002, cacheReadCostUSD: 0.001, cacheCreationCostUSD: 0,
+    }),
   })));
   global.smokeSetState = async state => {
     if (state === 'ready') {
@@ -49,7 +52,14 @@ app.whenReady().then(async () => {
   await initializeUpdater();
   global.smokeController = new DetailsWindowController(() => null);
   global.smokeController.notifyUpdate(['claude', 'codex'].map(provider => ({
-    provider, status: 'ok', updatedAt: new Date().toISOString(),
+    provider, status: provider === 'codex' ? 'stale' : 'ok', updatedAt: new Date().toISOString(),
+    measuredAt: new Date(now - 3600_000).toISOString(),
+    identity: { email: provider + '@example.invalid' },
+    costFactor: {
+      apiCostUSD: provider === 'claude' ? 1 : 0, subscriptionCostUSD: 20,
+      windowLabel: '30d', windowDays: 30, calculationMode: 'fixed',
+      factor: null, label: 'Pricing unavailable', isEstimate: true, missingPricingModels: ['fixture-unpriced'],
+    },
     windows: [{ name: 'fiveHour', usedPercent: 25, windowSeconds: 18000 }, { name: 'weekly', usedPercent: 40, windowSeconds: 604800 }],
   })));
   global.smokeController.open(() => { });

@@ -1,3 +1,5 @@
+import { selectClaudeUsage, type ClaudeCandidate } from "./claude-selection";
+import { usageTimestamp } from "../shared/usageTimestamp";
 import { createInterface } from "node:readline";
 import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
@@ -24,6 +26,8 @@ export interface AggregatedTokens {
 }
 
 export interface ClaudeUsageEntry extends ModelTokens {
+  partialPricing?: boolean;
+  speed?: "standard" | "fast";
   provider: "claude";
   timestamp: string;
   model: string;
@@ -39,11 +43,7 @@ export interface ClaudeUsageEntry extends ModelTokens {
   sourceEventId?: string;
 }
 
-interface ParsedClaudeUsageEntry extends ClaudeUsageEntry {
-  messageId?: string;
-}
-
-const claudeFileCache = new FileParseCache<ParsedClaudeUsageEntry[]>();
+const claudeFileCache = new FileParseCache<ClaudeCandidate[]>();
 
 const EMPTY: Omit<AggregatedTokens, "modelNames" | "perModel"> = {
   inputTokens: 0,
@@ -65,9 +65,10 @@ export async function readClaudeTokensForPeriod(
 export async function readClaudeUsageEntriesForPeriod(
   projectsDir: string | string[],
   billingStart: Date,
+  billingEnd?: Date,
 ): Promise<ClaudeUsageEntry[]> {
   const refs = await listClaudeSourceFiles(projectsDir);
-  return readClaudeUsageEntriesFromFiles(refs, billingStart);
+  return readClaudeUsageEntriesFromFiles(refs, billingStart, billingEnd);
 }
 
 export interface SourceFileRef {
@@ -111,11 +112,10 @@ export async function listClaudeSourceFilesStrict(projectsDir: string | string[]
 }
 
 /**
- * Parses the given source files with messageId de-duplication.
- * billingStart filter is applied BEFORE dedup — same order as readClaudeEntriesFromDir.
+ * Resolve repeated request snapshots across files before applying time bounds.
  */
-export async function readClaudeUsageEntriesFromFiles(refs: SourceFileRef[], billingStart?: Date): Promise<ClaudeUsageEntry[]> {
-  return readClaudeEntries(refs, billingStart, false);
+export async function readClaudeUsageEntriesFromFiles(refs: SourceFileRef[], billingStart?: Date, billingEnd?: Date): Promise<ClaudeUsageEntry[]> {
+  return readClaudeEntries(refs, billingStart, billingEnd, false);
 }
 
 /** Strict ingestion reader: outer stream errors propagate and failed parses are not cached. */
@@ -124,32 +124,25 @@ export async function readClaudeUsageEntriesFromFilesStrict(
   billingStart?: Date,
   dependencies: StrictClaudeReaderDependencies = {},
 ): Promise<ClaudeUsageEntry[]> {
-  return readClaudeEntries(refs, billingStart, true, dependencies);
+  return readClaudeEntries(refs, billingStart, undefined, true, dependencies);
 }
 
 async function readClaudeEntries(
   refs: SourceFileRef[],
   billingStart: Date | undefined,
+  billingEnd: Date | undefined,
   strict: boolean,
   dependencies: StrictClaudeReaderDependencies = {},
 ): Promise<ClaudeUsageEntry[]> {
-  const result: ClaudeUsageEntry[] = [];
-  const seenMessageIds = new Set<string>();
+  const candidates: ClaudeCandidate[] = [];
+  const cached = strict ? undefined : claudeFileCache.startScan(refs);
   for (const ref of refs) {
-    const parsed = strict
-      ? await processJsonlFile(ref.file, ref.baseDir, true, dependencies)
-      : await claudeFileCache.get(ref.file, () => processJsonlFile(ref.file, ref.baseDir));
-    for (const entry of parsed) {
-      if (billingStart && new Date(entry.timestamp) < billingStart) continue;
-      if (entry.messageId) {
-        if (seenMessageIds.has(entry.messageId)) continue;
-        seenMessageIds.add(entry.messageId);
-      }
-      const { messageId: _messageId, ...publicEntry } = entry;
-      result.push(publicEntry);
-    }
+    const parsed = cached
+      ? await cached(ref.file, () => processJsonlFile(ref.file, ref.baseDir))
+      : await processJsonlFile(ref.file, ref.baseDir, true, dependencies);
+    for (const candidate of parsed) candidates.push(candidate);
   }
-  return result;
+  return selectClaudeUsage(candidates, billingStart, billingEnd);
 }
 
 export function aggregateClaudeEntries(entries: ClaudeUsageEntry[]): AggregatedTokens {
@@ -187,8 +180,8 @@ async function processJsonlFile(
   projectsDir: string,
   strict = false,
   dependencies: StrictClaudeReaderDependencies = {},
-): Promise<ParsedClaudeUsageEntry[]> {
-  const result: ParsedClaudeUsageEntry[] = [];
+): Promise<ClaudeCandidate[]> {
+  const result: ClaudeCandidate[] = [];
   try {
     const rl = createInterface({
       input: (dependencies.createReadStream ?? createReadStream)(filePath, { encoding: "utf8" }),
@@ -212,53 +205,65 @@ async function processJsonlFile(
   return result;
 }
 
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function counts(usage: Record<string, unknown>): ModelTokens {
+  return {
+    inputTokens: positiveNumber(usage.input_tokens),
+    outputTokens: positiveNumber(usage.output_tokens),
+    cacheCreationTokens: positiveNumber(usage.cache_creation_input_tokens),
+    cacheReadTokens: positiveNumber(usage.cache_read_input_tokens),
+  };
+}
+
 function processEntry(
-  entry: Record<string, unknown>,
+  outer: Record<string, unknown>,
   filePath: string,
   projectsDir: string,
-): ParsedClaudeUsageEntry | null {
-  const ts = typeof entry.timestamp === "string" ? entry.timestamp : null;
-  if (!ts) return null;
+): ClaudeCandidate | null {
+  if (!outer) return null;
+  const wrapped = outer.type === "progress" ? object(object(outer.data)?.message) : undefined;
+  const entry = wrapped ?? outer;
+  const message = object(entry.message);
+  const usage = object(message?.usage);
+  if (!message || !usage) return null;
+  const timestamp = text(entry.timestamp) ?? text(outer.timestamp);
+  if (!timestamp || !usageTimestamp(timestamp)) return null;
 
-  const msg = entry.message;
-  if (!msg || typeof msg !== "object" || Array.isArray(msg)) return null;
-  const message = msg as Record<string, unknown>;
-
-  const usage = message.usage;
-  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return null;
-
-  const msgId = typeof message.id === "string" ? message.id : null;
-
-  const model = typeof message.model === "string" ? message.model : "unknown";
-
-  const u = usage as Record<string, unknown>;
-
-  const input = positiveNumber(u.input_tokens);
-  const output = positiveNumber(u.output_tokens);
-  const cacheCreate = positiveNumber(u.cache_creation_input_tokens);
-  const cacheRead = positiveNumber(u.cache_read_input_tokens);
-
-  const relative = path.relative(projectsDir, filePath);
-  const parts = relative.split(/[\\/]/).filter(Boolean);
+  const parts = path.relative(projectsDir, filePath).split(/[\\/]/).filter(Boolean);
   const fileBase = path.basename(filePath, ".jsonl");
-  const cost = positiveNumber(entry.costUSD);
   const project = parts[0] ?? "unknown";
-  const projectName = basenameAnySeparator(entry.cwd) ?? plainClaudeProjectName(project);
-
+  const projectName = basenameAnySeparator(entry.cwd ?? outer.cwd) ?? plainClaudeProjectName(project);
+  const session = text(entry.sessionId) ?? text(outer.sessionId)
+    ?? (fileBase === "chat" && parts.length >= 3 ? parts[parts.length - 2] : fileBase);
+  const common = { provider: "claude" as const, timestamp, project, session, ...(projectName ? { projectName } : {}) };
+  const msgId = text(message.id);
+  const cost = entry.costUSD;
+  const advisors: ClaudeUsageEntry[] = [];
+  if (Array.isArray(usage.iterations)) {
+    for (const value of usage.iterations) {
+      const iteration = object(value);
+      if (iteration?.type !== "advisor_message") continue;
+      advisors.push({ ...common, model: text(iteration.model) ?? "unknown", ...counts(iteration) });
+    }
+  }
   return {
-    provider: "claude",
-    timestamp: ts,
-    model,
-    project,
-    ...(projectName ? { projectName } : {}),
-    session: typeof entry.sessionId === "string" ? entry.sessionId : fileBase,
-    inputTokens: input,
-    outputTokens: output,
-    cacheCreationTokens: cacheCreate,
-    cacheReadTokens: cacheRead,
-    ...(msgId ? { sourceEventId: msgId } : {}),
-    ...(msgId ? { messageId: msgId } : {}),
-    ...(cost > 0 ? { costUSD: cost } : {}),
+    entry: {
+      ...common, model: text(message.model) ?? "unknown", ...counts(usage),
+      ...(usage.speed === "fast" || usage.speed === "standard" ? { speed: usage.speed } : {}),
+      ...(msgId ? { sourceEventId: msgId } : {}),
+      ...(typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? { costUSD: cost } : {}),
+    },
+    request: text(entry.requestId), uuid: text(entry.uuid), parent: text(entry.parentUuid),
+    sidechain: entry.isSidechain === true || outer.isSidechain === true,
+    nested: !!wrapped,
+    advisors,
   };
 }
 

@@ -12,11 +12,15 @@ export class UsageStore {
   update(nextSnapshots: UsageSnapshot[]): UsageSnapshot[] {
     for (const next of nextSnapshots) {
       const previous = this.snapshots.get(next.provider);
-      if ((next.status === "error" || next.status === "not_authenticated") && previous?.status === "ok") {
+      if (next.status === "error" && (previous?.status === "ok" || previous?.status === "stale")
+        && !identityConflict(previous, next)) {
         this.snapshots.set(next.provider, {
           ...previous,
           status: "stale",
+          measuredAt: previous.status === "ok" ? previous.updatedAt : previous.measuredAt,
           updatedAt: next.updatedAt,
+          errorKind: next.errorKind,
+          errorCode: next.errorCode,
           errorMessage: next.errorMessage
         });
       } else {
@@ -33,4 +37,13 @@ export class UsageStore {
   getAll(): UsageSnapshot[] {
     return Array.from(this.snapshots.values()).sort((a, b) => a.provider.localeCompare(b.provider));
   }
+}
+
+export function identityConflict(previous: UsageSnapshot, next: UsageSnapshot): boolean {
+  const before = previous.identity;
+  const after = next.identity;
+  return !!((after?.accountId && after.accountId !== before?.accountId)
+    || (typeof after?.email === "string" && after.email
+      && after.email.toLowerCase() !== String(before?.email ?? "").toLowerCase())
+    || (next.planType && previous.planType && next.planType !== previous.planType));
 }

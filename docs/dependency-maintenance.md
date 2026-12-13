@@ -18,6 +18,11 @@ Portable archives are read and written only with `yauzl`/`yazl` (streaming, boun
 `adm-zip` is a development dependency: tests use it to inspect exported archives.
 It is not shipped in `app.asar`; keep it out of `dependencies`.
 
+The tar override pins requests for v7 from app-builder-lib and node-gyp to
+8.1.8. The v7 line has no fix for the high-severity audit findings. Remove
+the override when both parents select patched versions on their own. Retest
+Windows packaging whenever this changes.
+
 The minimatch override applies only to affected versions 7–10 and selects the
 patched 11.x API. Legacy 3.x/5.x consumers are not overridden. Remove this override
 when all affected parent packages adopt patched releases. Verify lint, tests and

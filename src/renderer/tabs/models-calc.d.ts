@@ -1,6 +1,7 @@
 // Type definitions for models-calc UMD module
 
 export interface Day {
+  partialPricing?: boolean;
   date: string;
   model: string;
   provider: string;
@@ -52,6 +53,7 @@ export interface ProviderCostBreakdown {
   rows: ProviderCostRow[];
   totalTokens: number;
   totalCostUSD: number;
+  partialPricing?: boolean;
   effPerMTok: number | null;
   hasCostBreakdown: boolean;
 }
@@ -75,7 +77,8 @@ export function previousRange(days: Day[], from: string, to: string): Day[];
 export function metricOf(d: Day, metric: 'input' | 'output' | 'cacheCreation' | 'cacheRead' | 'total' | 'cost'): number;
 export function isoWeek(iso: string): string;
 export function bucketFnFor(granularity: Granularity): (d: Day) => string;
-export function buildRateSeries(days: Day[], granularity: Granularity): RateSeries;
+export function buildRateSeries(days: Day[], granularity: Granularity, fillGaps?: boolean): RateSeries;
+export function fillReportBuckets(keys: string[], granularity: Granularity): string[];
 export function tableRows(days: Day[], benchmarks: Record<string, number>): ModelTableRow[];
 export function scatterPoints(
   rows: Array<Pick<ModelTableRow, 'model' | 'provider' | 'effPerMTok' | 'score' | 'sharePct' | 'tokenSharePct'>>,

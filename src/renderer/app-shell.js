@@ -80,6 +80,7 @@
       document.body.classList.toggle('view-compact',   data.viewMode !== 'dashboard');
       const s = await QB.ipc.invoke('settings:get');
       QB.settings = s;
+      if (_lastSnapshots) render(_lastSnapshots);
       pollIntervalSec = s.pollIntervalSeconds ?? 120;
       restartRefreshFuse();
       // Cost Window initialisieren
@@ -250,6 +251,7 @@
         if (QB.clearAnalyticsCache) QB.clearAnalyticsCache();
         if (QB.clearModelsCache) QB.clearModelsCache();
         QB.settings = { ...(QB.settings || {}), ...payload };
+        QB.closeHistoryDay?.();
         if (_lastSnapshots) render(_lastSnapshots);
         btn.textContent = '✓ Saved';
         setTimeout(() => { btn.textContent = 'Save Settings'; btn.disabled = false; }, 1800);
@@ -421,9 +423,11 @@
 
     function updateQuickStats(s) {
       const roi = s.roiFactor?.combined ?? 0;
+      const partial = s.partialPricing?.all;
+      const cost = s.apiCostUSD?.total ?? 0;
       const vals = {
-        'qs-api-cost':    `$${(s.apiCostUSD?.total ?? 0).toFixed(0)}`,
-        'qs-roi':         `${roi.toFixed(1)}×`,
+        'qs-api-cost':    partial ? (cost > 0 ? `$${cost.toFixed(2)}` : '—') : `$${cost.toFixed(0)}`,
+        'qs-roi':         partial ? '—' : `${roi.toFixed(1)}×`,
         'qs-active-days': `${s.activeDays ?? 0}/${s.windowDays ?? 30}`,
         'qs-session':     `${s.avgSessionMinutes ?? 0} min`,
       };
@@ -432,14 +436,19 @@
         if (el) { el.textContent = val; }
       }
       const roiEl = document.getElementById('qs-roi');
-      if (roiEl) roiEl.style.color = QB.roiColor(roi);
+      if (roiEl) roiEl.style.color = partial ? 'var(--t400)' : QB.roiColor(roi);
 
       const win = activeCostWindowFromUI();
       const winLabel = win === '7d' ? '7d' : win === 'all' ? 'all time' : '30d';
       const lbl = document.getElementById('qs-api-cost-lbl');
-      if (lbl) lbl.textContent = `API Eq. (${winLabel})`;
+      if (lbl) lbl.textContent = partial ? 'Partial pricing' : `API Eq. (${winLabel})`;
       const tip = document.getElementById('qs-api-cost-tip');
-      if (tip) tip.dataset.tip = `Projected API cost for the ${winLabel === 'all time' ? 'full history' : `last ${winLabel}`}.`;
+      if (tip) {
+        tip.tabIndex = 0;
+        const period = win === 'all' ? 'All stored usage, including archived events.'
+          : `Last ${win === '7d' ? 7 : 30} local calendar days including today. Provider cards use a rolling window.`;
+        tip.dataset.tip = partial ? period + ' Only known costs are included. ROI is unavailable.' : period;
+      }
     }
 
     function updateTopModels(s) {
@@ -464,9 +473,10 @@
       const roi  = s.roiFactor?.combined ?? 0;
       const cost = s.apiCostUSD?.total ?? 0;
       const sub  = s.subscriptionCostUSD?.total ?? 0;
-      document.getElementById('ins-cost-roi').textContent =
-        `$${cost.toFixed(0)} API eq.  vs $${sub.toFixed(0)} sub  ${roi.toFixed(1)}×`;
-      document.getElementById('ins-cost-roi').style.color = QB.roiColor(roi);
+      document.getElementById('ins-cost-roi').textContent = s.partialPricing?.all
+        ? 'Partial pricing · ROI unavailable'
+        : `$${cost.toFixed(0)} API eq.  vs $${sub.toFixed(0)} sub  ${roi.toFixed(1)}×`;
+      document.getElementById('ins-cost-roi').style.color = s.partialPricing?.all ? 'var(--t400)' : QB.roiColor(roi);
       document.getElementById('ins-days-session').textContent =
         `${s.activeDays ?? 0}/${s.windowDays ?? 30} days active · Avg ${s.avgSessionMinutes ?? 0} min/session`;
       renderSparkline(s.sparkline7d ?? []);
