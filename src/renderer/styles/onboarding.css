@@ -1,0 +1,29 @@
+.titlebar-btns::before, #btn-close::before { display: none; }
+main { flex: 1; overflow-y: auto; }
+.welcome { width: min(704px, calc(100% - 2 * var(--gutter))); margin: 30px auto; }
+.welcome header { margin-bottom: 10px; }
+.welcome h1 { font: 700 28px 'Syne', system-ui, sans-serif; letter-spacing: -1px; }
+.welcome h1 span { color: var(--green); }
+.welcome p { color: var(--t200); margin-top: 9px; }
+.welcome h2 { margin-bottom: 10px; }
+.agent-card { min-height: 72px; }
+.agent-info { flex: 1; }
+.agent-card img { width: 33px; height: 33px; object-fit: contain; }
+.agent-card.is-muted img { filter: grayscale(1); opacity: .65; }
+.agent-card .qb-tag { white-space: normal; max-width: 46%; }
+.feature { min-height: 43px; }
+.feature + .feature { border-top: 1px solid var(--border); }
+.feature span { color: var(--t300); font-size: 12px; text-align: right; }
+.feature b { margin-right: auto; }
+.welcome summary { display: flex; align-items: center; gap: 10px; cursor: pointer; list-style: none; }
+.welcome-actions { margin-top: 9px; flex-wrap: wrap; }
+.welcome-actions .tgl { gap: 9px; align-items: center; cursor: pointer; }
+.welcome-actions .qb-btn span { font-size: 17px; line-height: 16px; }
+#btn-start { margin-left: auto; }
+@media (max-width: 680px) {
+  .welcome { margin-block: 18px; }
+  .welcome h1 { font-size: 24px; }
+  .agent-card { min-height: 48px; padding-block: 9px; }
+  .feature { display: grid; grid-template-columns: 16px 1fr; gap: 2px 8px; padding-block: 7px; }
+  .feature span { grid-column: 2; text-align: left; }
+}

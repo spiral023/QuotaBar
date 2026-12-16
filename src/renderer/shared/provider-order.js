@@ -11,8 +11,8 @@ window.QB = window.QB || {};
     return Math.hypot(current.x - start.x, current.y - start.y) >= threshold;
   }
 
-  function insertionIndex(midpoints, pointerY) {
-    const index = midpoints.findIndex(midpoint => pointerY < midpoint);
+  function insertionIndex(midpoints, coordinate) {
+    const index = midpoints.findIndex(midpoint => coordinate < midpoint);
     return index === -1 ? midpoints.length : index;
   }
 
@@ -54,6 +54,7 @@ window.QB = window.QB || {};
 
     function onPointerDown(event) {
       if (pending || active || event.button !== 0 || event.isPrimary === false) return;
+      if (event.target?.closest?.('button, input, a, [data-budget-detail]')) return;
       const card = event.target?.closest?.(CARD_SELECTOR);
       if (!card || !container.contains(card)) return;
       if (container.querySelectorAll(CARD_SELECTOR).length < 2) return;
@@ -68,6 +69,8 @@ window.QB = window.QB || {};
     function beginDrag(event) {
       const card = pending.card;
       const rect = card.getBoundingClientRect();
+      const horizontal = Array.from(container.querySelectorAll(CARD_SELECTOR))
+        .some(other => Math.abs(other.getBoundingClientRect().left - rect.left) > 1);
       const placeholder = document.createElement('div');
       placeholder.className = 'provider-card-placeholder';
       placeholder.style.height = `${rect.height}px`;
@@ -95,20 +98,23 @@ window.QB = window.QB || {};
         ...pending,
         placeholder,
         previousInline,
-        grabOffsetY: event.clientY - rect.top,
+        horizontal,
+        grabOffsetX: pending.start.x - rect.left,
+        grabOffsetY: pending.start.y - rect.top,
       };
       pending = null;
     }
 
     function moveDrag(event) {
-      active.card.style.top = `${event.clientY - active.grabOffsetY}px`;
+      if (active.horizontal) active.card.style.left = `${event.clientX - active.grabOffsetX}px`;
+      else active.card.style.top = `${event.clientY - active.grabOffsetY}px`;
       const cards = Array.from(container.querySelectorAll(CARD_SELECTOR));
       const index = insertionIndex(
         cards.map(card => {
           const rect = card.getBoundingClientRect();
-          return rect.top + rect.height / 2;
+          return active.horizontal ? rect.left + rect.width / 2 : rect.top + rect.height / 2;
         }),
-        event.clientY,
+        active.horizontal ? event.clientX : event.clientY,
       );
       if (index >= cards.length) container.appendChild(active.placeholder);
       else container.insertBefore(active.placeholder, cards[index]);
@@ -164,6 +170,22 @@ window.QB = window.QB || {};
     }
 
     function onKeyDown(event) {
+      if (event.altKey && !pending && !active && event.target?.matches?.(CARD_SELECTOR) && container.contains(event.target)) {
+        const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+        if (!step) return;
+        event.preventDefault();
+        const card = event.target;
+        const previous = cardOrder(container);
+        const index = previous.indexOf(card.dataset.provider);
+        if (!previous[index + step]) return;
+        const next = [...previous];
+        next.splice(index + step, 0, ...next.splice(index, 1));
+        applyOrder(container, next);
+        card.focus();
+        void persistOrder(next, previous, onCommit).then(result => {
+          if (attached && !result.saved) { applyOrder(container, previous); card.focus(); }
+        });
+      }
       if (event.key === 'Escape' && (pending || active)) {
         event.preventDefault();
         cancelDrag();

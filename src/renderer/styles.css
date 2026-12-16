@@ -1,7 +1,9 @@
 /* Preserve cascade order when moving rules between modules. */
 @import url("styles/base.css");
+@import url("styles/filters.css");
 @import url("styles/analytics.css");
 @import url("styles/shell.css");
+@import url("styles/live.css");
 @import url("styles/notifications.css");
 @import url("styles/history.css");
 @import url("styles/models.css");

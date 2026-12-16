@@ -9,12 +9,12 @@ vi.mock("../src/main/logging", () => ({ log: { warn: mocks.warn } }));
 vi.mock("electron", () => ({ ipcMain: mocks }));
 import { hardenRendererWindow, rendererIpc } from "../src/main/rendererSecurity";
 
-function windowFixture(role: "dashboard" | "onboarding" = "dashboard") {
-  const url = pathToFileURL(path.resolve(`src/renderer/${role === "dashboard" ? "index" : "onboarding"}.html`)).href;
+function windowFixture(role: "dashboard" | "onboarding" | "tray" = "dashboard") {
+  const url = pathToFileURL(path.resolve(`src/renderer/${role === "dashboard" ? "index" : role}.html`)).href;
   const frame = { parent: null, url };
   const contents = { mainFrame: frame, getURL: () => url, setWindowOpenHandler: vi.fn(), on: vi.fn() };
   const window = { webContents: contents } as unknown as BrowserWindow;
-  hardenRendererWindow(window, path.resolve(`src/renderer/${role === "dashboard" ? "index" : "onboarding"}.html`), role);
+  hardenRendererWindow(window, path.resolve(`src/renderer/${role === "dashboard" ? "index" : role}.html`), role);
   return { contents, frame, event: { sender: contents, senderFrame: frame } as unknown as IpcMainInvokeEvent };
 }
 
@@ -61,6 +61,30 @@ describe("privileged renderer IPC", () => {
     expect(mocks.warn).toHaveBeenCalledExactlyOnceWith("Renderer IPC action failed");
   });
 
+  it("accepts only a bounded content height from the tray", () => {
+    for (const height of [0, -1, 200.5, 4097, Infinity, NaN, "450", undefined, {}]) {
+      expect(validIpcArguments("tray:ready", [height])).toBe(false);
+    }
+    expect(validIpcArguments("tray:ready", [460])).toBe(true);
+    expect(validIpcArguments("tray:ready", [460, 300])).toBe(false);
+  });
+
+  it("isolates tray commands from both other windows and settings access", () => {
+    const run = vi.fn();
+    rendererIpc.on("tray:command", run);
+    const command = mocks.on.mock.calls[0][1];
+    const tray = windowFixture("tray");
+    command(windowFixture().event, "dashboard");
+    command(windowFixture("onboarding").event, "exit");
+    command(tray.event, "arbitrary");
+    command(tray.event, "log", "unexpected");
+    expect(run).not.toHaveBeenCalled();
+    command(tray.event, "dashboard");
+    expect(run).toHaveBeenCalledExactlyOnceWith(tray.event, "dashboard");
+    rendererIpc.handle("settings:get", vi.fn());
+    expect(() => mocks.handle.mock.calls[0][1](tray.event)).toThrow("IPC request rejected");
+  });
+
   it("denies new windows, navigation and webviews", () => {
     const { contents } = windowFixture();
     expect(contents.setWindowOpenHandler.mock.calls[0][0]()).toEqual({ action: "deny" });
@@ -76,6 +100,14 @@ describe("IPC payload validation", () => {
   it.each(["2026-02-30", "2026-99-99", "bad", 7])("rejects invalid dates: %s", since => {
     expect(validIpcArguments("analytics:get", [{ since }])).toBe(false);
   });
+  it("never accepts a filesystem path from the archive picker UI", () => {
+    for (const id of ["C:\\unsafe.zip", "../other.zip", 0, -1, 0.1, null, {}, ["choose"]]) {
+      expect(validIpcArguments("system:import-portable-data", [id])).toBe(false);
+    }
+    expect(validIpcArguments("system:import-portable-data", [])).toBe(false);
+    for (const id of ["choose", "discard", 3]) expect(validIpcArguments("system:import-portable-data", [id])).toBe(true);
+  });
+
   it("rejects extra arguments, unsupported zones, invalid cleanup groups and prototype keys", () => {
     expect(validIpcArguments("settings:get", [1])).toBe(false);
     expect(validIpcArguments("analytics:get", [{ timeZone: "bad/zone" }])).toBe(false);

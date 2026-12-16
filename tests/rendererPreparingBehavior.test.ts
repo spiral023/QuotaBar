@@ -53,7 +53,7 @@ describe("portable renderer preparing behavior", () => {
     expect(h.timers.pendingCount()).toBe(1);
     h.timers.advanceBy(1_000); await flush();
     expect(h.calls.filter((call) => call === "models:get")).toHaveLength(3);
-    expect(h.document.requireElementById("models-content").innerHTML).toContain("MODEL DETAILS");
+    expect(h.document.requireElementById("models-content").innerHTML).toContain("Model details");
     await h.QB.renderModels();
     expect(h.calls.filter((call) => call === "models:get")).toHaveLength(3);
     expect(h.timers.pendingCount()).toBe(0);
@@ -67,7 +67,7 @@ describe("portable renderer preparing behavior", () => {
     expect(h.timers.pendingCount()).toBe(1);
     h.timers.advanceBy(1_000); await flush();
     expect(h.calls.filter((call) => call === "analytics:get")).toHaveLength(2);
-    expect(h.document.requireElementById("an-results").innerHTML).toContain("USAGE BREAKDOWN");
+    expect(h.document.requireElementById("an-results").innerHTML).toContain("Cost by provider");
     expect(h.document.requireElementById("an-wh-note").textContent).toContain("Preparing data");
     expect(h.timers.pendingCount()).toBe(1);
     h.timers.advanceBy(2_000); await flush();

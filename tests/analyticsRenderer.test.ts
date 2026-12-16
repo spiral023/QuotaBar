@@ -17,6 +17,7 @@ function loadAnalyticsHelpers(): {
     QB: qb,
     console,
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "shared", "sections.js"), "utf8"), context);
   const script = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "tabs", "analytics.js"), "utf8");
   for (const file of ["analytics-helpers.js", "analytics-activity.js", "analytics-window-history.js", "analytics-data.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "tabs", file), "utf8"), context);
   vm.runInContext(script, context);

@@ -1,23 +1,19 @@
 /* global QB, Chart */
 'use strict';
 window.QB = window.QB || {};
-QB.createAnalyticsWindowHistory = function createAnalyticsWindowHistory(getAggregation) {
+QB.createAnalyticsWindowHistory = function createAnalyticsWindowHistory(getAggregation, getProvider) {
 let _whChart = null;
 let _whData = null;
 let _whMode = 'util';
 let _whGen = 0;
 const { _isoWeekStart, _isoWeekNum } = QB.analyticsHelpers;
 const _WH_SERIES = [
-  { id: 'claude', label: 'Claude', color: '#DA785B', bg: 'rgba(218,120,91,0.08)' },
-  { id: 'codex',  label: 'Codex',  color: '#4B55C8', bg: 'rgba(75,85,200,0.07)' },
+  { id: 'claude', label: 'Claude', color: '#ff9771', bg: 'rgba(218,120,91,0.08)' },
+  { id: 'codex',  label: 'Codex',  color: '#8da6ff', bg: 'rgba(75,85,200,0.07)' },
 ];
 
 function _whTitle() {
-  const m = _whMode === 'used' ? 'USED 5H WINDOWS'
-          : _whMode === 'max'  ? 'POSSIBLE 5H WINDOWS'
-          : '5H WINDOW UTILIZATION';
-  const unit = getAggregation() === 'monthly' ? 'PER MONTH' : 'PER WEEK';
-  return `${m} · ${unit}`;
+  return getAggregation() === 'monthly' ? 'Monthly window history' : 'Weekly window history';
 }
 
 function _updateWhTitle() {
@@ -74,7 +70,12 @@ function _buildWindowHistoryChart() {
   const note = document.getElementById('an-wh-note');
   if (!ctx || typeof Chart === 'undefined') return;
 
-  const entries = (_whData && _whData.entries) || [];
+  const provider = getProvider();
+  const series = _WH_SERIES.filter(s => provider === 'all' || s.id === provider);
+  const entries = (_whData?.entries || []).filter(e => provider === 'all' || e.provider === provider);
+  const legend = document.getElementById('an-wh-legend');
+  if (legend) legend.innerHTML = series.map(s => `<span><i class="model-dot" style="background:${s.color}"></i>${s.label}</span>`).join('');
+  const range = document.getElementById('an-wh-range');
   const planChanges = (_whData && _whData.planChanges) || [];
 
   // Show all recorded weeks as a long-term trend; only aggregation changes.
@@ -94,6 +95,10 @@ function _buildWindowHistoryChart() {
   }
 
   const keys = [...buckets.keys()].sort();
+  if (range) {
+    const unit = getAggregation() === 'monthly' ? 'month' : 'week';
+    range.textContent = `History · ${keys.length} recorded ${unit}${keys.length === 1 ? '' : 's'}`;
+  }
   if (!keys.length) {
     if (note) { note.hidden = false; note.textContent = 'No completed week recorded yet — history will fill in over time.'; }
     return;
@@ -113,7 +118,7 @@ function _buildWindowHistoryChart() {
     return avgMax && avgMax > 0 ? (avgUsed / avgMax) * 100 : null;
   };
 
-  const datasets = _WH_SERIES.map(s => {
+  const datasets = series.map(s => {
     const data = keys.map(k => {
       const v = valueOf(buckets.get(k).prov[s.id]);
       return v == null ? null : Number(v.toFixed(2));
@@ -126,12 +131,12 @@ function _buildWindowHistoryChart() {
       backgroundColor: s.bg,
       borderWidth: 1.5,
       tension: 0.3,
-      fill: false,
+      fill: true,
       spanGaps: false,
       pointRadius: bonusFlags.map(b => b ? 4 : 2),
       pointHoverRadius: 5,
-      pointBackgroundColor: bonusFlags.map(b => b ? '#52d017' : s.color),
-      pointBorderColor: bonusFlags.map(b => b ? '#52d017' : s.color),
+      pointBackgroundColor: bonusFlags.map(b => b ? '#a4ed70' : s.color),
+      pointBorderColor: bonusFlags.map(b => b ? '#a4ed70' : s.color),
     };
   });
 
@@ -161,7 +166,7 @@ function _buildWindowHistoryChart() {
             },
             afterLabel: (item) => {
               const b = buckets.get(keys[item.dataIndex]);
-              const s = _WH_SERIES[item.datasetIndex];
+              const s = series[item.datasetIndex];
               return (b && b.prov[s.id] && b.prov[s.id].bonus) ? '⚡ Bonus week' : '';
             },
           },
@@ -171,13 +176,13 @@ function _buildWindowHistoryChart() {
       scales: {
         x: {
           grid: { color: 'rgba(255,255,255,0.04)' }, border: { color: 'rgba(255,255,255,0.07)' },
-          ticks: { color: QB.charts.mutedTextColor, font: { family: "'IBM Plex Mono', monospace", size: 9 },
+          ticks: { color: QB.charts.mutedTextColor, font: { family: 'DM Sans', size: 11 },
                    maxTicksLimit: 10, maxRotation: 0 },
         },
         y: {
           beginAtZero: true,
           grid: { color: 'rgba(255,255,255,0.04)' }, border: { color: 'rgba(255,255,255,0.07)' },
-          ticks: { color: QB.charts.mutedTextColor, font: { family: "'IBM Plex Mono', monospace", size: 9 },
+          ticks: { color: QB.charts.mutedTextColor, font: { family: 'DM Sans', size: 11 },
                    callback: (val) => isPct ? val + ' %' : _fmtWin(Number(val)) },
         },
       },
@@ -206,6 +211,6 @@ function _fmtWin(n) {
 return {
   title: _whTitle, updateTitle: _updateWhTitle, render: _renderWindowHistory,
   rebuild: _buildWindowHistoryChart, mode: () => _whMode,
-  clear() { _whGen++; _whData = null; QB.clearPortableDataRetry('window-history'); },
+  clear() { _whGen++; _whData = null; _whChart?.destroy(); _whChart = null; QB.clearPortableDataRetry('window-history'); },
 };
 };

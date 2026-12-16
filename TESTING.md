@@ -26,6 +26,11 @@ synthetic usage in a disposable home. It checks seven tabs at 900×660 and
 750×520, the compact window, portable Ready/Preparing/Needs attention states,
 import/export cancellation, renderer sandbox settings, blocked navigation and
 window creation, invalid inputs, and rejection of an unregistered window.
+The design regression suite also exercises provider reordering, budget details,
+report filters, chart controls, model thresholds, unsaved alert drafts, direct
+mute, subscription changes, archive selection and cleanup review. It checks the
+compact report views, onboarding and the tray popup. Tray commands are captured
+by the fixture so login, restart and Windows startup actions never run.
 Screenshots are written to ignored `package-output/smoke/` for visual review.
 The fixture is removed in `finally`. It never starts provider polling or reads
 production credentials. Installer and auto-update installation still need a

@@ -3,31 +3,83 @@
 
 window.QB = window.QB || {};
 
-// IIFE-gekapselt, damit top-level let/const/function (z. B. _countdowns,
-// renderStandard, clamp) nicht mit gleichnamigen Symbolen anderer Tab-Skripte
-// im gemeinsamen globalen Scope kollidieren (sonst SyntaxError beim Laden des
-// nachfolgenden Skripts → dessen QB.render* bliebe undefiniert).
 (function () {
 
-// ── Countdowns ───────────────────────────────────────────────────────
 let _countdowns = [];
-let _cdTimer    = null;
+let _cdTimer = null;
 let _detachProviderDrag = null;
+let _snapshots = [];
+let _detail = null;
+let _restored = false;
 
-function startCd() {
-  _cdTimer = setInterval(() => {
-    for (const { id, resetsAt } of _countdowns) {
-      const el = document.getElementById(id);
-      if (el) el.textContent = QB.formatCountdown(resetsAt);
-    }
-  }, 1000);
+function countdown(resetsAt) {
+  const ms = Date.parse(resetsAt) - Date.now();
+  if (!Number.isFinite(ms)) return '—';
+  if (ms <= 0) return 'now';
+  const m = Math.floor(ms / 60000);
+  if (m >= 1440) return `${Math.floor(m / 1440)}d ${Math.floor(m % 1440 / 60)}h`;
+  if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return QB.formatCountdown(resetsAt);
+}
+
+function tick() {
+  for (const { id, resetsAt } of _countdowns) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = countdown(resetsAt);
+  }
+  const next = document.getElementById('next-reset');
+  if (next) {
+    const first = _countdowns.filter(w => w.provider && Date.parse(w.resetsAt) > Date.now())
+      .sort((a, b) => Date.parse(a.resetsAt) - Date.parse(b.resetsAt))[0];
+    next.textContent = first ? `Next reset · ${first.provider} in ${countdown(first.resetsAt)}` : '';
+  }
 }
 
 function stopCd() {
   if (_cdTimer) { clearInterval(_cdTimer); _cdTimer = null; }
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────
+function providerName(provider) {
+  return provider.charAt(0).toUpperCase() + provider.slice(1);
+}
+
+function quotaWarning(win) {
+  const pace = win?.pace;
+  if (!pace || pace.willLastToReset || !Number.isFinite(pace.etaSeconds) || pace.etaSeconds > 1800) return null;
+  const minutes = Math.max(0, Math.round(pace.etaSeconds / 60));
+  const gap = Math.max(0, Math.round((win.safetyGapSeconds || 0) / 60));
+  const limit = minutes ? `Limit in ${minutes}m` : 'Limit reached';
+  const message = minutes ? `At the current pace the limit will be reached in about ${minutes} minutes.` : 'The 5-hour limit has been reached.';
+  return {
+    label: gap ? `${limit} · ${gap}m gap` : limit,
+    message: gap ? `${message} The reset is ${gap} minutes later.` : message,
+    critical: pace.etaSeconds <= 900,
+  };
+}
+
+function staleLabel(snap) {
+  const measured = Date.parse(snap.measuredAt);
+  const known = Number.isFinite(measured);
+  const hint = known ? 'Last successful reading: ' + new Date(measured).toLocaleString()
+    : 'The last successful reading could not be dated.';
+  const age = known ? ` · ${Math.max(0, Math.floor((Date.now() - measured) / 60000))}m` : '';
+  return `<span class="b-stale" tabindex="0" data-tip="${QB.esc(hint)}">Stale${age}</span>`;
+}
+
+function windowInsightHtml(win, snap) {
+  const rate = win.burnRatePctPerHour;
+  const burn = Number.isFinite(rate)
+    ? `<span class="burn ${rate > 100 ? 'b-bad' : rate > 50 ? 'b-warn' : ''}" tabindex="0" data-tip="Average burn rate over up to five recent measurements.">${rate >= 0 ? '+' : ''}${rate.toFixed(1)}% / h</span>`
+    : '<span></span>';
+  const warning = quotaWarning(win);
+  let status = '';
+  if (warning) status = `<span class="${warning.critical ? 'b-bad' : 'b-warn'}" tabindex="0" data-tip="${QB.esc(warning.message)}">${warning.label}</span>`;
+  else if (win.pace?.willLastToReset) status = '<span class="b-ok">On pace</span>';
+  else if (Number.isFinite(win.pace?.etaSeconds)) status = `<span class="b-warn">Limit in ~${Math.round(win.pace.etaSeconds / 60)}m</span>`;
+  if (snap.status === 'stale') status = staleLabel(snap);
+  return `<div class="qb-row bar-sub-row">${burn}${status}</div>`;
+}
+
 function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 
 function orderSnapshots(snapshots, order = QB.settings?.providerOrder) {
@@ -40,64 +92,7 @@ function orderSnapshots(snapshots, order = QB.settings?.providerOrder) {
 
 function providerCardAttrs(provider) {
   const name = provider.charAt(0).toUpperCase() + provider.slice(1);
-  return `data-provider-card data-provider="${QB.esc(provider)}" tabindex="0" aria-roledescription="Draggable provider card" aria-label="${QB.esc(name)} provider card. Drag to reorder."`;
-}
-
-function fmtDuration(seconds) {
-  const s = Math.abs(seconds);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}min`;
-}
-
-function windowInsightHtml(win) {
-  if (!win) return '';
-  const pace = win.pace;
-  const burnRate = win.burnRatePctPerHour;
-  const burnStr = (burnRate !== null && burnRate !== undefined)
-    ? `${burnRate >= 0 ? '+' : ''}${burnRate.toFixed(1)} %/h`
-    : null;
-  const burnTip = 'Ø burn rate from the last measurements.\nBasis: Δ% ÷ Δt (up to 5 snapshots).';
-  let burnCls = 'b-stale', burnIcon = '';
-  if (burnRate !== null && burnRate !== undefined) {
-    if (burnRate > 100)     { burnCls = 'b-bad';  burnIcon = '⚠ '; }
-    else if (burnRate > 50) { burnCls = 'b-warn'; }
-    else if (burnRate > 0)  { burnCls = 'b-ok';   }
-  }
-  const burnHtml = burnStr
-    ? `<span class="badge ${burnCls}" title="${QB.esc(burnTip)}">${burnIcon}${QB.esc(burnStr)}</span>`
-    : '';
-
-  if (!pace || pace.willLastToReset || pace.etaSeconds === null) {
-    return burnHtml ? `<div class="bar-sub-row">${burnHtml}</div>` : '';
-  }
-
-  // Limit will be hit before the reset
-  const etaMin = Math.round(pace.etaSeconds / 60);
-  const isCritical = pace.etaSeconds <= 900;   // ≤ 15 min
-  const isWarn     = pace.etaSeconds <= 1800;  // ≤ 30 min
-  if (!isCritical && !isWarn) {
-    // > 30 min: informational only, just show burn rate
-    return burnHtml ? `<div class="bar-sub-row">${burnHtml}</div>` : '';
-  }
-
-  const cls = isCritical ? 'gap-critical' : 'gap-warn';
-  let blockInfo = '';
-  let tip = `Projection: at current pace the window will be full in ~${etaMin}min.`;
-  if (win.safetyGapSeconds !== null && win.safetyGapSeconds !== undefined) {
-    const blockMin = Math.round(win.safetyGapSeconds / 60);
-    if (blockMin > 0) {
-      blockInfo = ` · Reset in ${fmtDuration(win.safetyGapSeconds + pace.etaSeconds)}`;
-      tip += `\nThen ~${blockMin}min until the next reset.`;
-    }
-  }
-  if (burnStr) tip += `\nCurrent pace: ${burnStr}.`;
-  const label = `⚠ Limit ~${etaMin}min${blockInfo}`;
-  return `<div class="bar-sub-row">
-    <span class="safety-gap ${cls}" title="${QB.esc(tip)}">${QB.esc(label)}</span>
-    ${burnHtml}
-  </div>`;
+  return `data-provider-card data-provider="${QB.esc(provider)}" tabindex="0" aria-roledescription="Draggable provider card" aria-label="${QB.esc(name)} provider card. Drag to reorder or use Alt and arrow keys."`;
 }
 
 function paceClass(stage) {
@@ -117,7 +112,7 @@ function timeProgressPct(w) {
   if (!w?.resetsAt || !w?.windowSeconds) return null;
   const ms = new Date(w.resetsAt).getTime() - Date.now();
   const duration = w.windowSeconds;
-  if (ms <= 0 || ms > duration * 1000) return null;
+  if (!Number.isFinite(ms) || ms <= 0 || ms > duration * 1000) return null;
   const elapsed = duration - ms / 1000;
   return Math.min(100, Math.max(0, (elapsed / duration) * 100));
 }
@@ -131,16 +126,18 @@ function markerCls(actual, expected) {
 function timeMarkerHtml(actual, expected) {
   if (expected === null || expected === undefined) return '';
   const cls = markerCls(actual, expected);
-  return `<div class="bar-time-marker ${cls}" style="left:${expected.toFixed(1)}%" title="Time progress: ${Math.round(expected)}%"></div>`;
+  return `<div class="bar-time-marker ${cls}" style="left:${expected.toFixed(1)}%" tabindex="0" data-tip="Time progress: ${Math.round(expected)}%"></div>`;
 }
 
 function providerIconHtml(provider) {
-  const cls = `prov-icon icon-${provider}`;
+  const cls = `prov-icon icon-${QB.esc(provider)}`;
   const logos = { claude: '../../logos/claude.png', codex: '../../logos/codex.png' };
-  const src = logos[provider];
+  const src = Object.hasOwn(logos, provider) ? logos[provider] : null;
   if (!src) return `<div class="${cls}"></div>`;
   return `<div class="${cls}"><img class="prov-logo" src="${src}" alt="" aria-hidden="true" draggable="false"></div>`;
 }
+
+QB.providerIconHtml = providerIconHtml;
 
 function effectiveUsageWindow(fiveH, weekly) {
   const windows = [fiveH, weekly].filter(w => Number.isFinite(w?.usedPercent));
@@ -174,7 +171,7 @@ function windowBudgetRowHtml(snap, currentUsage) {
   if (wb.learning) {
     const tip = 'QuotaBar is learning the ratio between the 5h and weekly limit from your usage.\n'
       + `Progress: ${Math.round(wb.sampleFivePct)} % of 200 % 5h usage observed.`;
-    return `<div class="wb-wrap" id="${id}"><div class="wb-row"><span class="wb-learning" data-tip="${QB.esc(tip)}">Window budget: still learning…</span></div></div>`;
+    return `<div class="wb-wrap" id="${id}"><div class="wb-row"><span class="wb-learning" tabindex="0" data-tip="${QB.esc(tip)}">Window budget: still learning…</span></div></div>`;
   }
   const adjusted = currentUsage && currentUsage.bonusResetCount > 0;
   const total = adjusted ? currentUsage.totalWindows : wb.windowsPerWeek;
@@ -205,20 +202,21 @@ function windowBudgetRowHtml(snap, currentUsage) {
       + `Counted 5h windows: ${currentUsage.observedUsedWindows}.`;
   }
   const adjustedHtml = adjusted
-    ? `<div class="wb-adjusted">
+    ? `<div class="qb-notice wb-adjusted">
         <span>${Math.round(currentUsage.observedUsedWindows)} counted</span>
         <span>+${fmtWindows(currentUsage.preResetUsedWindows)} before reset</span>
       </div>`
     : '';
   return `<div class="wb-wrap" id="${id}">
-  <div class="wb-row${adjusted ? ' wb-row-adjusted' : ''}" data-tip="${QB.esc(tip)}">
+  <div class="qb-row"><h2>Estimated 5-hour windows</h2>${bonusBadgeHtml(wb, currentUsage)}</div>
+  <div tabindex="0" class="wb-row${adjusted ? ' wb-row-adjusted' : ''}" data-tip="${QB.esc(tip)}">
     <div class="wb-bar">${segs.join('')}</div>
     <div class="wb-stats">
       <span>5h windows: ${fmtWindows(usedWindows)} used</span>
       <span>${fmtWindows(remainingWindows)} remaining</span>
     </div>
     ${adjustedHtml}
-  </div>${bonusBadgeHtml(wb, currentUsage)}
+  </div>
   </div>`;
 }
 
@@ -234,7 +232,7 @@ function bonusBadgeHtml(wb, currentUsage) {
       + 'The number is a rough estimate and capped by the remaining time.'
     : 'A weekly reset within the same 7d period was reconstructed from local snapshots. '
       + 'The window row counts usage before and after the reset together.';
-  return `<div class="wb-bonus" data-tip="${QB.esc(tip)}">
+  return `<div class="wb-bonus" tabindex="0" data-tip="${QB.esc(tip)}">
     <span class="wb-bonus-icon" aria-hidden="true">⚡</span>
     <span class="wb-bonus-text">${label}${extra >= 0.1
       ? ` · ≈ +<span class="wb-bonus-num">${fmtWindows(extra)}</span> 5h windows`
@@ -242,54 +240,80 @@ function bonusBadgeHtml(wb, currentUsage) {
   </div>`;
 }
 
-// Chart-Instanzen pro Provider, damit Re-Renders sie sauber ersetzen
 const _wbCharts = {};
 let _wbDataPromise = null;
 let _wbGeneration  = 0;
 
-function windowBudgetCollapseHtml(snap) {
+function budgetTitle(snap) {
+  if (!snap.windowBudget || snap.windowBudget.learning) return 'Usage details';
+  return snap.windowBudget.weeklyOnly ? 'Weekly trend' : 'Window budget';
+}
+
+function budgetSummary(snap, currentUsage) {
   const wb = snap.windowBudget;
-  if (!wb || wb.learning) return '';
-  const id = `wbc-${QB.esc(snap.provider)}`;
-  // Ohne 5h-Fenster zeigt der Chart den reinen 7d-Verlauf — der Titel darf dann
-  // kein Fenster-Budget versprechen, das es hier nicht gibt.
-  const label = wb.weeklyOnly ? 'Weekly trend' : 'Window budget';
-  let isOpen = false;
-  try { isOpen = localStorage.getItem('windowBudgetOpen') === '1'; } catch {}
-  return `<div class="token-collapse wb-collapse${isOpen ? ' open' : ''}" id="${id}">
-    <button type="button" class="token-toggle" aria-expanded="${isOpen}" data-wb-toggle="${id}">
-      <svg class="toggle-chevron" width="10" height="10" viewBox="0 0 10 10" fill="none">
-        <path d="M2 3.5 L5 6.5 L8 3.5" stroke="currentColor" stroke-width="1.5"
-              stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      ${label}
-    </button>
-    <div class="token-body">
-      <div class="wb-chart-wrap"><canvas id="wb-chart-${QB.esc(snap.provider)}"></canvas></div>
-      <div class="wb-forecast" id="wb-forecast-${QB.esc(snap.provider)}">Loading…</div>
-    </div>
+  if (!wb) return '';
+  if (wb.learning) return windowBudgetRowHtml(snap);
+  const adjusted = currentUsage?.bonusResetCount > 0;
+  const used = adjusted ? currentUsage.budgetEquivalentUsedWindows : wb.usedWindows;
+  const total = adjusted ? currentUsage.totalWindows : wb.windowsPerWeek;
+  const summary = wb.weeklyOnly ? 'Weekly only' : `${fmtWindows(used)} of ${+total.toFixed(1)} windows used`;
+  const bonus = wb.bonus?.active || adjusted;
+  return `<div class="qb-row bar-sub-row">
+    <span id="wb-summary-${QB.esc(snap.provider)}">${summary}${bonus ? ' · ' + (wb.bonus?.active ? 'Bonus week' : 'Reset accounted for') : ''}</span>
+    <button class="qb-link" data-wb-toggle="wbc-${QB.esc(snap.provider)}">${budgetTitle(snap)}<i class="qb-chevron"></i></button>
+  </div>`;
+}
+
+function weeklyQuota(snap, weekly) {
+  if (!snap.windowBudget?.weeklyOnly) return windowBudgetRowHtml(snap);
+  return `<div class="qb-panel wb-quota">
+    <div class="qb-row"><h2>Weekly quota</h2><span class="qb-tag">Weekly only</span></div>
+    ${meterHtml(weekly)}
+    <div class="qb-notice">This account only reports a weekly limit. Five-hour estimates are unavailable.</div>
+    ${windowBudgetRowHtml(snap)}
+  </div>`;
+}
+
+function budgetDetailHtml(snap, weekly) {
+  const wb = snap.windowBudget;
+  const id = QB.esc(snap.provider);
+  const label = QB.esc(providerName(snap.provider));
+  const pace = weekly?.pace;
+  const reset = weekly?.resetsAt;
+  const pct = Number.isFinite(weekly?.usedPercent) ? `${Math.round(weekly.usedPercent)}% used` : '';
+  const row = (key, text) => `<div class="qb-row wb-fact"><span>${key}</span>${text}</div>`;
+  const details = `${pace ? row('Weekly pace', `<span class="${paceClass(pace.stage)}">${QB.esc(paceLabel(pace.stage))}</span>`) : ''}
+    ${reset ? row('Weekly reset', `<span id="cd-${id}-detail">${countdown(reset)}</span>`) : ''}`;
+  if (reset) _countdowns.push({ id: `cd-${id}-detail`, resetsAt: reset });
+  const graph = wb && !wb.learning;
+  const chart = graph ? `<section class="qb-panel">
+      <div class="qb-row"><h2>${label} · ${wb.weeklyOnly ? 'Weekly only' : 'Weekly usage'}</h2><span class="qb-tag">${pct}</span></div>
+      <div class="wb-chart-wrap"><canvas id="wb-chart-${id}" aria-label="Weekly quota usage" role="img"></canvas></div>
+      <div class="qb-row muted" id="wb-legend-${id}"></div>
+    </section>
+    <section class="qb-panel"><h2>Forecast</h2><div class="wb-forecast" id="wb-forecast-${id}">Loading…</div>${details}</section>`
+    : `<section class="qb-panel"><h2>${label} · Usage details</h2>${details}
+      <p class="qb-notice">${wb?.learning ? 'The window budget will appear once enough quota usage has been observed.' : 'No weekly forecast available for this account.'}</p>
+    </section>`;
+  return `<div class="budget-detail" data-budget-detail id="wbc-${id}" hidden>
+    <div class="${graph ? 'qb-pair wb-panels' : ''}">${chart}</div>
+    ${graph ? weeklyQuota(snap, weekly) : ''}
   </div>`;
 }
 
 function wbForecastHtml(fc) {
   const fmt = (iso) => new Date(iso).toLocaleString('en-US', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
-  const CONF = { high: 'high confidence', medium: 'rough estimate', none: 'uncertain' };
-  const kindLbl = fc.primaryKind === 'profile' ? 'weekly profile' : 'linear';
-  const confLbl = CONF[fc.confidence] ? `, ${CONF[fc.confidence]}` : '';
-  let mainCls = '';
-  const main = fc.reason === 'insufficient-data'
-    ? 'No reliable forecast (insufficient data)'
-    : fc.primaryLastsUntilReset
-      ? (mainCls = 'wb-fc-ok', `Expected to last until reset (${kindLbl}${confLbl})`)
-      : fc.primaryAt
-        ? (mainCls = 'wb-fc-bad', `Limit reached: ~${fmt(fc.primaryAt)} (${kindLbl}${confLbl})`)
-        : 'No forecast available';
-  let burn = '';
-  if (fc.burnRateLastsUntilReset === true)
-    burn = '<br><span class="wb-fc-burn wb-fc-ok">At current pace: will last until reset</span>';
-  else if (fc.burnRateAt)
-    burn = `<br><span class="wb-fc-burn wb-fc-bad">At current pace: ~${QB.esc(fmt(fc.burnRateAt))}</span>`;
-  return `<span class="wb-fc-main ${mainCls}">${QB.esc(main)}</span>${burn}`;
+  const conf = { high: 'High confidence', medium: 'Rough estimate', none: 'Uncertain' };
+  const method = fc.primaryKind === 'profile' ? 'Weekly profile' : 'Linear';
+  const title = fc.reason === 'insufficient-data' ? 'No reliable forecast'
+    : fc.primaryLastsUntilReset ? 'Expected to last until reset'
+    : fc.primaryAt ? `Limit reached around ${fmt(fc.primaryAt)}` : 'No forecast available';
+  const description = fc.reason === 'insufficient-data' ? 'Insufficient data' : `${method} · ${conf[fc.confidence] || 'Uncertain'}`;
+  const burn = fc.burnRateLastsUntilReset ? 'Within budget' : fc.burnRateAt ? `Limit around ${fmt(fc.burnRateAt)}` : '';
+  const projected = fc.projection?.at(-1)?.weeklyPct;
+  return `<strong>${QB.esc(title)}</strong><div class="muted">${description}</div>
+    ${burn ? `<div class="qb-row wb-fact">Current pace<span class="${fc.burnRateLastsUntilReset ? 'b-ok' : 'b-warn'}">${QB.esc(burn)}</span></div>` : ''}
+    ${Number.isFinite(projected) ? `<div class="qb-row wb-fact">Projected usage<span>${Math.round(projected)}%</span></div>` : ''}`;
 }
 
 async function hydrateWindowBudgets(snapshots, gen) {
@@ -316,33 +340,51 @@ async function hydrateWindowBudgets(snapshots, gen) {
       const d = data.perProvider?.[snap.provider];
       const fcEl = document.getElementById(`wb-forecast-${snap.provider}`);
       const canvas = document.getElementById(`wb-chart-${snap.provider}`);
-      if (!d || !fcEl || !canvas) continue;
+      if (!fcEl || !canvas) continue;
+      if (!d) {
+        fcEl.textContent = 'No forecast available';
+        canvas.closest('.wb-chart-wrap').innerHTML = '<div class="wb-hint">No readings for this window yet.</div>';
+        continue;
+      }
       fcEl.innerHTML = wbForecastHtml(d.forecast);
       const row = document.getElementById(`wb-row-${snap.provider}`);
       if (row && d.currentUsage) row.outerHTML = windowBudgetRowHtml(snap, d.currentUsage);
+      const summary = document.getElementById(`wb-summary-${snap.provider}`);
+      if (summary && d.currentUsage?.bonusResetCount > 0) {
+        summary.parentNode.outerHTML = budgetSummary(snap, d.currentUsage);
+      }
       if (_wbCharts[snap.provider]) { _wbCharts[snap.provider].destroy(); delete _wbCharts[snap.provider]; }
       if (d.hasSeriesData) {
         const weekly = snap.windows.find(w => w.name === 'weekly');
         _wbCharts[snap.provider] = QB.weeklyBudgetChart(
-          canvas.getContext('2d'), d.series, d.forecast, weekly?.resetsAt ?? null);
+          canvas.getContext('2d'), d.series, d.forecast, weekly?.resetsAt ?? null, snap.provider);
+        const legend = document.getElementById(`wb-legend-${snap.provider}`);
+        const forecast = d.forecast;
+        const showProjection = forecast.projection?.length > 1 || forecast.primaryAt;
+        if (legend) legend.innerHTML = `<span><i class="model-dot"></i>Observed</span>${showProjection ? '<span class="wb-key">Weekly forecast</span>' : ''}`;
       } else {
         canvas.closest('.wb-chart-wrap').innerHTML =
-          '<div class="wb-hint">No history available — debug logging is disabled (Settings).</div>';
+          '<div class="wb-hint">No quota history available yet.</div>';
       }
     }
   } catch (e) {
+    if (gen !== _wbGeneration) return;
+    for (const snap of wanted) {
+      const forecast = document.getElementById(`wb-forecast-${snap.provider}`);
+      if (forecast) forecast.textContent = 'Could not load forecast. Refresh to try again.';
+    }
     console.error('windowBudget:get failed', e);
   }
 }
 
 function windowBadgeHtml(cf) {
-  if (!cf || !cf.windowLabel) return '';
-  const days = cf.windowDays ?? '?';
-  const text = cf.calculationMode === 'actual-span' ? `${days}d (all)` : cf.windowLabel;
-  const tip = cf.calculationMode === 'actual-span'
-    ? 'All available provider logs. Quick Stats also includes archived usage.'
-    : `Last ${cf.windowLabel === '7d' ? 168 : 720} hours of provider logs. Quick Stats uses local calendar days including today.`;
-  return `<span class="badge b-window" tabindex="0" data-tip="${QB.esc(tip)}">${QB.esc(text)}</span>`;
+  if (!cf?.windowLabel) return '';
+  const all = cf.calculationMode === 'actual-span';
+  const days = cf.windowLabel === '7d' ? 7 : 30;
+  const text = all ? `${cf.windowDays ?? '?'}d (all)` : `Rolling ${days} days`;
+  const tip = all ? 'All available provider logs. Quick stats also includes archived usage.'
+    : `Last ${days * 24} hours of provider logs. Quick stats uses local calendar days including today.`;
+  return `<span class="b-window" tabindex="0" data-tip="${tip}">${QB.esc(text)}</span>`;
 }
 
 function costBadgeHtml(cf) {
@@ -351,165 +393,219 @@ function costBadgeHtml(cf) {
     const label = cf.apiCostUSD > 0 ? `$${cf.apiCostUSD.toFixed(2)} · Partial pricing` : 'Pricing unavailable';
     const hint = 'Prices are missing for ' + cf.missingPricingModels.join(', ') +
       '. Token totals include these models. The subscription comparison is unavailable.';
-    return `<span class="badge b-cost" tabindex="0" data-tip="${QB.esc(hint)}">${label}</span>`;
+    return `<span class="qb-tag b-cost" tabindex="0" data-tip="${QB.esc(hint)}">${label}</span>`;
   }
-  if (cf.apiCostUSD === 0 && cf.tokenUsage?.totalTokens > 0) return '<span class="badge b-cost">$0.00</span>';
-  const roiTip = cf.factor !== null
-    ? `API cost ÷ proportional subscription price\nfor ${cf.windowLabel || 'this window'} (${cf.windowDays ?? '?'}d).\n1× = subscription equivalent.`
-    : '';
-  const infoIcon = roiTip
-    ? `<i class="info-icon" data-tip="${QB.esc(roiTip)}" style="display:inline-flex;margin-left:3px">i</i>`
-    : '';
-  if (cf.factor === null) return `<span class="badge b-cost">${QB.esc(cf.label || 'No logs')}</span>`;
-  const pre = cf.isEstimate ? '~' : '';
-  const factorPart = `${pre}${cf.factor.toFixed(2)}× sub`;
-  if (cf.apiCostUSD >= 0.005) {
-    return `<span class="badge b-cost" style="display:inline-flex;align-items:center">$${cf.apiCostUSD.toFixed(2)} (${factorPart})${infoIcon}</span>`;
-  }
-  return `<span class="badge b-cost" style="display:inline-flex;align-items:center">${factorPart}${infoIcon}</span>`;
+  if (cf.apiCostUSD === 0 && cf.tokenUsage?.totalTokens > 0) return '<span class="qb-tag b-cost">$0.00</span>';
+  if (cf.factor === null) return `<span class="qb-tag b-cost">${QB.esc(cf.label || 'No logs')}</span>`;
+  const cost = cf.apiCostUSD >= .005 ? `<span class="qb-tag b-cost">$${cf.apiCostUSD.toFixed(2)}</span>` : '';
+  const tip = `API cost ÷ proportional subscription price for ${cf.windowLabel || 'this window'} (${cf.windowDays ?? '?'}d). 1× = subscription equivalent.`;
+  return `${cost}<span class="qb-tag b-roi" tabindex="0" data-tip="${QB.esc(tip)}">${cf.isEstimate ? '~' : ''}${cf.factor.toFixed(2)}× ROI</span>`;
 }
 
-// ── Standard provider card ─────────────────────────────────────────────
-function renderStandard(snap, name, delay, acctIdx) {
-  const fiveH  = snap.windows.find(w => w.name === 'fiveHour');
-  const weekly = snap.windows.find(w => w.name === 'weekly');
-  const rawPct = fiveH?.usedPercent;
-  const hasPct = typeof rawPct === 'number';
-  const pct    = hasPct ? rawPct : 0;
-  const fiveColor = hasPct ? QB.usageColor(pct) : 'gray';
-  const effective = effectiveUsageWindow(fiveH, weekly);
-  const effectivePct = effective?.usedPercent;
-  const hasEffectivePct = typeof effectivePct === 'number';
-  const effectiveColor = hasEffectivePct ? QB.usageColor(effectivePct) : 'gray';
-  const pctTxt = effectiveUsageLabel(effective);
-  const fhId   = `cd-${snap.provider}-5h`;
-  const wkId   = `cd-${snap.provider}-wk`;
-  if (fiveH?.resetsAt)  _countdowns.push({ id: fhId, resetsAt: fiveH.resetsAt });
-  if (weekly?.resetsAt) _countdowns.push({ id: wkId, resetsAt: weekly.resetsAt });
-  const fhCd = fiveH?.resetsAt  ? QB.formatCountdown(fiveH.resetsAt)  : '';
-  const wkCd = weekly?.resetsAt ? QB.formatCountdown(weekly.resetsAt) : '';
-  const fhExpected = timeProgressPct(fiveH);
-  const fhInsight  = windowInsightHtml(fiveH);
-
-  const barGroups = [];
-
-  if (fiveH) {
-    barGroups.push(`<div class="bar-group">
-      <div class="bar-meta">
-        <span class="bar-tag">5-Hour</span>
-        <span class="bar-cd" id="${fhId}">${fhCd}</span>
-      </div>
-      <div class="bar-track thick">
-        <div class="bar-fill c-${fiveColor}" style="width:${clamp(pct,0,100)}%"></div>
-        ${timeMarkerHtml(pct, fhExpected)}
-      </div>
-      ${fhInsight}
-    </div>`);
-  }
-
-  if (weekly && typeof weekly.usedPercent === 'number') {
-    const wc = QB.usageColor(weekly.usedPercent);
-    const wkExpected = weekly.pace?.expectedUsedPercent ?? timeProgressPct(weekly);
-    barGroups.push(`<div class="bar-group">
-      <div class="bar-meta">
-        <span class="bar-tag">Weekly</span>
-        <span class="bar-cd" id="${wkId}">${wkCd}</span>
-      </div>
-      <div class="bar-track">
-        <div class="bar-fill c-${wc}" style="width:${clamp(weekly.usedPercent,0,100)}%"></div>
-        ${timeMarkerHtml(weekly.usedPercent, wkExpected)}
-      </div>
-      ${windowBudgetRowHtml(snap)}
-    </div>`);
-  }
-  const bars = barGroups.join('');
-
-  const bdgs = [];
-  if (snap.status === 'stale') {
-    const measured = Date.parse(snap.measuredAt);
-    const hint = Number.isFinite(measured)
-      ? 'Last successful reading: ' + new Date(measured).toLocaleString()
-      : 'The last successful reading could not be dated.';
-    bdgs.push(`<span class="badge b-stale" tabindex="0" data-tip="${QB.esc(hint)}">Stale</span>`);
-  }
-  if (weekly?.pace) bdgs.push(`<span class="badge ${paceClass(weekly.pace.stage)}">${paceLabel(weekly.pace.stage)}</span>`);
-  const costHtml = costBadgeHtml(snap.costFactor);
-  if (costHtml) bdgs.push(costHtml);
-  const winHtml = windowBadgeHtml(snap.costFactor);
-  if (winHtml) bdgs.push(winHtml);
-  const accent = QB.accentVar(hasEffectivePct ? effectivePct : null);
-
-  return `<div class="card provider-card has-accent" ${providerCardAttrs(snap.provider)} style="--card-accent:${accent};${delay}">
-    <div class="card-body">
-      ${providerIconHtml(snap.provider)}
-      <div class="card-info">
-        <div class="card-head">
-          <span class="prov-name">${QB.esc(name)}</span>
-          <div class="card-right">
-            <span class="prov-pct" style="color:var(--${effectiveColor})">${pctTxt}</span>
-            <span class="card-chevron">›</span>
-          </div>
-        </div>
-        ${snap.identity?.email ? (QB.settings?.anonymizeAccounts !== false ? `<div class="prov-account">Account ${acctIdx}</div>` : `<div class="prov-account" title="Active account">${QB.esc(snap.identity.email)}</div>`) : ''}
-        ${bars}
-        ${bdgs.length ? `<div class="badges">${bdgs.join('')}</div>` : ''}
-        ${windowBudgetCollapseHtml(snap)}
-      </div>
-    </div>
+function meterHtml(win) {
+  const pct = win?.usedPercent;
+  const expected = win?.name === 'weekly' ? win.pace?.expectedUsedPercent ?? timeProgressPct(win) : timeProgressPct(win);
+  return `<div class="bar-track">
+    <div class="bar-fill" style="--pct:${Number.isFinite(pct) ? clamp(pct, 0, 100) : 0}%"></div>
+    ${timeMarkerHtml(pct, expected)}
   </div>`;
 }
 
-function renderCard(snap, idx, acctIdx) {
-  const name  = snap.provider.charAt(0).toUpperCase() + snap.provider.slice(1);
-  const delay = `animation-delay:${idx * 65}ms`;
-  if (snap.status === 'not_authenticated') {
-    const authLbl = /expired/i.test(snap.errorMessage || '') ? 'Token Expired' : 'Not Authenticated';
-    return `<div class="card provider-card card-status-row" ${providerCardAttrs(snap.provider)} style="--card-accent:var(--gray);${delay}"><span class="prov-name">${QB.esc(name)}</span><span class="badge b-auth">${authLbl}</span></div>`;
+function quotaHtml(snap, win) {
+  if (!win) return '';
+  const isWeek = win.name === 'weekly';
+  const id = `cd-${QB.esc(snap.provider)}-${isWeek ? 'wk' : '5h'}`;
+  const pct = win.usedPercent;
+  const color = Number.isFinite(pct) ? QB.usageColor(pct) : 'gray';
+  let reset = '';
+  if (win.resetsAt) {
+    _countdowns.push({ id, resetsAt: win.resetsAt, provider: providerName(snap.provider) });
+    const date = new Date(win.resetsAt);
+    reset = `<span class="bar-cd" tabindex="0" data-tip="Reset · ${QB.esc(date.toLocaleString())}">
+      <i class="clock-icon"></i><span id="${id}">${countdown(win.resetsAt)}</span> to reset</span>`;
   }
-  if (snap.status === 'error' && snap.windows.length === 0) {
-    const msg = (snap.errorMessage || 'Error').slice(0, 42);
-    return `<div class="card provider-card card-status-row has-accent" ${providerCardAttrs(snap.provider)} style="--card-accent:var(--red);${delay}"><span class="prov-name">${QB.esc(name)}</span><span class="badge b-error">${QB.esc(msg)}</span></div>`;
-  }
-  return renderStandard(snap, name, delay, acctIdx);
+  return `<div class="bar-group">
+    <div class="bar-meta">
+      <strong class="c-${color}">${Number.isFinite(pct) ? Math.round(pct) + '%' : '—'}</strong>
+      <b>${isWeek ? 'Weekly' : '5-Hour'}</b>${reset}
+    </div>
+    ${meterHtml(win)}
+    ${isWeek ? budgetSummary(snap) : windowInsightHtml(win, snap)}
+  </div>`;
 }
 
-// ── Main render ───────────────────────────────────────────────────────
-QB.toggleTokenSection = function toggleTokenSection(id) {
-  const container = document.getElementById(id);
-  if (!container) return;
-  const isOpen = container.classList.toggle('open');
-  const btn = container.querySelector('.token-toggle');
-  if (btn) btn.setAttribute('aria-expanded', String(isOpen));
-  try { localStorage.setItem('tokenDetailsOpen', isOpen ? '1' : '0'); } catch {}
-};
+function headerHtml(snap, name, acctIdx, status) {
+  const plan = snap.planType?.replace(/^default_claude_/, '').replace(/_/g, ' ');
+  const account = snap.identity?.email && (QB.settings?.anonymizeAccounts !== false ? `Account ${acctIdx}` : snap.identity.email);
+  const label = status ? '' : budgetTitle(snap);
+  return `<div class="card-head">
+    <i class="drag-dots" aria-hidden="true" data-tip="Drag to reorder, or focus the card and use Alt + arrow keys."></i>
+    ${providerIconHtml(snap.provider)}<h2 class="prov-name">${QB.esc(name)}</h2>
+    ${plan ? `<span class="qb-tag prov-plan" data-tip="${QB.esc(snap.planType)}">${QB.esc(plan)}</span>` : ''}
+    ${account ? `<span class="prov-account" tabindex="0" data-tip="${QB.esc(account)}">${QB.esc(account)}</span>` : ''}
+    ${status || `<button data-wb-toggle="wbc-${QB.esc(snap.provider)}" class="card-detail" aria-label="${QB.esc(name)} · ${label}" data-tip="${label}"><i class="qb-chevron"></i></button>`}
+  </div>`;
+}
+
+function costInfoHtml(cost) {
+  if (!cost) return '';
+  const token = cost.tokenUsage;
+  const lines = [];
+  if (token) {
+    for (const [label, value] of [
+      ['Input', token.inputTokens], ['Output', token.outputTokens],
+      ['Cache read', token.cacheReadTokens], ['Cache write', token.cacheCreationTokens],
+      ['Total', token.totalTokens],
+    ]) {
+      if (Number.isFinite(value)) lines.push(`${label} · ${value.toLocaleString('en-US')}`);
+    }
+    if (lines.length) lines.push('');
+  }
+  lines.push('Provider costs use rolling time. Quick stats include local calendar days and archived usage.');
+  return `<i tabindex="0" class="info-icon b-token-info" aria-label="Token breakdown and cost window" data-tip="${QB.esc(lines.join('\n'))}">i</i>`;
+}
+
+function renderStandard(snap, name, delay, acctIdx) {
+  const fiveH = snap.windows.find(w => w.name === 'fiveHour');
+  const weekly = snap.windows.find(w => w.name === 'weekly');
+  const effective = effectiveUsageWindow(fiveH, weekly);
+  const other = snap.windows.filter(w => w !== fiveH && w !== weekly);
+  const pace = weekly?.pace;
+  const extra = other.map(w => `<div class="qb-row bar-sub-row"><span>${QB.esc(w.label || w.name)}</span><b>${Number.isFinite(w.usedPercent) ? Math.round(w.usedPercent) + '%' : '—'}</b></div>`).join('');
+  const cost = snap.costFactor;
+  const status = !fiveH && snap.status === 'stale' ? staleLabel(snap) : '';
+  const paceHtml = pace ? `<span class="weekly-stage ${paceClass(pace.stage)}" tabindex="0" data-tip="Weekly pace · ${QB.esc(paceLabel(pace.stage))}">${QB.esc(paceLabel(pace.stage))}</span>` : '';
+  return `<article class="provider-card" ${providerCardAttrs(snap.provider)} style="${delay}">
+    <div class="card-body">
+      ${headerHtml(snap, name, acctIdx)}
+      <span class="sr-only">Highest usage · ${effectiveUsageLabel(effective)}</span>
+      ${quotaHtml(snap, fiveH)}${quotaHtml(snap, weekly)}${extra}
+      ${!snap.windows.length ? '<div class="no-reading">No quota readings available</div>' : ''}
+      ${status ? `<div class="bar-sub-row">${status}</div>` : ''}
+    </div>
+    ${budgetDetailHtml(snap, weekly)}
+    ${cost || pace || snap.status === 'error' ? `<div class="badges">
+      ${costBadgeHtml(cost)}${windowBadgeHtml(cost)}${paceHtml}
+      ${snap.status === 'error' ? '<span class="qb-tag warn">Refresh failed</span>' : ''}
+      ${costInfoHtml(cost)}
+    </div>` : ''}
+  </article>`;
+}
+
+function renderCard(snap, idx, acctIdx) {
+  const name = providerName(snap.provider);
+  const auth = snap.status === 'not_authenticated';
+  if (!auth && (snap.status !== 'error' || snap.windows.length)) return renderStandard(snap, name, '', acctIdx);
+  const reason = auth ? (/expired/i.test(snap.errorMessage || '') ? 'Token expired' : 'Not authenticated') : 'Connection failed';
+  const tip = auth ? (snap.provider === 'claude' ? 'Open the tray menu and choose the Claude login option.' : 'Sign in through the Codex app or CLI.') + ' Local history remains available.'
+    : 'Check the network and proxy settings, then refresh both providers.';
+  return `<article class="provider-card card-status-row" ${providerCardAttrs(snap.provider)}>
+    ${headerHtml(snap, name, acctIdx, `<span class="qb-tag warn">${reason}</span>`)}
+    <strong>${auth ? 'Sign in to restore live limits' : 'No quota readings available'}</strong>
+    <p>${tip}</p>
+    ${!auth && snap.errorMessage ? `<p class="b-warn">${QB.esc(snap.errorMessage.slice(0, 160))}</p>` : ''}
+    <button class="qb-link" data-live-action="${auth ? 'roots' : 'settings'}">${auth ? 'Review data roots' : 'Network settings'}<i class="qb-chevron"></i></button>
+  </article>`;
+}
+
+function noticeHtml(snap) {
+  const name = QB.esc(providerName(snap.provider));
+  if (snap.status === 'stale') {
+    const measured = Date.parse(snap.measuredAt);
+    const time = Number.isFinite(measured) ? 'The last successful refresh was at ' + new Date(measured).toLocaleTimeString() + '. ' : '';
+    return `<section class="qb-panel"><h2>${name} · Last known reading</h2>
+      <p class="muted">${time}Quota values may have changed.</p>
+      <button class="qb-btn" data-live-action="refresh">Refresh now</button></section>`;
+  }
+  const warning = quotaWarning(snap.windows.find(w => w.name === 'fiveHour'));
+  return warning ? `<section class="qb-panel"><h2>${name} · Limit approaching</h2>
+    <div class="qb-notice warn">${QB.esc(warning.message)}</div>
+    <button class="qb-link" data-live-action="alerts">Alert rules<i class="qb-chevron"></i></button></section>` : '';
+}
+
+function showDetail(provider, focus = false) {
+  const dashboard = document.getElementById('view-dashboard');
+  const head = document.getElementById('live-head');
+  const eligible = _snapshots.filter(s => s.status !== 'not_authenticated' && (s.status !== 'error' || s.windows.length));
+  const snap = eligible.find(s => s.provider === provider);
+  _detail = snap?.provider ?? null;
+  dashboard.classList.toggle('details-open', !!snap);
+  for (const card of dashboard.querySelectorAll('[data-provider-card]')) {
+    const selected = !!snap && card.dataset.provider === provider;
+    card.hidden = !!snap && !selected;
+    const pane = card.querySelector('[data-budget-detail]');
+    if (pane) pane.hidden = !selected;
+    for (const btn of card.querySelectorAll('[data-wb-toggle]')) {
+      btn.setAttribute('aria-controls', btn.dataset.wbToggle);
+      btn.setAttribute('aria-expanded', String(selected));
+    }
+  }
+  if (snap) {
+    head.innerHTML = `<h1>${budgetTitle(snap)}</h1>
+      <button class="qb-btn" data-live-action="back"><i class="qb-chevron back"></i>Usage limits</button>
+      <div class="qb-segment">${eligible.map(s =>
+        `<button data-wb-toggle="wbc-${QB.esc(s.provider)}" aria-pressed="${s === snap}" class="${s === snap ? 'active' : ''}">${QB.esc(providerName(s.provider))}</button>`
+      ).join('')}</div>`;
+    _wbCharts[provider]?.resize?.();
+  } else {
+    const alerts = document.getElementById('live-notices');
+    alerts.innerHTML = _snapshots.map(noticeHtml).join('');
+    const health = eligible.length !== _snapshots.length
+      ? '<div class="qb-row"><button class="qb-link" data-live-action="history">View history</button><button class="qb-btn" data-live-action="refresh">Refresh now</button></div>'
+      : alerts.innerHTML ? '<span class="qb-tag warn">Attention needed</span>'
+      : '<div class="qb-row muted"><span class="marker-key">Elapsed time</span><span id="next-reset"></span></div>';
+    head.innerHTML = '<h1>Usage limits</h1>' + health;
+    tick();
+  }
+  if (focus) {
+    dashboard.scrollTop = 0;
+    (snap ? head.querySelector('button') : dashboard.querySelector('[data-provider-card]'))?.focus();
+    try {
+      localStorage.setItem('windowBudgetOpen', snap ? '1' : '0');
+      if (snap) localStorage.setItem('windowBudgetProvider', provider);
+    } catch { /* Storage can be disabled. */ }
+  }
+}
 
 QB.toggleWindowBudget = function toggleWindowBudget(id) {
-  const container = document.getElementById(id);
-  if (!container) return;
-  const isOpen = container.classList.toggle('open');
-  const btn = container.querySelector('.token-toggle');
-  if (btn) btn.setAttribute('aria-expanded', String(isOpen));
-  try { localStorage.setItem('windowBudgetOpen', isOpen ? '1' : '0'); } catch {}
+  const provider = id.replace(/^wbc-/, '');
+  showDetail(_detail === provider ? null : provider, true);
 };
 
-// The CSP (`script-src 'self'`) blocks inline on* handlers, so card controls
-// and tooltips are wired once on the persistent #content container.
 let _liveDelegatesBound = false;
-function bindLiveDelegates(el) {
+function bindLiveDelegates() {
   if (_liveDelegatesBound) return;
   _liveDelegatesBound = true;
-  el.addEventListener('click', (event) => {
-    const toggle = event.target instanceof Element ? event.target.closest('[data-wb-toggle]') : null;
-    if (!toggle || !el.contains(toggle)) return;
-    QB.toggleWindowBudget(toggle.getAttribute('data-wb-toggle'));
+  const dashboard = document.getElementById('view-dashboard');
+  dashboard.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.wbToggle) {
+      const provider = button.dataset.wbToggle.replace(/^wbc-/, '');
+      if (provider !== _detail) showDetail(provider, true);
+      return;
+    }
+    switch (button.dataset.liveAction) {
+      case 'back': showDetail(null, true); break;
+      case 'refresh': document.getElementById('btn-refresh').click(); break;
+      case 'settings': document.getElementById('btn-settings').click(); break;
+      case 'roots': QB.openTab('system', 'roots'); break;
+      case 'alerts': QB.openTab('notifications', 'rules'); break;
+      case 'history': QB.openTab('history'); break;
+    }
   });
-  // .info-icon renders its own CSS tooltip from the same attribute.
-  QB.portalTip?.bindDataTips(el, '[data-tip]:not(.info-icon)');
+  dashboard.addEventListener('keydown', event => {
+    if (_detail && event.key === 'Escape') { event.preventDefault(); showDetail(null, true); }
+  });
 }
 
 QB.renderLive = function renderLive(snapshots) {
   const el = document.getElementById('content');
-  bindLiveDelegates(el);
+  bindLiveDelegates();
+  for (const provider of Object.keys(_wbCharts)) {
+    _wbCharts[provider].destroy();
+    delete _wbCharts[provider];
+  }
   QB.portalTip?.hide();
   const wbGen = ++_wbGeneration;
   QB.clearPortableDataRetry('window-budget');
@@ -517,8 +613,10 @@ QB.renderLive = function renderLive(snapshots) {
   if (_detachProviderDrag) { _detachProviderDrag(); _detachProviderDrag = null; }
   stopCd();
   _countdowns = [];
+  _snapshots = snapshots || [];
+  if (!_snapshots.length) showDetail(null);
   if (snapshots === null) {
-    el.innerHTML = '<div class="empty"><div class="loading-dots"><span></span><span></span><span></span></div></div>';
+    el.innerHTML = '<div class="empty"><div class="spinner"></div></div>';
     return;
   }
   if (!snapshots || snapshots.length === 0) {
@@ -532,6 +630,16 @@ QB.renderLive = function renderLive(snapshots) {
     return renderCard(snap, i + 1, providerSeq[snap.provider]);
   }).join('');
   el.innerHTML   = cards;
+  _snapshots = orderedSnapshots;
+  if (!_restored) {
+    _restored = true;
+    try {
+      if (localStorage.getItem('windowBudgetOpen') === '1') {
+        _detail = localStorage.getItem('windowBudgetProvider') || orderedSnapshots.find(s => s.windowBudget)?.provider;
+      }
+    } catch { /* Storage can be disabled. */ }
+  }
+  showDetail(_detail);
   if (QB.providerOrderDrag?.attach) {
     _detachProviderDrag = QB.providerOrderDrag.attach(el, {
       onCommit: async (nextOrder) => {
@@ -543,7 +651,7 @@ QB.renderLive = function renderLive(snapshots) {
     });
   }
   void hydrateWindowBudgets(orderedSnapshots, wbGen);
-  startCd();
+  _cdTimer = setInterval(tick, 1000);
 };
 
 QB.__liveTest = {

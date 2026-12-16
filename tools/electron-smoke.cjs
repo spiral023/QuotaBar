@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { _electron } = require('playwright-core');
+const design = require('./electron-design-regressions.cjs');
 
 delete process.env.ELECTRON_RUN_AS_NODE;
 
@@ -19,6 +20,7 @@ delete process.env.ELECTRON_RUN_AS_NODE;
     });
     const page = await electron.firstWindow();
     const errors = [];
+    page.setDefaultTimeout(10000);
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await page.screenshot({ animations: 'disabled', path: path.join(output, 'boot.png') });
@@ -61,16 +63,20 @@ delete process.env.ELECTRON_RUN_AS_NODE;
         }
         if (tab === 'analytics') {
           await page.waitForSelector('#an-line-canvas');
-          await page.waitForFunction(() => document.getElementById('an-donut-center')?.textContent.includes('Partial pricing'));
+          await page.waitForSelector('#an-partial');
+          assert.match(await page.textContent('#an-partial'), /Partial pricing/);
           assert.doesNotMatch(await page.textContent('#an-top-models-body'), /fixture-unpriced/);
           const roi = page.locator('#an-ctype-pills [data-ctype="roi"]');
           assert.equal(await roi.isDisabled(), true);
+          await page.click('#an-provider summary');
           await page.click('#an-provider-pills [data-prov="claude"]');
           assert.equal(await roi.isEnabled(), true);
           await roi.click();
+          await page.click('#an-provider summary');
           await page.click('#an-provider-pills [data-prov="all"]');
           assert.equal(await roi.isDisabled(), true);
-          assert.match(await page.textContent('#an-line-title'), /PARTIAL PRICING/);
+          assert.equal(await page.isVisible('#an-partial'), true);
+          assert.match(await page.textContent('#an-partial'), /ROI is unavailable/);
         }
         if (tab === 'history') {
           await page.waitForFunction(() => document.getElementById('hr-results')?.textContent.includes('Partial pricing'));
@@ -113,34 +119,46 @@ delete process.env.ELECTRON_RUN_AS_NODE;
           await page.locator('#hr-day').evaluate(el => el.scrollIntoView({ block: 'center' }));
           await page.screenshot({ animations: 'disabled', path: path.join(output, `${width}-projects.png`) });
           await page.click('.hr-day-close');
+          await page.click('#history-content [data-section=table]');
           const date = page.locator('.hr-day-link').first();
           await date.press('Enter');
           await page.waitForSelector('#hr-day .hr-project');
           await page.click('.hr-day-close');
           assert.equal(await date.evaluate(el => el === document.activeElement), true);
+          await page.click('#history-content [data-section=chart]');
           await page.locator('#hr-kpi-tokens').evaluate(el => el.scrollIntoView({ block: 'start' }));
         }
         if (tab === 'models') {
+          await page.click('#models-content [data-section=details]');
+          if (await page.getAttribute('#mod-all-columns', 'aria-pressed') !== 'true') await page.click('#mod-all-columns');
           await page.waitForSelector('#mod-table caption');
+          assert.equal(await page.locator('#mod-table thead th').count(), 14);
           assert.match(await page.textContent('#mod-table caption'), /Partial pricing/);
           assert.match(await page.textContent('#mod-table .mod-total'), /\*\s*—/);
           assert.match(await page.textContent('#mod-cost-section'), /Partial pricing/);
+          await page.click('#models-content [data-section=benchmarks]');
           for (const [key, title] of [['codingAgent', 'CODING AGENT'], ['intelligence', 'INTELLIGENCE']]) {
             await page.click(`[data-benchmark-index="${key}"]`);
-            assert.equal(await page.textContent('#mod-scatter-title'), `COST vs. ${title} INDEX`);
+            assert.equal(await page.textContent('#mod-scatter-title'), 'Score vs. cost');
+            const metric = await page.evaluate(() => Chart.getChart(document.getElementById('mod-scatter-canvas')).options.scales.y.title.text);
+            assert.equal(metric.toUpperCase(), `${title} INDEX`);
             assert.equal(await page.isVisible('#mod-scatter-canvas'), true);
             assert.equal(await page.isVisible('#mod-scatter-empty'), false);
             assert.equal(await page.locator('.mod-scatter-head').evaluate(el => el.scrollWidth > el.clientWidth), false);
           }
-          await page.locator('#mod-scatter-title').evaluate(el => el.closest('.an-section').scrollIntoView());
+          await page.locator('#mod-scatter-title').evaluate(el => el.closest('.qb-panel').scrollIntoView());
         }
-        if (tab === 'system') await page.waitForSelector('#sys-export-portable-data');
+        if (tab === 'system') {
+          await page.click('#system-content [data-section=portable]');
+          await page.waitForSelector('#sys-export-portable-data');
+        }
         await page.screenshot({ animations: 'disabled', path: path.join(output, `${width}-${tab}.png`) });
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     }
 
     await require('./electron-renderer-regressions.cjs')(electron, page, output);
+    await page.click('#system-content [data-section=roots]');
     await page.fill('#sys-codex-root-new', 'C:\\draft-root');
     await electron.evaluate(() => global.smokeController.notifyUpdateState({
       status: 'downloading', currentVersion: '2.3.1', newVersion: '2.3.2', downloadPercent: 42, error: null,
@@ -149,27 +167,32 @@ delete process.env.ELECTRON_RUN_AS_NODE;
     await electron.evaluate(() => global.smokeController.notifyUpdateState({
       status: 'ready', currentVersion: '2.3.1', newVersion: '2.3.2', downloadPercent: 100, error: null,
     }));
+    await page.click('#system-content [data-section=updates]');
     await page.waitForSelector('#sys-update-install');
     assert.equal(await page.inputValue('#sys-codex-root-new'), 'C:\\draft-root');
     await page.locator('#sys-update-install').scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(output, 'system-update-ready.png') });
 
+    await page.click('#system-content [data-section=portable]');
     for (const [state, text] of [['preparing', 'Preparing'], ['failed', 'Needs attention'], ['ready', 'Ready']]) {
       await electron.evaluate(async (_, value) => global.smokeSetState(value), state);
       await page.click('#sys-refresh');
       await page.waitForFunction(value => document.querySelector('#system-content').innerText.includes(value), text);
+      assert.equal(await page.locator('#sys-export-portable-data').isDisabled(), state === 'preparing');
+      assert.equal(await page.locator('#sys-import-portable-data').isDisabled(), state === 'preparing');
       await page.getByText(`Portable data: ${text}`, { exact: true }).scrollIntoViewIfNeeded();
       await page.screenshot({ animations: 'disabled', path: path.join(output, `system-${state}.png`) });
     }
 
     const cancellations = await page.evaluate(async () => ({
       export: await QB.ipc.invoke('system:export-portable-data'),
-      import: await QB.ipc.invoke('system:import-portable-data'),
+      import: await QB.ipc.invoke('system:import-portable-data', 'choose'),
     }));
     assert.equal(cancellations.export.cancelled, true);
     assert.equal(cancellations.import.cancelled, true);
     assert.equal(await page.evaluate(() => { try { QB.ipc.invoke('arbitrary:channel'); return false; } catch { return true; } }), true);
     assert.equal(await page.evaluate(() => { try { QB.ipc.invoke('settings:save', null); return false; } catch { return true; } }), true);
+    await design.dashboard(electron, page, output);
     assert.equal(await page.evaluate(() => window.open('https://example.com') === null), true);
     await page.evaluate(() => { location.href = 'https://example.com'; });
     assert.match(page.url(), /index\.html$/);
@@ -184,9 +207,13 @@ delete process.env.ELECTRON_RUN_AS_NODE;
     assert.equal(rogueRejected, true);
 
     const [compact] = await Promise.all([electron.waitForEvent('window'), page.evaluate(() => QB.ipc.invoke('window:set-view', 'compact')).catch(error => { if (!/closed/i.test(error.message)) throw error; })]);
+    compact.setDefaultTimeout(10000);
+    compact.on('pageerror', error => errors.push(error.message));
+    compact.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await compact.waitForFunction(() => document.body?.classList.contains('view-compact'));
     await compact.waitForFunction(() => document.querySelectorAll('[data-provider-card]').length === 2);
     await compact.screenshot({ animations: 'disabled', path: path.join(output, 'compact.png') });
+    await design.compact(compact);
     const [onboarding] = await Promise.all([electron.waitForEvent('window'), electron.evaluate(() => global.smokeOpenOnboarding())]);
     onboarding.on('pageerror', error => errors.push(error.message));
     onboarding.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -198,8 +225,9 @@ delete process.env.ELECTRON_RUN_AS_NODE;
     await onboarding.locator('label.tgl').click();
     assert.equal(await onboarding.locator('#tog-autostart').isChecked(), false);
     await onboarding.click('#btn-start');
+    await design.tray(electron, output);
     assert.deepEqual(errors, []);
-    process.stdout.write(JSON.stringify({ electron: runtime, dashboardSizes: ['900x660', '750x520'], tabs: 7, portableStates: 3, ipcRejections: 'passed', rendererRegressions: 'passed', screenshots: output }) + '\n');
+    process.stdout.write(JSON.stringify({ electron: runtime, dashboardSizes: ['900x660', '750x520'], tabs: 7, portableStates: 3, ipcRejections: 'passed', rendererRegressions: 'passed', designRegressions: 'passed', screenshots: output }) + '\n');
   } finally {
     if (electron) await electron.close();
     const resolved = path.resolve(root);

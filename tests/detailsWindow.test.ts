@@ -394,9 +394,36 @@ describe("DetailsWindowController system IPC", () => {
 
     const handler = findIpcHandler(channel);
 
-    await expect(handler({})).resolves.toEqual({ ok: false, cancelled: true });
+    await expect(dialogMethod === "showOpenDialog" ? handler({ sender: {} }, "choose") : handler({})).resolves.toEqual({ ok: false, cancelled: true });
     expect(archiveMocks.exportPortableData).not.toHaveBeenCalled();
     expect(archiveMocks.stagePortableImport).not.toHaveBeenCalled();
+  });
+
+  it("confirms only the last archive selected in the same window and never forwards an arbitrary path", async () => {
+    const source = path.join(path.resolve("fixture"), "selected.zip");
+    vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: [source] });
+    new DetailsWindowController(() => null);
+    const handler = findIpcHandler<{ id: number }>("system:import-portable-data");
+    const event = { sender: {} };
+    const first = await handler(event, "choose");
+    const second = await handler(event, "choose");
+    expect(first).toEqual({ ok: true, id: expect.any(Number), name: "selected.zip" });
+    expect(second.id).not.toBe(first.id);
+    expect(archiveMocks.stagePortableImport).not.toHaveBeenCalled();
+    await expect(handler(event, first.id)).resolves.toMatchObject({ ok: false, error: "invalid_selection" });
+    await expect(handler({ sender: {} }, second.id)).resolves.toMatchObject({ ok: false, error: "invalid_selection" });
+    await handler(event, "discard");
+    await expect(handler(event, second.id)).resolves.toMatchObject({ ok: false, error: "invalid_selection" });
+    expect(archiveMocks.stagePortableImport).not.toHaveBeenCalled();
+    const previous = await handler(event, "choose");
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    await expect(handler(event, "choose")).resolves.toEqual({ ok: false, cancelled: true });
+    await expect(handler(event, previous.id)).resolves.toMatchObject({ ok: false, error: "invalid_selection" });
+    const picked = await handler(event, "choose");
+    archiveMocks.stagePortableImport.mockRejectedValueOnce(new Error("synthetic archive failure"));
+    await expect(handler(event, picked.id)).resolves.toMatchObject({ ok: false, error: "portable_import_failed" });
+    expect(archiveMocks.stagePortableImport).toHaveBeenCalledWith(source, expect.any(String), expect.any(String));
+    expect(dialog.showOpenDialog).toHaveBeenCalledTimes(5);
   });
 
   it("exports portable data to the selected zip", async () => {
@@ -462,12 +489,15 @@ describe("DetailsWindowController system IPC", () => {
     archiveMocks.stagePortableImport.mockRejectedValueOnce(new Error("jwt-secret C:\\private\\import.zip"));
     new DetailsWindowController(() => null);
 
-    await expect(findIpcHandler("system:import-portable-data")({})).resolves.toEqual({
+    const confirm = findIpcHandler<{ id: number }>("system:import-portable-data");
+    const event = { sender: {} };
+    const selection = await confirm(event, "choose");
+    await expect(confirm(event, selection.id)).resolves.toEqual({
       ok: false,
       error: "portable_import_failed",
       message: "Portable data import failed.",
     });
-    await expect(findIpcHandler("system:import-portable-data")({})).resolves.toEqual({ ok: false, cancelled: true });
+    await expect(findIpcHandler("system:import-portable-data")({ sender: {} }, "choose")).resolves.toEqual({ ok: false, cancelled: true });
     expect(dialog.showOpenDialog).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(logMocks.warn.mock.calls)).toContain("Portable data import failed.");
     expect(JSON.stringify(logMocks.warn.mock.calls)).not.toMatch(/jwt-secret|private|import\.zip/);
@@ -483,7 +513,7 @@ describe("DetailsWindowController system IPC", () => {
     const exporting = findIpcHandler("system:export-portable-data")({});
     await vi.waitFor(() => expect(archiveMocks.exportPortableData).toHaveBeenCalledOnce());
 
-    await expect(findIpcHandler("system:import-portable-data")({})).resolves.toEqual({
+    await expect(findIpcHandler("system:import-portable-data")({ sender: {} }, "choose")).resolves.toEqual({
       ok: false,
       error: "archive_operation_in_progress",
       message: "Another portable archive operation is already in progress.",
@@ -534,7 +564,10 @@ describe("DetailsWindowController system IPC", () => {
     });
     new DetailsWindowController(() => null);
 
-    const result = await findIpcHandler("system:import-portable-data")({});
+    const confirmImport = findIpcHandler<{ id: number }>("system:import-portable-data");
+    const senderEvent = { sender: {} };
+    const { id } = await confirmImport(senderEvent, "choose");
+    const result = await confirmImport(senderEvent, id);
 
     expect(result).toEqual({
       ok: true,
@@ -575,9 +608,9 @@ describe("DetailsWindowController system IPC", () => {
   });
 });
 
-function findIpcHandler(channel: string): (event: unknown) => Promise<unknown> {
+function findIpcHandler<T = unknown>(channel: string): (event: unknown, ...args: unknown[]) => Promise<T> {
   const handler = (ipcMain.handle as unknown as ReturnType<typeof vi.fn>).mock.calls
     .findLast((call: unknown[]) => call[0] === channel)?.[1];
   if (typeof handler !== "function") throw new Error(`Missing IPC handler: ${channel}`);
-  return handler as (event: unknown) => Promise<unknown>;
+  return handler as (event: unknown, ...args: unknown[]) => Promise<T>;
 }

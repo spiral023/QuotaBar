@@ -15,6 +15,10 @@ describe("shared activity aggregation", () => {
     const metrics = buildActivityMetrics(claude, codex, 3, rows, rows);
     for (const [key, group] of [["claude", claude], ["codex", codex], ["all", all]] as const) {
       expect(metrics.sessionStats[key]).toEqual(buildSessionStats(group, 3));
+      expect(metrics.hoursByDay[key].flat().reduce((sum, n) => sum + n, 0)).toBe(group.length);
+      for (let hour = 0; hour < 24; hour++) {
+        expect(metrics.hoursByDay[key].reduce((sum, day) => sum + day[hour], 0)).toBe(metrics.hourHeatmap[key][hour].count);
+      }
       expect(metrics.hourHeatmap[key]).toEqual(buildHourHeatmap(group));
       expect(metrics.weekdayDistribution[key]).toEqual(buildWeekdayDistribution(group));
       expect(metrics.topActiveDays[key]).toEqual(buildTopActiveDays(group, key === "all" ? [...rows, ...rows] : rows, 5));

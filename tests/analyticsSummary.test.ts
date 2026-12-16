@@ -3,7 +3,7 @@ import type { ReportRow } from "../src/reports/types";
 import {
   computeActiveDays,
   buildSparkline7d,
-  buildTopModels,
+  buildTopModels, topModelsForFilters,
   computeAvgSessionMinutes,
   computeCacheHitRate,
 } from "../src/main/analyticsSummary";
@@ -46,6 +46,15 @@ describe("buildSparkline7d", () => {
 });
 
 describe("buildTopModels", () => {
+  it("keeps the filtered ranking when one provider dominates the global top five", () => {
+    const claude = Array.from({ length: 6 }, (_, index) => makeRow("2026-05-01", 10 + index, "claude", [`claude-${index}`]));
+    const codex = [makeRow("2026-05-01", 1, "codex", ["codex-only"])];
+    const ranked = topModelsForFilters(claude, codex, 5);
+    expect(ranked.slice(0, 5)).toEqual(buildTopModels(claude, codex, 5));
+    expect(ranked.filter(m => m.provider === "codex").map(m => m.model)).toEqual(["codex-only"]);
+    expect(ranked).toHaveLength(6);
+  });
+
   it("only ranks identified models with positive known spending", () => {
     const top = buildTopModels([
       makeRow("2026-05-01", 0, "claude", ["unpriced"]),

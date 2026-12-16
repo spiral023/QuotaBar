@@ -6,6 +6,8 @@ export interface UpdateUiState {
   newVersion: string | null;
   downloadPercent: number;
   error: string | null;
+  checkedAt?: string;
+  releaseNotes?: string;
 }
 
 export type UpdateEvent =

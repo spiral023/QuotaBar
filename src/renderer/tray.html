@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <title>QuotaBar menu</title>
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="styles/base.css">
+  <link rel="stylesheet" href="styles/shell.css">
+  <link rel="stylesheet" href="styles/tray.css">
+  <script src="shared/ipc.js"></script>
+  <script src="shared/format.js"></script>
+  <script src="shared/tooltip.js"></script>
+</head>
+<body>
+  <main>
+    <header class="titlebar">
+      <div class="titlebar-logo">
+        <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+          <path d="M11 2L20 11L11 20L2 11Z" stroke="currentColor" stroke-width="3"/>
+          <path d="M11 8L14 11L11 14L8 11Z" fill="currentColor"/>
+        </svg>
+        <span class="logo-name">QuotaBar</span>
+      </div>
+      <span class="muted" id="updated"></span>
+    </header>
+    <div id="providers" aria-label="Usage limits"></div>
+    <nav id="tray-actions" aria-label="QuotaBar actions"></nav>
+  </main>
+  <script src="tray.js"></script>
+</body>
+</html>

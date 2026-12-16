@@ -1,46 +1,50 @@
 'use strict';
-    const STATUS_BADGES = {
-      connected: { cls: 'b-connected', label: 'Connected' },
-      detected:  { cls: 'b-detected',  label: 'Detected — not signed in' },
-      not_found: { cls: 'b-missing',   label: 'Not found' },
-    };
+const STATUS_BADGES = {
+  connected: { cls: 'good', label: 'Connected' },
+  detected:  { cls: 'warn',  label: 'Detected — not signed in' },
+  not_found: { cls: '',   label: 'Not found' },
+};
 
-    function esc(s) {
-      return String(s).replace(/[&<>"']/g, c => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-      })[c]);
-    }
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[c]);
+}
 
-    async function loadAgents() {
-      const list = document.getElementById('agents-list');
-      try {
-        const agents = await QB.ipc.invoke('onboarding:agents');
-        list.classList.add('stagger');
-        list.innerHTML = agents.map(a => {
-          const badge = STATUS_BADGES[a.status] ?? STATUS_BADGES.not_found;
-          const muted = a.status === 'not_found' ? ' is-muted' : '';
-          return `<div class="agent-card${muted}">
-            <div class="agent-icon icon-${esc(a.id)}"><img src="${esc(a.logo)}" alt="" draggable="false"></div>
-            <div class="agent-info">
-              <div class="agent-name">${esc(a.name)}</div>
-              <div class="agent-vendor">${esc(a.vendor)}</div>
-            </div>
-            <span class="badge ${badge.cls}"><span class="badge-dot"></span>${badge.label}</span>
-          </div>`;
-        }).join('');
-      } catch (e) {
-        console.error('onboarding:agents failed', e);
-        list.innerHTML = '<div class="agents-loading">Could not detect agents.</div>';
-      }
-    }
+async function loadAgents() {
+  const list = document.getElementById('agents-list');
+  try {
+    const { agents, version } = await QB.ipc.invoke('onboarding:agents');
+    document.getElementById('version').textContent = 'QuotaBar ' + version;
+    const detected = agents.some(a => a.status !== 'not_found');
+    document.getElementById('agent-status').textContent = detected ? 'Local agents detected' : 'No local agents detected';
+    document.querySelector('.status-dot').style.background = detected ? 'var(--green)' : 'var(--t400)';
 
-    function complete() {
-      QB.ipc.send('onboarding:complete', {
-        autostart: document.getElementById('tog-autostart').checked,
-      });
-    }
+    list.innerHTML = agents.map(a => {
+      const badge = STATUS_BADGES[a.status] ?? STATUS_BADGES.not_found;
+      const muted = a.status === 'not_found' ? ' is-muted' : '';
+      return `<div class="qb-panel qb-row agent-card${muted}">
+        <img src="${esc(a.logo)}" alt="" draggable="false">
+        <div class="agent-info">
+          <b>${esc(a.name)}</b>
+          <div class="muted">${esc(a.vendor)}</div>
+        </div>
+        <span class="qb-tag ${badge.cls}">${badge.label}</span>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    document.getElementById('agent-status').textContent = 'Detection unavailable';
+    list.innerHTML = '<div class="agents-loading">Could not detect agents.</div>';
+  }
+}
 
-    document.getElementById('btn-start').addEventListener('click', complete);
-    document.getElementById('btn-close').addEventListener('click', () => window.close());
+function complete() {
+  QB.ipc.send('onboarding:complete', {
+    autostart: document.getElementById('tog-autostart').checked,
+  });
+}
 
-    void loadAgents();
+document.getElementById('btn-start').addEventListener('click', complete);
+document.getElementById('btn-close').addEventListener('click', () => window.close());
+
+void loadAgents();

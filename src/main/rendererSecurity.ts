@@ -4,7 +4,7 @@ import { ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent
 import { invokeChannels, sendChannels, validIpcArguments } from "../shared/ipcContract";
 import { log } from "./logging";
 
-type Role = "dashboard" | "onboarding";
+type Role = "dashboard" | "onboarding" | "tray";
 const trusted = new WeakMap<WebContents, { role: Role; url: string }>();
 
 export function hardenRendererWindow(window: BrowserWindow, filePath: string, role: Role): void {
@@ -20,7 +20,7 @@ export function isTrustedRenderer(event: IpcMainEvent | IpcMainInvokeEvent, chan
   const frame = event.senderFrame;
   return Boolean(owner && frame && frame === event.sender.mainFrame && frame.parent === null
     && frame.url === owner.url && event.sender.getURL() === owner.url
-    && owner.role === (channel.startsWith("onboarding:") ? "onboarding" : "dashboard"));
+    && owner.role === (channel.startsWith("onboarding:") ? "onboarding" : channel.startsWith("tray:") ? "tray" : "dashboard"));
 }
 
 /** Every privileged channel checks both the registered window and its main frame. */

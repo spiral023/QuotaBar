@@ -62,7 +62,7 @@ QuotaBar sits in the Windows system tray, reads credentials and usage logs from 
 2. Run it — Windows may show a SmartScreen prompt since the app isn't signed; click **More info → Run anyway**.
 3. QuotaBar starts automatically and appears in the system tray.
 
-**Updates** are built in for the installer. Check for new versions in the **System** tab — the update downloads in the background and is applied on the next restart.
+**Updates** are built in for the installer. Check for new versions in **System → Updates** — the update downloads in the background and is applied on the next restart.
 
 ## Highlights
 
@@ -197,7 +197,7 @@ What this means in practice:
 
 ### Portable export and restore
 
-Open **System → QuotaBar** and choose **Export data** to create a portable ZIP. The archive contains portable statistics, quota snapshots, machine-independent settings, notification state, and the manifest required to verify every entry. It never contains provider logs, `auth.json`, `.credentials.json`, application logs, caches, backups, or the source machine's ingestion paths.
+Open **System → Portable data** and choose **Export data** to create a portable ZIP. The archive contains portable statistics, quota snapshots, machine-independent settings, notification state, and the manifest required to verify every entry. It never contains provider logs, `auth.json`, `.credentials.json`, application logs, caches, backups, or the source machine's ingestion paths.
 
 System Import accepts only ZIPs created by **Export data**. Choose **Import data**, select a portable export ZIP, review the replacement warning, and confirm. Import is a replacement, not a merge: the archive's portable statistics and settings replace the corresponding local data. Before anything is replaced, QuotaBar creates and verifies a full timestamped backup in `%USERPROFILE%\QuotaBar Backups\`, then restarts to apply the staged import.
 
@@ -211,9 +211,19 @@ The automatic file is a private full same-machine safety backup used by recovery
 
 Portable export archives are portable across Windows accounts. On import, saved Claude and Codex roots from the source account are removed; QuotaBar discovers only the target account's known provider paths. For example, importing a portable export created by Alice while signed in as Bob does not keep `C:\Users\Alice` as an active root.
 
+## Dashboard and Reports
+
+Click the tray icon to open the menu. Use the arrow keys to select an action, Enter to run it and Escape to close the menu. Choose **Open dashboard** for the main window. The top bar lets you refresh, pin the window or switch between dashboard and compact mode.
+
+- **Live** shows the quota windows each provider reports. Select a provider's arrow for forecasts, reset times and window budgets where available. Drag a provider card or focus it and use Alt with an arrow key to change the order.
+- **Quick stats** shows the API equivalent, subscription return, active days, average session length and top models. Select 7 days, 30 days or all time. In compact mode, open **Insights → Quick stats**.
+- **Analytics**, **Models** and **History** share provider, date range and resolution controls. Open the date range for presets or custom dates. Changes in the dialog take effect when you choose **Apply filters**.
+- **Plans** keeps previous prices alongside active and scheduled subscriptions. Select **Change price from…** to close the previous period and start the new one at the same instant.
+- **System** contains agent paths, data roots, portable data and updates. Use the gear in the footer for refresh, privacy, pricing and proxy settings.
+
 ## History Tab
 
-The History tab shows per-period cost and token breakdowns served from the portable usage store.
+**Chart** and **Table** show per-period costs and tokens from the portable usage store. Hover over or focus a token total to see input, output, cache reads and cache writes. **Projects** lists individual days and their session details.
 
 Select a daily bar or date to see which projects, sessions and models contributed to that day's cost. Projects with the same folder name share one group. Account anonymization also hides project names in these details.
 
@@ -232,42 +242,25 @@ Weekly buckets start on Monday.
 
 ## Models Tab
 
-The Models tab breaks down token and cost data by model across your full history. It includes KPI tiles, a model distribution chart, price/performance scatter, sortable model table, adoption timeline, and cache-efficiency summaries.
-
----
+**Distribution** compares model usage over time. Expand **Model statistics** for totals, trends and rankings. **Benchmarks** compares scores and effective costs. Select a model in the chart or ranking for its breakdown. **Token types** shows token shares and costs across providers. In **Details**, select a model for usage dates and cache efficiency or choose **All 14 columns** to sort by any metric.
 
 ## Analytics Tab
 
-The Analytics tab shows longer-term patterns across the full history.
-
 | Section | Details |
 | --- | --- |
-| Cost / ROI trend | Multi-series line chart (Claude + Codex) aggregated by hour, day, week, or month |
-| Usage breakdown | Donut chart with per-provider cost share and combined ROI factor for the selected window |
-| Top models by cost | Ranked table with cost and percentage share |
-| Activity stats | Session count, active days, tokens per day, and other aggregate KPIs |
-| Hour heatmap | 24-hour grid showing when usage is concentrated |
-| Weekday pattern | Per-weekday bar chart and top-5 most expensive days |
-| 5h window peak | Highest single 5-hour window within the selected range |
-| Cost efficiency | Per-model cache-hit rates and estimated USD saved |
-| ROI by subscription tier | Subscription factor broken out by plan tier |
-| 5h window history | Rolling utilisation chart over time (requires debug logging) |
+| Overview | API-equivalent cost, token volume, session count, provider share and running ROI |
+| Activity | Session time, active days, cache hit rate and per-session statistics |
+| Patterns | Hourly heatmap or clock, weekday distribution and top days by cost or calls |
+| Efficiency | Costs per active hour or session, top models and subscription return |
+| Windows | Peak five-hour usage in the date range and long-term weekly or monthly window history |
 
-The **ROI factor** is `API cost ÷ (subscription cost × window_days / 30)` — normalised so any window length is directly comparable to a monthly subscription price.
+Hourly reports show costs and tokens by hour. The ROI and session duration curves use daily data at that resolution. If prices are missing, QuotaBar labels known costs, counts all tokens and hides the affected ROI comparisons.
 
 ## Notifications
 
-QuotaBar fires Windows toast notifications for quota and cost events. Rules are configured individually with enable/disable toggles, cooldown durations, and global quiet hours.
+In **Alerts → Rules**, choose a category to edit thresholds, cooldowns and enabled rules. Global settings include quiet hours, minimum spacing and a test notification. Choose **Save changes** or **Discard** after editing.
 
-| Category | Rules |
-| --- | --- |
-| Quota window | Confirmed reset, unexpected reset, reset approaching, high / critical usage |
-| Pace & forecast | Projected depletion, burning too fast, burning too slow |
-| Historical usage | Fresh quota, quota idle, weekly reserve low, output spike, burn-rate spike |
-| Cost efficiency | Missing plan, cache-hit rate drop, expensive model spike, ROI milestone |
-| Data quality | Provider data stale / restored |
-
-All fired notifications are stored in the **Notifications** tab history with timestamps and full details.
+Ten rules cover quota resets, approaching resets, high and critical usage, depletion forecasts, pace, missing plans and data freshness. Entries marked **Soon** are previews and cannot trigger notifications. **Alerts → History** shows recent notifications and lets you mute a rule immediately.
 
 ## Cost Tracking
 
@@ -276,12 +269,12 @@ QuotaBar reads local JSONL logs, fetches current model pricing from LiteLLM when
 For historical API cost pricing, QuotaBar keeps compact local price epochs per model. Each event uses the latest locally observed epoch at or before its timestamp. Claude events with source `costUSD`, and values already stored in the portable usage store, remain authoritative. On older installations with no eligible local epoch, QuotaBar uses the current price for compatibility.
 
 ```text
-subscription factor = API cost (USD) / (subscription cost (USD) × window_days / 30)
+subscription factor = API-equivalent cost (USD) / prorated subscription cost (USD)
 ```
 
-The factor is normalized to the selected cost window, so windows remain comparable. `1x` means API-equivalent cost matches the subscription cost for that period. `10x` means API-equivalent cost is ten times the subscription cost.
+QuotaBar prorates each plan over its active portion of the selected period, using the number of days in each month. `1x` means API-equivalent cost matches the subscription cost for that period. `10x` means API-equivalent cost is ten times the subscription cost.
 
-Token details (input, output, cache creation, cache read, total) are shown per provider in the live view, scoped to the active cost window. For the full calculation model, see [docs/how-quotabar-calculates.md](docs/how-quotabar-calculates.md).
+Hover over or focus the information icon next to a provider’s cost in Live for the token breakdown in the active cost window. For the full calculation model, see [docs/how-quotabar-calculates.md](docs/how-quotabar-calculates.md).
 
 ## Development
 

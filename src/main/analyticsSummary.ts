@@ -87,6 +87,14 @@ export function buildTopModels(
     .slice(0, limit);
 }
 
+// Keep the leading models for each provider so the renderer can switch
+// scopes without rerunning the report or dropping a lower-spend provider.
+export function topModelsForFilters(claude: ReportRow[], codex: ReportRow[], limit: number) {
+  const ranked = buildTopModels(claude, codex, Infinity);
+  const counts = { claude: 0, codex: 0 };
+  return ranked.filter(item => ++counts[item.provider] <= limit);
+}
+
 export function computeAvgSessionMinutes(entries: ClaudeUsageEntry[]): number {
   const sessionMap = new Map<string, { min: number; max: number; count: number }>();
   for (const entry of entries) {
@@ -164,9 +172,11 @@ export interface AnalyticsData extends AnalyticsSummary {
   sessionStats: ProviderTriple<SessionStats>;
   totalTokens: {
     claude: { input: number; output: number; cacheRead: number; cacheCreate: number };
-    codex:  { input: number; output: number; cached: number };
+    codex:  { input: number; output: number; cached: number; cacheCreate: number };
   };
   // Phase 3 — pro Anbieter + kombinierte "all"-Sicht, gesteuert vom Provider-Toggle:
+  /** Local weekday (Sunday = 0), then local hour. */
+  hoursByDay: ProviderTriple<number[][]>;
   hourHeatmap: ProviderTriple<{ hour: number; count: number; pct: number }[]>;
   weekdayDistribution: ProviderTriple<{ day: number; label: string; count: number; pct: number }[]>;
   topActiveDays: ProviderTriple<{ date: string; count: number; outputTokens: number }[]>;
@@ -180,6 +190,8 @@ export interface DailyBucket {
   date: string;
   claudeUSD: number;
   codexUSD: number;
+  claudeTokens: number;
+  codexTokens: number;
   claudeQuotaPct: number | null;
   codexQuotaPct: number | null;
   claudeSubUSD: number;  // USD-Abokosten dieses Tages (Claude)
@@ -193,12 +205,14 @@ export function buildDailyBuckets(
   until: string,
 ): DailyBucket[] {
   const days = localDaysInRange(since, until);
-  const claudeByDate = new Map(claudeRows.map(r => [r.bucket, r.costUSD]));
-  const codexByDate  = new Map(codexRows.map(r  => [r.bucket, r.costUSD]));
+  const claudeByDate = new Map(claudeRows.map(r => [r.bucket, r]));
+  const codexByDate  = new Map(codexRows.map(r  => [r.bucket, r]));
   return days.map(date => ({
     date,
-    claudeUSD:      claudeByDate.get(date) ?? 0,
-    codexUSD:       codexByDate.get(date)  ?? 0,
+    claudeUSD:    claudeByDate.get(date)?.costUSD ?? 0,
+    codexUSD:     codexByDate.get(date)?.costUSD ?? 0,
+    claudeTokens: claudeByDate.get(date)?.totalTokens ?? 0,
+    codexTokens:  codexByDate.get(date)?.totalTokens ?? 0,
     claudeQuotaPct: null,
     codexQuotaPct:  null,
     claudeSubUSD:   0,
@@ -364,7 +378,7 @@ export function aggregateSessionDurationBuckets(
 export function buildTotalTokens(
   claudeRows: ReportRow[],
   codexRows:  ReportRow[],
-): { claude: { input: number; output: number; cacheRead: number; cacheCreate: number }; codex: { input: number; output: number; cached: number } } {
+): { claude: { input: number; output: number; cacheRead: number; cacheCreate: number }; codex: { input: number; output: number; cached: number; cacheCreate: number } } {
   let cIn = 0, cOut = 0, cRead = 0, cCreate = 0;
   for (const r of claudeRows) {
     cIn     += r.inputTokens;
@@ -372,15 +386,16 @@ export function buildTotalTokens(
     cRead   += r.cacheReadTokens;
     cCreate += r.cacheCreationTokens;
   }
-  let dIn = 0, dOut = 0, dCached = 0;
+  let dIn = 0, dOut = 0, dCached = 0, dCreate = 0;
   for (const r of codexRows) {
     dIn     += r.inputTokens;
     dOut    += r.outputTokens;
     dCached += r.cacheReadTokens;
+    dCreate += r.cacheCreationTokens ?? 0;
   }
   return {
     claude: { input: cIn, output: cOut, cacheRead: cRead, cacheCreate: cCreate },
-    codex:  { input: dIn, output: dOut, cached: dCached },
+    codex:  { input: dIn, output: dOut, cached: dCached, cacheCreate: dCreate },
   };
 }
 

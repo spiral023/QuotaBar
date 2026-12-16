@@ -547,7 +547,10 @@ export class DetailsWindowController {
       return { ok: true };
     });
 
-    rendererIpc.handle("fx:status", () => ({ estimated: sharedFxFetcher.estimated }));
+    rendererIpc.handle("fx:status", async () => ({
+      estimated: sharedFxFetcher.estimated,
+      rate: await sharedFxFetcher.cachedRate("EURUSD", new Date(this.nowMs()).toISOString().slice(0, 10)),
+    }));
 
     rendererIpc.handle("dataSources:get", () => ({
       litellm: readDataSourceInfo("litellm", getLiteLLMModelPricesPath()),
@@ -649,21 +652,27 @@ export class DetailsWindowController {
       return { ok: true };
     });
 
-    rendererIpc.handle("notification:settings:save", async (_, partial: Record<string, unknown>) => {
-      const saved = await updateSettings((current) => ({
-        ...current,
-        notifications: normalizeNotificationSettings({
-          ...current.notifications,
-          ...(partial as object),
-          rules: {
-            ...current.notifications.rules,
-            ...((partial.rules as object) ?? {}),
-          },
-        }),
-      }));
+    rendererIpc.handle("notification:settings:save", async (_, partial: Partial<Settings["notifications"]>) => {
+      // Merge into the latest settings inside the write queue. A Windows
+      // toast can mute a rule while a dashboard draft is still open.
+      const saved = await updateSettings((current) => {
+        const previous = current.notifications;
+        const rules = { ...previous.rules };
+        for (const id of Object.keys(rules) as (keyof typeof rules)[]) {
+          const changes = partial.rules?.[id];
+          if (changes && typeof changes === "object") {
+            Object.assign(rules, { [id]: { ...rules[id], ...changes } });
+          }
+        }
+        const notifications = normalizeNotificationSettings({
+          ...previous, ...partial, rules,
+          quietHours: { ...previous.quietHours, ...partial.quietHours },
+        });
+        return { ...current, notifications };
+      });
       this.notificationService?.updateSettings(saved.notifications);
       log.info("Notification settings saved via dashboard");
-      return { ok: true };
+      return { ok: true, rules: saved.notifications.rules };
     });
   }
 }

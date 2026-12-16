@@ -18,7 +18,7 @@ QB.accentVar = function accentVar(pct) {
 };
 
 QB.providerColor = function providerColor(name) {
-  const map = { claude: '#DA785B', codex: '#4B55C8' };
+  const map = { claude: '#ff9771', codex: '#8da6ff' };
   return map[name] || '#7a8999';
 };
 

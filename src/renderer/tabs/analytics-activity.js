@@ -24,20 +24,19 @@ QB.createAnalyticsActivity = function createAnalyticsActivity(pick) {
     el.innerHTML = `
     <div class="an-clock">
       <canvas class="an-clock-canvas"></canvas>
-      <div class="an-clock-tip"></div>
+
       <div class="an-clock-cap">Peak hour <b>${String(peak.hour).padStart(2, '0')}:00</b> · Σ ${totalCount} activities</div>
     </div>`;
 
     _initHourClock(
       el.querySelector('.an-clock'),
       el.querySelector('.an-clock-canvas'),
-      el.querySelector('.an-clock-tip'),
       byHour,
       totalCount,
     );
   }
 
-  function _initHourClock(wrap, canvas, tip, byHour, totalCount) {
+  function _initHourClock(wrap, canvas, byHour, totalCount) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -133,7 +132,7 @@ QB.createAnalyticsActivity = function createAnalyticsActivity(pick) {
       const dist = Math.hypot(x, y);
       if (dist < innerR - 2 || dist > outerR + 4) {
         if (hoverHour !== -1) { hoverHour = -1; draw(); }
-        tip.classList.remove('show');
+        QB.portalTip?.hide();
         return;
       }
       let ang = (Math.atan2(y, x) + Math.PI / 2 + Math.PI * 2) % (Math.PI * 2); // 0 = oben
@@ -142,29 +141,18 @@ QB.createAnalyticsActivity = function createAnalyticsActivity(pick) {
 
       const b = byHour[h];
       const share = totalCount > 0 ? (b.count / totalCount) * 100 : 0;
-      tip.innerHTML = `<b>${String(h).padStart(2, '0')}:00</b> · ${b.count} act.`
-        + `<br><span class="an-clock-tip-sub">${share.toFixed(0)}% of activity</span>`;
-      tip.classList.add('show');
-
-      // Tooltip relativ zum .an-clock-Wrap positionieren.
-      const wRect = wrap.getBoundingClientRect();
-      const tw = tip.offsetWidth, th = tip.offsetHeight;
-      let px = e.clientX - wRect.left + 12;
-      let py = e.clientY - wRect.top - th - 8;
-      if (px + tw > wrap.clientWidth) px = e.clientX - wRect.left - tw - 12;
-      if (py < 0) py = e.clientY - wRect.top + 14;
-      tip.style.left = px + 'px';
-      tip.style.top = py + 'px';
+      QB.portalTip?.show(canvas, `${String(h).padStart(2, '0')}:00 · ${b.count} activities · ${share.toFixed(0)}% of activity`);
     });
 
     canvas.addEventListener('mouseleave', () => {
       hoverHour = -1; draw();
-      tip.classList.remove('show');
+      QB.portalTip?.hide();
     });
 
     layout();
     draw();
-    animate();
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) { progress = 1; draw(); }
+    else animate();
 
     if (typeof ResizeObserver !== 'undefined') {
       if (_hourClockResizeObserver) _hourClockResizeObserver.disconnect();

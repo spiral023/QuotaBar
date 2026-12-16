@@ -2,6 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { rendererHarness } from "./helpers/rendererHarness";
 
 describe("system renderer portable import workflow", () => {
+  it("does not import without an archive selection", async () => {
+    const h = rendererHarness({});
+    h.run("src/renderer/tabs/system.js");
+    await expect(h.QB.importPortableData(vi.fn())).resolves.toMatchObject({ ok: false, error: "invalid_selection" });
+    expect(h.calls).toEqual([]);
+  });
+
   it("acknowledges restart only after the successful import result is processed", async () => {
     const h = rendererHarness({
       "system:import-portable-data": [{
@@ -18,7 +25,7 @@ describe("system renderer portable import workflow", () => {
       expect(h.calls).toEqual(["system:import-portable-data"]);
     });
 
-    const result = await h.QB.importPortableData(processed);
+    const result = await h.QB.importPortableData(processed, 1);
 
     expect(result).toMatchObject({ ok: true, restartScheduled: true });
     expect(processed).toHaveBeenCalledWith(expect.objectContaining({ backupPath: "C:\\Backups\\verified.zip" }));
@@ -35,7 +42,7 @@ describe("system renderer portable import workflow", () => {
     h.run("src/renderer/tabs/system.js");
     const processed = vi.fn();
 
-    await expect(h.QB.importPortableData(processed)).resolves.toEqual({ ok: false, cancelled: true });
+    await expect(h.QB.importPortableData(processed, 1)).resolves.toEqual({ ok: false, cancelled: true });
 
     expect(processed).not.toHaveBeenCalled();
     expect(h.calls).toEqual(["system:import-portable-data"]);
@@ -47,7 +54,7 @@ describe("system renderer portable import workflow", () => {
     });
     h.run("src/renderer/tabs/system.js");
 
-    await expect(h.QB.importPortableData()).rejects.toThrow("Portable import success handler is required");
+    await expect(h.QB.importPortableData(undefined, 1)).rejects.toThrow("Portable import success handler is required");
 
     expect(h.calls).toEqual(["system:import-portable-data"]);
   });
@@ -63,7 +70,7 @@ describe("system renderer portable import workflow", () => {
     });
     h.run("src/renderer/tabs/system.js");
 
-    await expect(h.QB.importPortableData(vi.fn())).rejects.toThrow(
+    await expect(h.QB.importPortableData(vi.fn(), 1)).rejects.toThrow(
       "Portable import restart confirmation failed",
     );
     expect(h.calls).toEqual([

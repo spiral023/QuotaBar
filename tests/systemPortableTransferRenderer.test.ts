@@ -32,6 +32,7 @@ function transferHarness(extraResponses: Record<string, unknown[]>) {
   const h = rendererHarness({
     "system:get": [systemReport()],
     "update:get-state": [null],
+    "system:import-portable-data": [{ ok: true, id: 1, name: "example.zip" }],
     "dataSources:get": [{}],
     "settings:get": [{}],
     ...extraResponses,
@@ -194,7 +195,7 @@ describe("System portable data transfer controls", () => {
   it("displays backup success before acknowledging the import restart", async () => {
     const frames: Array<() => void> = [];
     const h = transferHarness({
-      "system:import-portable-data": [{
+      "system:import-portable-data": [{ ok: true, id: 1, name: "example.zip" }, {
         ok: true,
         restartScheduled: true,
         backupPath: "C:\\Backups\\before-import.zip",
@@ -207,6 +208,7 @@ describe("System portable data transfer controls", () => {
     };
     await h.QB.renderSystem();
 
+    await byId(h, "sys-import-portable-data").emit("click");
     const click = h.document.requireElementById("sys-import-portable-confirm").emit("click");
     await flush();
 
@@ -226,7 +228,7 @@ describe("System portable data transfer controls", () => {
 
   it("acknowledges restart through a bounded fallback when animation frames never fire", async () => {
     const h = transferHarness({
-      "system:import-portable-data": [{
+      "system:import-portable-data": [{ ok: true, id: 1, name: "example.zip" }, {
         ok: true,
         restartScheduled: true,
         backupPath: "C:\\Backups\\hidden-window.zip",
@@ -236,6 +238,7 @@ describe("System portable data transfer controls", () => {
     (h.context as Record<string, unknown>).requestAnimationFrame = () => 1;
     await h.QB.renderSystem();
 
+    await byId(h, "sys-import-portable-data").emit("click");
     void byId(h, "sys-import-portable-confirm").emit("click");
     await flush();
 
@@ -271,7 +274,7 @@ describe("System portable data transfer controls", () => {
 
   it("keeps staged import recovery visible and retries rejected restart confirmation", async () => {
     const h = transferHarness({
-      "system:import-portable-data": [{
+      "system:import-portable-data": [{ ok: true, id: 1, name: "example.zip" }, {
         ok: true,
         restartScheduled: true,
         backupPath: "C:\\Backups\\recovery.zip",
@@ -284,6 +287,7 @@ describe("System portable data transfer controls", () => {
     (h.context as Record<string, unknown>).requestAnimationFrame = (callback: () => void) => { callback(); return 1; };
     await h.QB.renderSystem();
 
+    await byId(h, "sys-import-portable-data").emit("click");
     await byId(h, "sys-import-portable-confirm").emit("click");
 
     expect(byId(h, "sys-transfer-result").textContent).toContain("Import is ready");
@@ -299,7 +303,7 @@ describe("System portable data transfer controls", () => {
   it("sanitizes thrown restart errors while retaining staged recovery", async () => {
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     const h = transferHarness({
-      "system:import-portable-data": [{
+      "system:import-portable-data": [{ ok: true, id: 1, name: "example.zip" }, {
         ok: true,
         restartScheduled: true,
         backupPath: "C:\\Backups\\safe.zip",
@@ -309,6 +313,7 @@ describe("System portable data transfer controls", () => {
     (h.context as Record<string, unknown>).requestAnimationFrame = (callback: () => void) => { callback(); return 1; };
     await h.QB.renderSystem();
 
+    await byId(h, "sys-import-portable-data").emit("click");
     await byId(h, "sys-import-portable-confirm").emit("click");
 
     expect(byId(h, "sys-transfer-result").textContent).toContain("Import is ready");
@@ -380,7 +385,7 @@ describe("System portable data transfer controls", () => {
 
   it("restores staged recovery into the current connected UI after rerender", async () => {
     const h = transferHarness({
-      "system:import-portable-data": [{
+      "system:import-portable-data": [{ ok: true, id: 1, name: "example.zip" }, {
         ok: true,
         restartScheduled: true,
         backupPath: "C:\\Backups\\rerendered.zip",
@@ -389,6 +394,7 @@ describe("System portable data transfer controls", () => {
     });
     (h.context as Record<string, unknown>).requestAnimationFrame = (callback: () => void) => { callback(); return 1; };
     await h.QB.renderSystem();
+    await byId(h, "sys-import-portable-data").emit("click");
     await byId(h, "sys-import-portable-confirm").emit("click");
     const removedRetry = byId(h, "sys-import-restart-retry");
 
@@ -409,7 +415,7 @@ describe("System portable data transfer controls", () => {
     let finishConfirmation!: (result: unknown) => void;
     const pendingConfirmation = new Promise((resolve) => { finishConfirmation = resolve; });
     const h = transferHarness({
-      "system:import-portable-data": [{
+      "system:import-portable-data": [{ ok: true, id: 1, name: "example.zip" }, {
         ok: true,
         restartScheduled: true,
         backupPath: "C:\\Backups\\pending-rerender.zip",
@@ -419,6 +425,7 @@ describe("System portable data transfer controls", () => {
     (h.context as Record<string, unknown>).requestAnimationFrame = (callback: () => void) => { callback(); return 1; };
     await h.QB.renderSystem();
 
+    await byId(h, "sys-import-portable-data").emit("click");
     const importClick = byId(h, "sys-import-portable-confirm").emit("click");
     await flush();
     await h.QB.renderSystem();
@@ -444,6 +451,8 @@ describe("System portable data transfer controls", () => {
       "system:delete-app-data": [{ ok: true, deleted: ["cache.json"] }],
     });
     await h.QB.renderSystem();
+    await byId(h, "sys-delete-toggle").emit("click");
+    await h.document.querySelectorAll(".sys-delete-row")[1].emit("click");
     await h.document.querySelectorAll(".sys-delete-row")[0].emit("click");
     await byId(h, "sys-delete-confirm").emit("click");
     const execute = byId(h, "sys-del-execute");
@@ -458,7 +467,15 @@ describe("System portable data transfer controls", () => {
     expect(execute.disabled).toBe(true);
     expect(byId(h, "sys-transfer-result").textContent).toContain("Scan");
 
-    await execute.emit("click");
+    expect(byId(h, "sys-delete-panel").hidden).toBe(true);
+    const omit = h.document.querySelectorAll("[data-omit]")[0];
+    expect(omit.disabled).toBe(true);
+    omit.disabled = false;
+    await omit.emit("click");
+    const current = byId(h, "sys-del-execute");
+    expect(current).toBe(execute);
+    current.disabled = false;
+    await current.emit("click");
     expect(h.calls.filter((channel) => channel === "system:delete-app-data")).toHaveLength(1);
   });
 });

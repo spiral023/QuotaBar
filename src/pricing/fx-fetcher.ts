@@ -80,6 +80,12 @@ export class FxFetcher {
     }
   }
 
+  // A plan preview must not initiate network requests or change data source status.
+  async cachedRate(pair: FxPair, day: string): Promise<FxRate> {
+    await this.load();
+    return this.lookup().rate(pair, day);
+  }
+
   lookup(): FxLookup {
     return makeFxLookup(this.cache?.EURUSD ?? {}, this.anyEstimated || this.offlineMode);
   }

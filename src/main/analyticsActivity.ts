@@ -3,13 +3,15 @@ import { buildWeekdayDistribution, type ActivityEntry, type AnalyticsData, type 
 
 interface Session { min: number; max: number; count: number }
 interface Accumulator {
-  hours: number[]; weekdays: number[]; days: Map<string, number>; sessions: Map<string, Session>;
+  hours: number[]; hoursByDay: number[][]; weekdays: number[]; days: Map<string, number>; sessions: Map<string, Session>;
 }
 function accumulator(): Accumulator {
-  return { hours: Array<number>(24).fill(0), weekdays: Array<number>(7).fill(0), days: new Map(), sessions: new Map() };
+  return { hours: Array<number>(24).fill(0), hoursByDay: Array.from({ length: 7 }, () => Array<number>(24).fill(0)), weekdays: Array<number>(7).fill(0), days: new Map(), sessions: new Map() };
 }
 function add(target: Accumulator, entry: ActivityEntry, date: Date, day: string): void {
+  if (!Number.isFinite(date.getTime())) return;
   target.hours[date.getHours()]++;
+  target.hoursByDay[date.getDay()][date.getHours()]++;
   target.weekdays[date.getDay()]++;
   target.days.set(day, (target.days.get(day) ?? 0) + 1);
   const key = `${entry.project}\0${entry.session}`;
@@ -49,6 +51,7 @@ export function buildActivityMetrics(claude: ActivityEntry[], codex: ActivityEnt
   const labels = buildWeekdayDistribution([]).map((row) => row.label);
   return {
     sessionStats: triple((target) => sessionStats(target, activeDays)),
+    hoursByDay: triple((target) => target.hoursByDay),
     hourHeatmap: triple((target) => { const peak = Math.max(...target.hours, 1); return target.hours.map((count, hour) => ({ hour, count, pct: count / peak })); }),
     weekdayDistribution: triple((target) => { const total = target.weekdays.reduce((sum, count) => sum + count, 0) || 1;
       return target.weekdays.map((count, day) => ({ day, label: labels[day], count, pct: count / total })); }),

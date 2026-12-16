@@ -64,7 +64,7 @@
   function _aggregateBuckets(daily, agg) {
     if (agg === 'daily') {
       return daily.map(b => ({
-        date: b.date, days: 1,
+        date: b.date, days: 1, claudeTokens: b.claudeTokens || 0, codexTokens: b.codexTokens || 0,
         claudeUSD: b.claudeUSD || 0, codexUSD: b.codexUSD || 0,
         claudeSubUSD: b.claudeSubUSD || 0, codexSubUSD: b.codexSubUSD || 0,
       }));
@@ -76,7 +76,9 @@
     for (const b of daily) {
       const key = keyOf(b);
       let e = map.get(key);
-      if (!e) { e = { date: key, days: 0, claudeUSD: 0, codexUSD: 0, claudeSubUSD: 0, codexSubUSD: 0 }; map.set(key, e); }
+      if (!e) { e = { date: key, days: 0, claudeTokens: 0, codexTokens: 0, claudeUSD: 0, codexUSD: 0, claudeSubUSD: 0, codexSubUSD: 0 }; map.set(key, e); }
+      e.claudeTokens += b.claudeTokens || 0;
+      e.codexTokens += b.codexTokens || 0;
       e.claudeUSD += b.claudeUSD || 0;
       e.codexUSD += b.codexUSD || 0;
       e.claudeSubUSD += b.claudeSubUSD || 0;

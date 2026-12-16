@@ -4,7 +4,7 @@
 window.QB = window.QB || {};
 
 (function () {
-const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, folderIcon, fmtSeconds, fmtOptionalSeconds, uniqueStrings, newestDate, formatDateTime, relativeTime, refreshIcon, warnIcon, trashIcon, deleteGroupRow, groupSizeBytes, dataSourcesPanelHtml } = QB.systemView;
+  const { statusLabel, kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, folderIcon, fmtSeconds, fmtOptionalSeconds, uniqueStrings, newestDate, formatDateTime, relativeTime, refreshIcon, warnIcon, deleteGroupRow, groupSizeBytes, dataSourcesPanelHtml } = QB.systemView;
   const RELEASES_URL = 'https://github.com/spiral023/QuotaBar/releases/latest';
 
   let _data = null;
@@ -19,10 +19,14 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
   let _portableRestartFailed = false;
   let _deleteRefreshBlocked = false;
   let _systemWrap = null;
-  let _animated = false;
+  const sections = QB.sections('System views', [
+    ['overview','Overview'], ['paths','Agent paths'], ['roots','Data roots'], ['portable','Portable data'], ['updates','Updates'],
+  ]);
+  const _drafts = {};
+  let _selection = null;
 
   const { claudeRootsPanelHtml, codexRootsPanelHtml } = QB.createSystemRootsView(() => ({
-    settings: _settings, claudeSuggestions: _claudeSuggestions, codexSuggestions: _codexSuggestions, rootSaveBusy: _rootSaveBusy,
+    settings: _settings, claudeSuggestions: _claudeSuggestions, codexSuggestions: _codexSuggestions, drafts: _drafts,
   }));
   const updatePanelHtml = QB.systemUpdatePanelHtml;
   let _update = null;
@@ -31,8 +35,9 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
     renderUpdatePanel();
   });
 
-  QB.importPortableData = async function importPortableData(processSuccess) {
-    const result = await QB.ipc.invoke('system:import-portable-data');
+  QB.importPortableData = async function importPortableData(processSuccess, selectionId = _selection?.id) {
+    if (!selectionId) return { ok: false, error: 'invalid_selection', message: 'Select the archive again.' };
+    const result = await QB.ipc.invoke('system:import-portable-data', selectionId);
     if (!result?.ok || !result.restartScheduled) return result;
     if (typeof processSuccess !== 'function') throw new Error('Portable import success handler is required');
     await processSuccess(result);
@@ -74,9 +79,10 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
     },
   ];
 
-  QB.renderSystem = async function renderSystem() {
+  QB.renderSystem = async function renderSystem(section) {
     const wrap = document.getElementById('system-content');
     if (!wrap) return;
+    if (section) sections.select(section);
     if (_data && _settings) { await loadUpdateState(false); renderUI(wrap, _data); return; }
     wrap.innerHTML = '<div class="empty"><div class="loading-dots"><span></span><span></span><span></span></div></div>';
     try {
@@ -122,133 +128,168 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
 
     const portableStatus = portableDataStatusLabel(report.app);
 
+    const appPaths = report.app.paths;
+    const maxSize = Math.max(1, ...report.categories.map(c => c.totalBytes));
+    const local = appPaths.filter(p => p.exists);
+    const missing = appPaths.filter(p => !p.exists);
+    const lastScan = formatDateTime(report.generatedAt);
     wrap.innerHTML = `
-      <div class="${_animated ? '' : 'sys-stagger'}">
-        <div id="sys-update-panel-container">${updatePanelHtml(_update, report.app?.variant)}</div>
-        <div class="sys-toolbar">
-          <div class="sys-toolbar-main">
-            <div class="sys-title">Local Agent &amp; App Data</div>
-            <div class="sys-sub">Scan: ${formatDateTime(report.generatedAt)}</div>
-          </div>
-          <button class="sys-action secondary" id="sys-open-app" title="Open QuotaBar data folder">
-            ${folderIcon()} App
-          </button>
-          <button class="sys-action" id="sys-refresh" title="Re-scan">
-            ${refreshIcon()} Scan
-          </button>
+      <div class="view-head">
+        <h1>System</h1>
+        <button class="qb-btn" id="sys-open-app" data-tip="Open QuotaBar data folder">${folderIcon()} App folder</button>
+        <button class="qb-btn" id="sys-refresh" data-tip="Last scan · ${lastScan}">${refreshIcon()} Scan</button>
+      </div>
+      ${sections.nav()}
+      <div class="qb-stack" data-pane="overview">
+        <div class="qb-panel sys-kpis">
+          ${kpi('Agents', `${detected} / ${report.agents.length}`, `${connected} connected`)}
+          ${kpi('Files', fmtCount(report.totals.fileCount), 'Detected local files')}
+          ${kpi('Disk usage', fmtBytes(report.totals.totalBytes), 'Sum of known paths')}
+          ${kpi('Quick stats', fmtOptionalSeconds(report.quickStatsLoadDurationMs), report.quickStatsLoadDurationMs == null ? 'Not measured yet' : 'First summary load')}
+          ${kpi('Scan time', fmtSeconds(report.scanDurationMs), `Last scan · ${lastScan}`)}
+          ${kpi('Last change', lastModified ? relativeTime(lastModified) : '—', lastModified ? formatDateTime(lastModified) : 'No files')}
         </div>
 
-        <div class="sys-kpis">
-          ${kpi('Agents', `${detected}/${report.agents.length}`, `${connected} connected`)}
-          ${kpi('Files', fmtCount(report.totals.fileCount), 'detected local data')}
-          ${kpi('Size', fmtBytes(report.totals.totalBytes), 'sum of known paths')}
-          ${kpi('Quick Stats', fmtOptionalSeconds(report.quickStatsLoadDurationMs), report.quickStatsLoadDurationMs == null ? 'not measured yet' : 'first summary load')}
-          ${kpi('Scan', fmtSeconds(report.scanDurationMs), 'system data load')}
-          ${kpi('Last', lastModified ? relativeTime(lastModified) : '—', lastModified ? formatDateTime(lastModified) : 'no files')}
+        <div class="qb-pair">
+          <section class="qb-panel sys-agents">
+            <div class="qb-row">
+              <h2 tabindex="0" data-tip="Status is based on known sign-in and data paths. No broad disk scan is performed.">Agents</h2>
+              <span class="qb-tag${connected ? ' good' : ''}">${connected} connected</span>
+            </div>
+            ${report.agents.map(agentCard).join('')}
+          </section>
+          <section class="qb-panel">
+            <div class="qb-row">
+              <h2>Data types</h2>
+              <span class="muted">${fmtBytes(report.totals.totalBytes)}</span>
+            </div>
+            <div class="sys-cat-grid">
+              ${report.categories.map(category => categoryCard(category,maxSize)).join('')}
+            </div>
+          </section>
         </div>
-
         ${dataSourcesPanelHtml(_dataSources)}
+      </div>
 
-        <div class="sys-layout">
-          <div>
-            <div class="sys-panel">
-              <div class="sys-section-head">
-                <span class="sys-section-title">Agents</span>
-                <span class="sys-section-count">${report.agents.length}</span>
-              </div>
-              ${report.agents.map(agentCard).join('')}
-              <div class="sys-note">Status is based on known auth and data paths. No broad disk scan is performed.</div>
-            </div>
-            <div class="sys-panel">
-              <div class="sys-section-head">
-                <span class="sys-section-title">Data types</span>
-                <span class="sys-section-count">${fmtBytes(report.totals.totalBytes)}</span>
-              </div>
-              <div class="sys-cat-grid">
-                ${report.categories.map(categoryCard).join('')}
-              </div>
-            </div>
+      <div class="qb-pair" data-pane="paths">
+        ${report.agents.map(agent => `<section class="qb-panel" tabindex="-1" id="sys-paths-${QB.esc(agent.id)}">
+          <div class="qb-row sys-path-head">
+            <img class="sys-agent-logo" src="${QB.esc(agent.logo)}" alt="">
+            <h2>${QB.esc(agent.name)}</h2>
+            <span class="qb-tag${agent.status === 'connected' ? ' good' : ''}">${QB.esc(statusLabel(agent.status))}</span>
           </div>
+          <div class="sys-path-list">${agent.paths.map(item => pathRow(item, agent.name)).join('')}</div>
+          <button class="qb-link" data-manage="${QB.esc(agent.id)}">Manage data roots <i class="qb-chevron"></i></button>
+        </section>`).join('')}
+      </div>
 
-          <div>
-            ${claudeRootsPanelHtml(_settings, report)}
-            ${codexRootsPanelHtml(_settings, report)}
-            <div class="sys-panel">
-              <div class="sys-section-head">
-                <span class="sys-section-title">Agent Paths</span>
-                <span class="sys-section-count">${report.agents.reduce((sum, agent) => sum + agent.paths.filter((p) => p.exists).length, 0)} active</span>
-              </div>
-              <div class="sys-path-list">
-                ${report.agents.flatMap((agent) => agent.paths.map((item) => pathRow(item, agent.name))).join('')}
-              </div>
-            </div>
-            <div class="sys-panel">
-              <div class="sys-section-head">
-                <span class="sys-section-title">QuotaBar</span>
-                <div class="sys-transfer-actions">
-                  <span class="sys-section-count" id="sys-portable-status">${portableStatus}</span>
-                  <span class="sys-section-count">${fmtBytes(report.app.totals.totalBytes)}</span>
-                  <button class="sys-action secondary" id="sys-export-portable-data"
-                    title="Export portable statistics and settings">
-                    Export data
-                  </button>
-                  <button class="sys-action secondary" id="sys-import-portable-data"
-                    title="Import portable statistics and settings"
-                    aria-expanded="false" aria-controls="sys-import-portable-panel">
-                    Import data
-                  </button>
-                  <button class="sys-action secondary" id="sys-delete-toggle"
-                    title="Delete QuotaBar data"
-                    aria-expanded="false" aria-controls="sys-delete-panel">
-                    ${trashIcon()} Delete
-                  </button>
-                </div>
-              </div>
-              <div class="sys-path-list">
-                ${report.app.paths.map((item) => pathRow(item, 'QuotaBar')).join('')}
-              </div>
-              <div class="sys-note">Explorer only opens folders from this list. Non-existent paths remain locked.</div>
-              <div class="sys-transfer-result" id="sys-transfer-result" role="status" aria-live="polite"></div>
-              <div class="sys-transfer-panel" id="sys-import-portable-panel" hidden>
-                <div class="sys-del-warn">
-                  ${warnIcon()} Import replaces portable statistics and settings.
-                </div>
-                <div class="sys-transfer-copy">
-                  A backup is created automatically. QuotaBar restarts after a successful import.
-                </div>
-                <div class="sys-del-footer">
-                  <button class="sys-action secondary" id="sys-import-portable-cancel">Cancel</button>
-                  <button class="sys-action secondary" id="sys-import-restart-retry" hidden>Retry restart</button>
-                  <button class="sys-action" id="sys-import-portable-confirm">Confirm import</button>
-                </div>
-              </div>
-              <div class="sys-delete-panel" id="sys-delete-panel" hidden>
-                <div id="sys-del-step-select">
-                  <div class="sys-delete-title">Select data</div>
-                  ${DELETE_GROUPS.map((g) => deleteGroupRow(g, report.app.paths)).join('')}
-                  <div class="sys-del-footer">
-                    <div class="sys-del-result" id="sys-del-result"></div>
-                    <button class="sys-action secondary" id="sys-delete-cancel"
-                      style="min-height:28px;padding:0 10px;font-size:9.5px">Cancel</button>
-                    <button class="sys-action danger" id="sys-delete-confirm" disabled
-                      style="min-height:28px;padding:0 10px;font-size:9.5px">Delete now</button>
-                  </div>
-                </div>
-                <div id="sys-del-step-confirm" hidden></div>
-              </div>
-            </div>
+      <div class="qb-pair" data-pane="roots">
+        ${claudeRootsPanelHtml(_settings, report)}
+        ${codexRootsPanelHtml(_settings, report)}
+      </div>
+
+      <div class="qb-pair" data-pane="portable">
+        <section class="qb-panel sys-local">
+          <div class="qb-row"><h2>Local data</h2><span class="muted">${fmtBytes(report.app.totals.totalBytes)}</span></div>
+          <div class="sys-path-list">${local.map(item => pathRow(item, 'QuotaBar')).join('')}</div>
+          ${missing.length ? `<details>
+            <summary>Missing paths · ${missing.length}</summary>
+            ${missing.map(item => pathRow(item, 'QuotaBar')).join('')}
+          </details>` : ''}
+          <p class="muted">Open a folder in Explorer using its folder icon. Missing paths remain locked.</p>
+        </section>
+        <section class="qb-panel sys-portable">
+          <div class="qb-row">
+            <h2>Portable statistics</h2>
+            <span class="qb-tag ${report.app.portableDataReady ? 'good' : 'warn'}" id="sys-portable-status">${portableStatus}</span>
+          </div>
+          <div class="qb-notice${report.app.portableDataReady ? '' : ' warn'}" id="sys-transfer-hint">${portableHint(report.app)}</div>
+          <div class="sys-transfer-actions">
+            <button class="qb-btn primary sys-action" id="sys-export-portable-data">Export data</button>
+            <button class="qb-btn sys-action" id="sys-import-portable-data"
+                    aria-expanded="false" aria-controls="sys-import-portable-panel">Import data</button>
+          </div>
+          <div class="sys-transfer-result" id="sys-transfer-result" role="status" aria-live="polite"></div>
+          <div class="qb-row sys-cleanup">
+            <div><h3>Local cleanup</h3><span class="muted">Select app data to remove.</span></div>
+            <button class="qb-btn danger sys-action" id="sys-delete-toggle"
+                    aria-expanded="false" aria-controls="sys-delete-panel">Delete…</button>
+          </div>
+          <button class="qb-link" id="sys-open-portable">Open QuotaBar folder <i class="qb-chevron"></i></button>
+        </section>
+      </div>
+
+      <dialog class="qb-dialog sys-transfer-panel" id="sys-import-portable-panel" aria-labelledby="sys-import-title" hidden>
+        <h2 id="sys-import-title">Import data</h2>
+        <div class="qb-notice warn">Import replaces portable statistics and settings.</div>
+        <div class="qb-row sys-archive"><b>Selected archive</b> <span id="sys-archive-name"></span></div>
+        <p class="muted">A backup is created automatically. QuotaBar restarts after a successful import.</p>
+        <div class="sys-transfer-result" id="sys-import-progress" role="status" aria-live="polite"></div>
+        <div class="sys-del-footer">
+          <button class="qb-btn sys-action" id="sys-import-portable-cancel">Cancel</button>
+          <button class="qb-btn sys-action" id="sys-import-restart-retry" hidden>Retry restart</button>
+          <button class="qb-btn sys-action primary" id="sys-import-portable-confirm">Confirm import</button>
+        </div>
+      </dialog>
+      <dialog class="qb-dialog sys-delete-panel" id="sys-delete-panel" aria-label="Local cleanup" hidden>
+        <div id="sys-del-step-select">
+          <div class="qb-row"><h2>Select data</h2><span class="muted">Step 1 of 2</span></div>
+          ${DELETE_GROUPS.map(g => deleteGroupRow(g, report.app.paths)).join('')}
+          <div class="sys-del-footer">
+            <div class="sys-del-result" id="sys-del-result"></div>
+            <button class="qb-btn sys-action" id="sys-delete-cancel">Cancel</button>
+            <button class="qb-btn sys-action danger" id="sys-delete-confirm" disabled>Review selection</button>
           </div>
         </div>
-      </div>`;
-    _animated = true;
+        <div id="sys-del-step-confirm" hidden></div>
+      </dialog>
+      <div id="sys-update-panel-container" data-pane="updates">${updatePanelHtml(_update, report.app?.variant)}</div>`;
+    sections.bind(wrap, () => { wrap.scrollTop = 0; });
+    QB.portalTip?.bindDataTips(wrap, '[data-tip]');
     bindEvents(wrap);
+    if (preparing(report.app)) QB.schedulePortableDataRetry?.('system', refreshReadiness);
+    else QB.clearPortableDataRetry?.('system');
+  }
+
+  function preparing(app) {
+    return app?.portableMigrationStatus === 'pending' || app?.portableMigrationStatus === 'running';
+  }
+
+  function portableHint(app) {
+    if (preparing(app)) return 'Preparing local usage data. Transfers become available when processing finishes.';
+    if (!app.portableDataReady) return 'Local usage data needs attention. Check your data roots and scan again before transferring files.';
+    return 'Export statistics and settings to move your history to another Windows PC.';
+  }
+
+  async function refreshReadiness() {
+    const report = _data;
+    if (!report || !preparing(report.app)) return;
+    try {
+      const result = await QB.ipc.invoke('system:portable-status');
+      if (_data !== report) return;
+      report.app.portableMigrationStatus = result.status;
+      report.app.portableDataReady = result.ready;
+      if (!preparing(report.app)) {
+        const status = _systemWrap.querySelector('#sys-portable-status');
+        const hint = _systemWrap.querySelector('#sys-transfer-hint');
+        status.textContent = portableDataStatusLabel(report.app);
+        status.classList.toggle('good', result.ready);
+        status.classList.toggle('warn', !result.ready);
+        hint.textContent = portableHint(report.app);
+        hint.classList.toggle('warn', !result.ready);
+        setTransferBusy(_systemWrap, _transferBusy);
+        QB.clearPortableDataRetry('system');
+        return;
+      }
+    } catch { /* Retry a transient read failure without rebuilding the form. */ }
+    QB.schedulePortableDataRetry('system', refreshReadiness);
   }
 
   function portableDataStatusLabel(app) {
     if (app?.portableMigrationStatus === 'complete' && app?.portableDataReady === true) {
       return 'Portable data: Ready';
     }
-    if (app?.portableMigrationStatus === 'pending' || app?.portableMigrationStatus === 'running') {
+    if (preparing(app)) {
       return 'Portable data: Preparing';
     }
     return 'Portable data: Needs attention';
@@ -259,7 +300,9 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
   }
 
   function setTransferBusy(wrap, busy) {
+    const finished = _transferBusy && !busy;
     _transferBusy = busy;
+    if (finished) renderUpdatePanel();
     [
       '#sys-export-portable-data',
       '#sys-import-portable-data',
@@ -285,15 +328,21 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
       }
       button.disabled = busy || deleteBlocked;
     });
+    wrap.querySelectorAll('[data-omit]').forEach(button => { button.disabled = busy || _deleteRefreshBlocked; });
     const importButton = wrap.querySelector('#sys-import-portable-data');
-    if (importButton) importButton.disabled = busy || Boolean(_stagedPortableImport);
+    const blocked = busy || Boolean(_stagedPortableImport) || preparing(_data?.app);
+    if (importButton) importButton.disabled = blocked;
+    const exportButton = wrap.querySelector('#sys-export-portable-data');
+    if (exportButton) exportButton.disabled = blocked;
   }
 
   function setTransferResult(wrap, text, isError = false) {
-    const resultEl = wrap.querySelector('#sys-transfer-result');
-    if (!resultEl) return;
-    resultEl.textContent = text;
-    resultEl.classList.toggle('error', isError);
+    for (const selector of ['#sys-transfer-result', '#sys-import-progress']) {
+      const resultEl = wrap.querySelector(selector);
+      if (!resultEl) continue;
+      resultEl.textContent = text;
+      resultEl.classList.toggle('error', isError);
+    }
   }
 
   function transferError(result, fallback) {
@@ -316,9 +365,12 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
   }
 
   function setDisclosure(panel, toggle, open, focusTarget, returnFocus = false) {
+    QB.portalTip?.hide();
     panel.hidden = !open;
     panel.classList.toggle('open', open);
     toggle.setAttribute('aria-expanded', String(open));
+    if (open && !panel.open) panel.showModal?.();
+    if (!open && panel.open) panel.close?.();
     if (open) focusTarget?.focus();
     else if (returnFocus) toggle.focus();
   }
@@ -331,6 +383,8 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
     const cancel = wrap.querySelector('#sys-import-portable-cancel');
     const confirm = wrap.querySelector('#sys-import-portable-confirm');
     if (!panel || !toggle || !retry) return;
+    const name = wrap.querySelector('#sys-archive-name');
+    if (name) name.textContent = _selection?.name ?? 'Portable archive';
     if (retry) retry.hidden = false;
     if (cancel) cancel.hidden = true;
     if (confirm) confirm.hidden = true;
@@ -368,14 +422,17 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
         await QB.ipc.invoke('update:check');
         await loadUpdateState(false);
         renderUpdatePanel();
-      } catch (e) { console.error('update:check failed', e); }
+      } catch {
+        _update = { ..._update, status: 'error', error: 'Could not check for updates. Please try again.' };
+        renderUpdatePanel();
+      }
     });
     wrap.querySelector('#sys-update-install')?.addEventListener('click', () => {
       void QB.ipc.invoke('update:quit-and-install');
     });
-    wrap.querySelector('#sys-update-download')?.addEventListener('click', () => {
+    wrap.querySelectorAll('#sys-update-download, #sys-release-link').forEach(button => button.addEventListener('click', () => {
       void QB.ipc.invoke('shell:open-url', RELEASES_URL);
-    });
+    }));
     wrap.querySelector('#sys-github-link')?.addEventListener('click', () => {
       void QB.ipc.invoke('shell:open-url', 'https://github.com/spiral023/QuotaBar');
     });
@@ -399,11 +456,20 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
       }
     });
 
-    wrap.querySelector('#sys-open-app')?.addEventListener('click', () => {
-      const first = _data?.app?.paths?.find((item) => item.openPath);
-      if (first) void openPath(first.openPath);
+    const appFolder = _data?.app?.paths?.find(item => item.id === 'app-settings' && item.openPath)
+      ?? _data?.app?.paths?.find(item => item.openPath);
+    wrap.querySelectorAll('#sys-open-app, #sys-open-portable').forEach(button => {
+      button.disabled = !appFolder;
+      button.addEventListener('click', () => { if (appFolder) void openPath(appFolder.openPath); });
     });
-
+    wrap.querySelectorAll('[data-paths]').forEach(button => button.addEventListener('click', () => {
+      sections.select('paths');
+      wrap.querySelector(`#sys-paths-${button.dataset.paths}`)?.focus({ preventScroll: true });
+    }));
+    wrap.querySelectorAll('[data-manage]').forEach(button => button.addEventListener('click', () => {
+      sections.select('roots');
+      wrap.querySelector(`#sys-${button.dataset.manage}-root-new`)?.focus();
+    }));
     wrap.querySelectorAll('.sys-open-btn[data-open-path]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const target = btn.dataset.openPath;
@@ -446,15 +512,41 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
       }
     });
 
-    importToggle?.addEventListener('click', () => {
-      if (_transferBusy) return;
-      const open = importPanel.hidden;
-      if (open) showDelete(false);
-      showImport(open, !open);
+    importPanel.addEventListener('cancel', event => {
+      event.preventDefault();
+      if (!_transferBusy && !_stagedPortableImport) wrap.querySelector('#sys-import-portable-cancel').click();
+    });
+    deletePanel.addEventListener('cancel', event => {
+      event.preventDefault();
+      if (!_transferBusy) wrap.querySelector('#sys-delete-cancel').click();
+    });
+    importToggle?.addEventListener('click', async () => {
+      if (_transferBusy || _stagedPortableImport) return;
+      showDelete(false);
+      setTransferBusy(wrap, true);
+      setTransferResult(wrap, '');
+      try {
+        const selected = await QB.ipc.invoke('system:import-portable-data', 'choose');
+        if (selected?.ok) {
+          _selection = selected;
+          wrap.querySelector('#sys-archive-name').textContent = selected.name;
+        } else {
+          _selection = null;
+          setTransferResult(wrap, selected?.cancelled ? 'Import cancelled.' : 'Could not select archive.', !selected?.cancelled);
+        }
+      } catch {
+        _selection = null;
+        setTransferResult(wrap, 'Could not select archive.', true);
+      } finally {
+        setTransferBusy(wrap, false);
+      }
+      if (_selection) showImport(true);
     });
 
     wrap.querySelector('#sys-import-portable-cancel')?.addEventListener('click', () => {
       if (_transferBusy) return;
+      _selection = null;
+      void QB.ipc.invoke('system:import-portable-data', 'discard').catch(() => {});
       showImport(false, true);
       setTransferResult(wrap, 'Import cancelled.');
     });
@@ -527,6 +619,7 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
     }
 
     function showConfirmStep() {
+      if (_transferBusy || _deleteRefreshBlocked) return;
       const selected = [...wrap.querySelectorAll('.sys-delete-row.selected')];
       const groups = selected.map((row) => DELETE_GROUPS.find((g) => g.id === row.dataset.deleteGroup)).filter(Boolean);
       const totalBytes = groups.reduce((sum, g) => sum + groupSizeBytes(g.pathIds, _data?.app?.paths ?? []), 0);
@@ -536,20 +629,20 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
         return `<div class="sys-del-con-row">
           <div class="sys-del-con-name">${QB.esc(g.label)}${size > 0 ? `<span class="sys-del-con-size">${fmtBytes(size)}</span>` : ''}</div>
           <div class="sys-del-con-text">${QB.esc(g.consequence)}</div>
+          <button type="button" class="dialog-close" data-omit="${g.id}" aria-label="Remove ${QB.esc(g.label)} from selection">×</button>
         </div>`;
       }).join('');
 
       stepConfirm.innerHTML = `
-        <div class="sys-del-warn">
+        <div class="qb-row"><h2>Confirm deletion</h2><span class="muted">Step 2 of 2</span></div>
+        <div class="qb-notice warn">
           ${warnIcon()} This action cannot be undone.
         </div>
         ${rows}
         <div class="sys-del-footer" style="margin-top:8px">
           <div class="sys-del-result" id="sys-del-result2"></div>
-          <button class="sys-action secondary" id="sys-del-back"
-            style="min-height:28px;padding:0 10px;font-size:9.5px">Back</button>
-          <button class="sys-action danger" id="sys-del-execute"
-            style="min-height:28px;padding:0 10px;font-size:9.5px">
+          <button class="qb-btn sys-action" id="sys-del-back">Back</button>
+          <button class="qb-btn sys-action danger" id="sys-del-execute">
             Confirm delete · ${fmtBytes(totalBytes)}
           </button>
         </div>`;
@@ -557,13 +650,22 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
       stepSelect.hidden = true;
       stepConfirm.hidden = false;
 
+      stepConfirm.querySelectorAll('[data-omit]').forEach(button => button.addEventListener('click', () => {
+        if (_transferBusy || _deleteRefreshBlocked) return;
+        wrap.querySelector(`[data-delete-group="${button.dataset.omit}"]`)?.click();
+        if (wrap.querySelector('.sys-delete-row.selected')) showConfirmStep();
+        else {
+          showSelectStep();
+          wrap.querySelector('#sys-delete-cancel').focus();
+        }
+      }));
       wrap.querySelector('#sys-del-back')?.addEventListener('click', () => {
         if (_transferBusy) return;
         showSelectStep(true);
       });
-      wrap.querySelector('#sys-del-execute')?.focus();
+      wrap.querySelector('#sys-del-back')?.focus();
       wrap.querySelector('#sys-del-execute')?.addEventListener('click', async () => {
-        if (_transferBusy) return;
+        if (_transferBusy || _deleteRefreshBlocked || _stagedPortableImport) return;
         setTransferBusy(wrap, true);
         wrap.querySelector('#sys-del-back').disabled = true;
         const resultEl = wrap.querySelector('#sys-del-result2');
@@ -586,7 +688,9 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
                 _transferBusy = false;
                 _deleteRefreshBlocked = true;
                 const liveWrap = activeSystemWrap(wrap);
+                showDelete(false);
                 setTransferBusy(liveWrap, false);
+                liveWrap.querySelector('#sys-refresh')?.focus();
                 setTransferResult(liveWrap, 'Data was deleted, but the System view could not refresh. Select Scan before deleting again.', true);
               }
             }, 1200);
@@ -622,6 +726,7 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
       row.addEventListener('click', () => {
         if (_transferBusy || _deleteRefreshBlocked) return;
         row.classList.toggle('selected');
+        row.setAttribute('aria-pressed', String(row.classList.contains('selected')));
         updateDeleteConfirmBtn(wrap);
       });
     });
@@ -632,246 +737,85 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
 
     bindUpdateActions(wrap);
 
-    bindClaudeRootEvents(wrap);
-    bindCodexRootEvents(wrap);
+    bindRoots(wrap, 'claude', 'claudeRoots', 'system:claude-roots:suggest');
+    bindRoots(wrap, 'codex', 'codexHomes', 'system:codex-homes:suggest');
     setTransferBusy(wrap, _transferBusy);
     if (_stagedPortableImport) applyStagedImportState(wrap, _portableRestartFailed && !_transferBusy);
   }
 
-  function bindClaudeRootEvents(wrap) {
-    const resultEl = wrap.querySelector('#sys-claude-roots-result');
-    const setResult = (text, isError) => {
-      if (!resultEl) return;
-      resultEl.textContent = text || '';
-      resultEl.classList.toggle('error', Boolean(isError));
-    };
+  function bindRoots(wrap, id, key, channel) {
+    const panel = wrap.querySelector(`#sys-${id}-root-panel`);
+    const result = () => wrap.querySelector(`#sys-${id}-roots-result`);
+    const inputs = () => [...wrap.querySelectorAll(`.sys-${id}-root-input`)].map(input => input.value);
+    const next = () => wrap.querySelector(`#sys-${id}-root-new`).value;
+    function setResult(text, error = false) {
+      result().textContent = text;
+      result().classList.toggle('error', error);
+    }
+    panel.querySelectorAll('.sys-root-input').forEach(input => input.addEventListener('input', () => {
+      const current = inputs();
+      const modified = next().trim() || JSON.stringify(current) !== JSON.stringify(_settings?.[key] ?? []);
+      if (modified) _drafts[id] = { roots: current, next: next() };
+      else delete _drafts[id];
+      setResult(modified ? 'Unsaved changes' : '');
+    }));
 
-    wrap.querySelector('#sys-claude-roots-save')?.addEventListener('click', async (event) => {
-      const btn = event.currentTarget;
-      btn.disabled = true;
-      setResult('Saving…', false);
+    async function save(values, message, keepNew = false) {
+      if (_rootSaveBusy) return;
+      _rootSaveBusy = true;
+      const controls = panel.querySelectorAll('input, button:not(:disabled)');
+      controls.forEach(control => { control.disabled = true; });
+      setResult('Saving…');
       try {
-        if (await saveClaudeRoots(collectClaudeRootInputs(wrap, false))) setResult('Saved', false);
-      } catch (e) {
-        console.error('saving Claude roots failed', e);
-        setResult('Error saving', true);
+        await QB.ipc.invoke('settings:save', { [key]: uniqueStrings(values) });
+        _settings = await QB.ipc.invoke('settings:get');
+        if (keepNew && next().trim()) _drafts[id] = { roots: uniqueStrings(values), next: next() };
+        else delete _drafts[id];
+        QB.ipc.send('quota:refresh');
+        QB.ipc.send('quota:recompute-cost');
+        _data = await loadData(true);
+        renderUI(wrap, _data);
+        setResult(message);
+      } catch {
+        setResult('Could not save or refresh. Check with Scan.', true);
       } finally {
-        btn.disabled = false;
+        controls.forEach(control => { control.disabled = false; });
+        _rootSaveBusy = false;
       }
-    });
+    }
 
-    wrap.querySelector('#sys-claude-root-add')?.addEventListener('click', async (event) => {
-      const btn = event.currentTarget;
-      btn.disabled = true;
-      const next = collectClaudeRootInputs(wrap, true);
-      try {
-        if (next.length !== collectClaudeRootInputs(wrap, false).length) {
-          setResult('Saving…', false);
-          if (await saveClaudeRoots(next)) setResult('Added', false);
-        }
-      } catch (e) {
-        console.error('adding Claude root failed', e);
-        setResult('Error adding', true);
-      } finally {
-        btn.disabled = false;
+    wrap.querySelector(`#sys-${id}-roots-save`).addEventListener('click', () => save([...inputs(), next()], 'Saved'));
+    wrap.querySelector(`#sys-${id}-root-add`).addEventListener('click', () => {
+      if (!next().trim()) {
+        wrap.querySelector(`#sys-${id}-root-new`).focus();
+        return;
       }
+      return save([...inputs(), next()], 'Added');
     });
-
-    wrap.querySelectorAll('.sys-claude-root-remove').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const index = Number(btn.dataset.index);
-        const current = collectClaudeRootInputs(wrap, false);
-        current.splice(index, 1);
-        setResult('Saving…', false);
-        try {
-          if (await saveClaudeRoots(current)) setResult('Removed', false);
-        } catch (e) {
-          console.error('removing Claude root failed', e);
-          setResult('Error removing', true);
-        }
-      });
-    });
-
-    wrap.querySelector('#sys-claude-wsl-detect')?.addEventListener('click', async (event) => {
+    wrap.querySelectorAll(`.sys-${id}-root-remove`).forEach(btn => btn.addEventListener('click', () => {
+      const roots = inputs();
+      roots.splice(Number(btn.dataset.index), 1);
+      return save(roots, 'Removed', true);
+    }));
+    wrap.querySelectorAll(`.sys-${id}-suggestion-add`).forEach(btn => btn.addEventListener('click', () =>
+      save([...inputs(), btn.dataset.path], 'Added', true)));
+    wrap.querySelector(`#sys-${id}-wsl-detect`).addEventListener('click', async event => {
       const btn = event.currentTarget;
       btn.disabled = true;
       btn.classList.add('loading');
-      setResult('Scanning WSL…', false);
+      setResult('Scanning WSL…');
       try {
-        _claudeSuggestions = await QB.ipc.invoke('system:claude-roots:suggest');
+        const suggestions = await QB.ipc.invoke(channel);
+        if (id === 'claude') _claudeSuggestions = suggestions;
+        else _codexSuggestions = suggestions;
         renderUI(wrap, _data);
-      } catch (e) {
-        console.error('system:claude-roots:suggest failed', e);
+      } catch {
         setResult('WSL scan failed', true);
       } finally {
         btn.disabled = false;
         btn.classList.remove('loading');
       }
     });
-
-    wrap.querySelectorAll('.sys-claude-suggestion-add').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const root = btn.dataset.path;
-        if (!root) return;
-        btn.disabled = true;
-        const current = collectClaudeRootInputs(wrap, false);
-        setResult('Saving…', false);
-        try {
-          if (await saveClaudeRoots([...current, root])) setResult('Added', false);
-        } catch (e) {
-          console.error('adding WSL Claude root failed', e);
-          setResult('Error adding', true);
-        } finally {
-          btn.disabled = false;
-        }
-      });
-    });
-  }
-
-  function bindCodexRootEvents(wrap) {
-    const resultEl = wrap.querySelector('#sys-codex-roots-result');
-    const setResult = (text, isError) => {
-      if (!resultEl) return;
-      resultEl.textContent = text || '';
-      resultEl.classList.toggle('error', Boolean(isError));
-    };
-
-    wrap.querySelector('#sys-codex-roots-save')?.addEventListener('click', async (event) => {
-      const btn = event.currentTarget;
-      btn.disabled = true;
-      setResult('Saving…', false);
-      try {
-        if (await saveCodexHomes(collectCodexHomeInputs(wrap, false))) setResult('Saved', false);
-      } catch (e) {
-        console.error('saving Codex roots failed', e);
-        setResult('Error saving', true);
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    wrap.querySelector('#sys-codex-root-add')?.addEventListener('click', async (event) => {
-      const btn = event.currentTarget;
-      btn.disabled = true;
-      const next = collectCodexHomeInputs(wrap, true);
-      try {
-        if (next.length !== collectCodexHomeInputs(wrap, false).length) {
-          setResult('Saving…', false);
-          if (await saveCodexHomes(next)) setResult('Added', false);
-        }
-      } catch (e) {
-        console.error('adding Codex root failed', e);
-        setResult('Error adding', true);
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    wrap.querySelectorAll('.sys-codex-root-remove').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const index = Number(btn.dataset.index);
-        const current = collectCodexHomeInputs(wrap, false);
-        current.splice(index, 1);
-        setResult('Saving…', false);
-        try {
-          if (await saveCodexHomes(current)) setResult('Removed', false);
-        } catch (e) {
-          console.error('removing Codex root failed', e);
-          setResult('Error removing', true);
-        }
-      });
-    });
-
-    wrap.querySelector('#sys-codex-wsl-detect')?.addEventListener('click', async (event) => {
-      const btn = event.currentTarget;
-      btn.disabled = true;
-      btn.classList.add('loading');
-      setResult('Scanning WSL…', false);
-      try {
-        _codexSuggestions = await QB.ipc.invoke('system:codex-homes:suggest');
-        renderUI(wrap, _data);
-      } catch (e) {
-        console.error('system:codex-homes:suggest failed', e);
-        setResult('WSL scan failed', true);
-      } finally {
-        btn.disabled = false;
-        btn.classList.remove('loading');
-      }
-    });
-
-    wrap.querySelectorAll('.sys-codex-suggestion-add').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const root = btn.dataset.path;
-        if (!root) return;
-        btn.disabled = true;
-        const current = collectCodexHomeInputs(wrap, false);
-        setResult('Saving…', false);
-        try {
-          if (await saveCodexHomes([...current, root])) setResult('Added', false);
-        } catch (e) {
-          console.error('adding WSL Codex root failed', e);
-          setResult('Error adding', true);
-        } finally {
-          btn.disabled = false;
-        }
-      });
-    });
-  }
-
-  function collectCodexHomeInputs(wrap, includeNew) {
-    const values = [...wrap.querySelectorAll('.sys-codex-root-input')]
-      .map((input) => input.value.trim())
-      .filter(Boolean);
-    if (includeNew) {
-      const next = wrap.querySelector('#sys-codex-root-new')?.value?.trim();
-      if (next) values.push(next);
-    }
-    return uniqueStrings(values);
-  }
-
-  function collectClaudeRootInputs(wrap, includeNew) {
-    const values = [...wrap.querySelectorAll('.sys-claude-root-input')]
-      .map((input) => input.value.trim())
-      .filter(Boolean);
-    if (includeNew) {
-      const next = wrap.querySelector('#sys-claude-root-new')?.value?.trim();
-      if (next) values.push(next);
-    }
-    return uniqueStrings(values);
-  }
-
-  async function saveClaudeRoots(claudeRoots) {
-    if (_rootSaveBusy) return false;
-    _rootSaveBusy = true;
-    try {
-      await QB.ipc.invoke('settings:save', { claudeRoots: uniqueStrings(claudeRoots) });
-      _settings = await QB.ipc.invoke('settings:get');
-      _data = await loadData(true);
-      QB.ipc.send('quota:refresh');
-      QB.ipc.send('quota:recompute-cost');
-      const wrap = document.getElementById('system-content');
-      if (wrap) renderUI(wrap, _data);
-      return true;
-    } finally {
-      _rootSaveBusy = false;
-    }
-  }
-
-  async function saveCodexHomes(codexHomes) {
-    if (_rootSaveBusy) return false;
-    _rootSaveBusy = true;
-    try {
-      await QB.ipc.invoke('settings:save', { codexHomes: uniqueStrings(codexHomes) });
-      _settings = await QB.ipc.invoke('settings:get');
-      _data = await loadData(true);
-      QB.ipc.send('quota:refresh');
-      QB.ipc.send('quota:recompute-cost');
-      const wrap = document.getElementById('system-content');
-      if (wrap) renderUI(wrap, _data);
-      return true;
-    } finally {
-      _rootSaveBusy = false;
-    }
   }
 
   function updateDeleteConfirmBtn(wrap) {
@@ -883,7 +827,7 @@ const { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, fol
       return group ? sum + groupSizeBytes(group.pathIds, _data?.app?.paths ?? []) : sum;
     }, 0);
     btn.disabled = selected.length === 0;
-    btn.textContent = selected.length === 0 ? 'Delete now' : `Delete now · ${fmtBytes(totalBytes)}`;
+    btn.textContent = selected.length === 0 ? 'Review selection' : `Review selection · ${fmtBytes(totalBytes)}`;
   }
 
 })();

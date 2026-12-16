@@ -31,7 +31,7 @@ import {
   buildCostEfficiency,
   buildDailyBuckets,
   buildSessionDurationBuckets,
-  buildSparkline7d, buildTopModels,
+  buildSparkline7d, buildTopModels, topModelsForFilters,
   buildTotalTokens,
   buildWeeklySummary,
   computeActiveHours,
@@ -250,7 +250,7 @@ export async function runAnalyticsTask(
 
   const activeDays        = activityDayCount([...claudeEntries, ...codexEvents], input.timeZone);
   const sparkline7d       = buildSparkline7d(claudeReport.rows, codexReport.rows);
-  const topModels         = buildTopModels(claudeReport.rows, codexReport.rows, 5);
+  const topModels         = topModelsForFilters(claudeReport.rows, codexReport.rows, 5);
   const avgSessionMinutes = computeAvgSessionMinutes(claudeEntries);
   const { cacheHitRate }  = input;
 
@@ -310,7 +310,7 @@ export async function runAnalyticsTask(
   const byProvider = <T>(claudeVal: T, codexVal: T, allVal: T): ProviderTriple<T> =>
     ({ claude: claudeVal, codex: codexVal, all: allVal });
 
-  const { sessionStats, hourHeatmap, weekdayDistribution, topActiveDays } = buildActivityMetrics(
+  const { sessionStats, hourHeatmap, hoursByDay, weekdayDistribution, topActiveDays } = buildActivityMetrics(
     claudeActivity, codexActivity, activeDays, claudeReport.rows, codexReport.rows,
   );
   const dailySessionDurationBuckets = buildSessionDurationBuckets(
@@ -360,7 +360,7 @@ export async function runAnalyticsTask(
     activeDays, avgSessionMinutes, cacheHitRate, sparkline7d, topModels,
     windowDays,
     dailyBuckets, sessionDurationBuckets, sessionStats, totalTokens,
-    hourHeatmap, weekdayDistribution, topActiveDays, fiveHourPressure, weeklySummary, costEfficiency,
+    hourHeatmap, hoursByDay, weekdayDistribution, topActiveDays, fiveHourPressure, weeklySummary, costEfficiency,
     planChanges,
   };
   return result;

@@ -56,6 +56,8 @@ export interface WeeklyForecastInput {
 }
 
 export interface WeeklyForecastResult {
+  /** Chart points from the same calculation as the primary estimate. */
+  projection?: { t: number; weeklyPct: number }[];
   primaryAt: string | null;
   primaryKind: "profile" | "linear";
   primaryLastsUntilReset: boolean;
@@ -98,20 +100,23 @@ export function computeWeeklyForecast(input: WeeklyForecastInput): WeeklyForecas
     && input.tokensInCurrentWindow > 0
     && input.weeklyUsedPercent > 0
     && input.weeklyUsedPercent < 100
-    && resetMs !== null
+    && resetMs !== null && resetMs > nowMs && resetMs - nowMs <= 168 * HOUR_MS
     && input.profile.avgTokensPerWeekday.some((t) => t > 0);
   if (profileUsable) {
     const pctPerToken = input.weeklyUsedPercent / input.tokensInCurrentWindow;
     let pct = input.weeklyUsedPercent;
+    const projection = [{ t: nowMs, weeklyPct: pct }];
     for (let t = nowMs; t < resetMs!; t += HOUR_MS) {
-      pct += pctPerToken * (input.profile.avgTokensPerWeekday[new Date(t).getUTCDay()] / 24);
-      // The hour's projected consumption is added before this check, so when
-      // pct first reaches 100 the budget is exhausted by the END of this hour.
-      // Reporting t + HOUR_MS is the correct upper-bound readout of the
-      // discrete hourly simulation — not an off-by-one.
-      if (pct >= 100) {
+      const end = Math.min(t + HOUR_MS, resetMs!);
+      const hourly = pctPerToken * input.profile.avgTokensPerWeekday[new Date(t).getUTCDay()] / 24;
+      // Only charge the fraction of the last hour before reset. A limit
+      // reached exactly at reset lasts for the entire current window.
+      const limitAt = hourly > 0 ? t + Math.round((100 - pct) / hourly * HOUR_MS) : Infinity;
+      if (limitAt <= end && limitAt < resetMs!) {
+        projection.push({ t: limitAt, weeklyPct: 100 });
         return {
-          primaryAt: new Date(t + HOUR_MS).toISOString(),
+          projection,
+          primaryAt: new Date(limitAt).toISOString(),
           primaryKind: "profile",
           primaryLastsUntilReset: false,
           confidence: "high",
@@ -120,14 +125,21 @@ export function computeWeeklyForecast(input: WeeklyForecastInput): WeeklyForecas
           burnRateLastsUntilReset,
         };
       }
+      pct += hourly * (end - t) / HOUR_MS;
+      projection.push({ t: end, weeklyPct: Math.min(100, pct) });
     }
-    return { primaryAt: null, primaryKind: "profile", primaryLastsUntilReset: true, confidence: "high", reason: "profile", burnRateAt, burnRateLastsUntilReset };
+    return { projection, primaryAt: null, primaryKind: "profile", primaryLastsUntilReset: true, confidence: "high", reason: "profile", burnRateAt, burnRateLastsUntilReset };
   }
 
   // Fallback: lineare Pace (Wochen-Durchschnitt seit Fensterbeginn)
   if (input.pace) {
     if (input.pace.willLastToReset || input.pace.etaSeconds === null) {
-      return { primaryAt: null, primaryKind: "linear", primaryLastsUntilReset: true, confidence: "medium", reason: "linear", burnRateAt, burnRateLastsUntilReset };
+      const elapsedPct = input.pace.expectedUsedPercent;
+      const projection = resetMs !== null && resetMs > nowMs && elapsedPct > 0
+        ? [{ t: nowMs, weeklyPct: input.weeklyUsedPercent },
+          { t: resetMs, weeklyPct: Math.min(100, input.weeklyUsedPercent * 100 / elapsedPct) }]
+        : undefined;
+      return { projection, primaryAt: null, primaryKind: "linear", primaryLastsUntilReset: true, confidence: "medium", reason: "linear", burnRateAt, burnRateLastsUntilReset };
     }
     return {
       primaryAt: new Date(nowMs + input.pace.etaSeconds * 1000).toISOString(),

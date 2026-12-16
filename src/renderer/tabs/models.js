@@ -11,7 +11,6 @@ window.QB = window.QB || {};
   let _stale = false;
   let _stackChart = null;
   let _scatterChart = null;
-  let _animated = false;
 
   // UI-State. Zeitraum (from/to) + Auflösung steuern den ganzen Tab (wie History).
   // day/week/month rechnen lokal aus _data.days; nur 'hourly' holt per IPC nach.
@@ -29,8 +28,8 @@ window.QB = window.QB || {};
   let _hourlyCache = { key: null, cells: null };
 
   const METRIC_LABELS = [
-    ['output', 'Out'], ['input', 'In'], ['cacheRead', 'CR'],
-    ['cacheCreation', 'CC'], ['total', '∑'], ['cost', '$'], ['rate', '$/MTok'],
+    ['output', 'Out'], ['input', 'In'], ['cacheRead', 'Cache read'],
+    ['cacheCreation', 'Cache write'], ['total', 'Total'], ['cost', 'Cost'], ['rate', '$/MTok'],
   ];
 
   function minDataDate() {
@@ -42,15 +41,8 @@ window.QB = window.QB || {};
     return QB.presetRange(preset, minDataDate());
   }
 
-  const COLUMNS_COMPACT = [
-    ['model', 'Model', 'txt'],
-    ['outputTokens', 'Output', 'num'],
-    ['costUSD', 'Cost', 'num'],
-    ['effPerMTok', '$/MTok', 'num'],
-    ['sharePct', 'Share', 'num'],
-  ];
-  const CLAUDE_PALETTE = ['#DA785B', '#E89B6F', '#C05A45', '#F0B27A', '#A8442F', '#F5D0A9'];
-  const CODEX_PALETTE  = ['#4B55C8', '#6E8EE8', '#56C8D8', '#3A3F8F', '#7A6FF0', '#2E6FBF'];
+  const CLAUDE_PALETTE = ['#ff9771', '#d999ad', '#f0b27a', '#f07470', '#e4a247', '#f5d0a9'];
+  const CODEX_PALETTE  = ['#8da6ff', '#58c8cf', '#91bcda', '#a88af5', '#6485ef', '#a0d4dd'];
   const OTHER_COLOR = '#475460';
   const SCATTER_OPTIMUM_PLUGIN = {
     id: 'scatterOptimumRegion',
@@ -213,6 +205,13 @@ window.QB = window.QB || {};
     ctx.closePath();
   }
 
+  const sections = QB.sections('Model views', [
+    ['distribution', 'Distribution'], ['benchmarks', 'Benchmarks'], ['tokens', 'Token types'], ['details', 'Details'],
+  ]);
+  function filters() {
+    return { preset: _preset, from: _from, to: _to, agg: _resolution, provider: _provider, showEmpty: _showEmpty };
+  }
+
   function renderUI() {
     const container = document.getElementById('models-content');
     ensureRange();
@@ -222,64 +221,91 @@ window.QB = window.QB || {};
     const hasBenchmarks = Object.keys(benchmark.scores).length > 0;
 
     container.innerHTML = `
-      <div class="${_animated ? '' : 'mod-stagger'}" id="mod-root">
-        <div class="mod-kpi-grid" id="mod-kpis"></div>
-
-        <div class="an-section mod-chart-sec">
-          <div class="mod-chart-hd">
-            <span class="mod-chart-ttl">DISTRIBUTION</span>
-          </div>
-          <div class="hr-controls mod-chart-controls">
-            ${QB.filterBar.periodRowHtml({ prefix: 'mod', preset: _preset, from: _from, to: _to, reload: true })}
-            <div class="hr-ctrl-row2">
-              ${QB.filterBar.resolutionSegHtml({ id: 'mod-agg-pills', active: _resolution })}
-              ${QB.filterBar.providerSegHtml({ id: 'mod-prov-pills', active: _provider })}
-              <button class="hr-tgl${_showEmpty ? ' active' : ''}" id="mod-empty-toggle"
-                      title="Show empty time units" aria-pressed="${_showEmpty}">
-                <svg width="11" height="11" viewBox="0 0 11 11" fill="none"
-                     stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
-                  <path d="M1.5 9.5V5"/><path d="M5.5 9.5V7" stroke-dasharray="1.5 1.5"/><path d="M9.5 9.5V2.5"/>
-                </svg>
-                <span class="hr-tgl-label">Gaps</span>
-              </button>
+      <div id="mod-root">
+        ${QB.filterBar.html({ prefix: 'mod', title: 'Models', sections, reload: true, ...filters() })}
+        <section class="qb-panel mod-chart-sec" data-pane="distribution">
+          <div class="qb-row mod-chart-hd">
+            <h2 id="mod-chart-title">Distribution</h2>
+            <div class="qb-segment" id="mod-metric-pills">
+              ${METRIC_LABELS.map(([k, l]) => `<button data-metric="${k}">${l}</button>`).join('')}
             </div>
           </div>
-          <div class="mod-seg mod-metric-seg" id="mod-metric-pills">
-            ${METRIC_LABELS.map(([k, l]) => `<button data-metric="${k}">${l}</button>`).join('')}
-          </div>
-          <div class="mod-hero-wrap"><canvas id="mod-stack-canvas"></canvas></div>
-          <div class="mod-ribbon" id="mod-ribbon"></div>
           <div class="mod-legend" id="mod-legend"></div>
+          <div class="mod-hero-wrap"><canvas id="mod-stack-canvas"></canvas></div>
           <div class="mod-note" id="mod-stack-note" hidden></div>
-          <div class="mod-note" id="mod-stack-source"></div>
+          <div id="mod-ribbon-head" class="qb-row muted">Provider share
+            <div class="hr-chart-legend"><span><i class="model-dot" style="background:var(--claude-col)"></i>Claude</span><span><i class="model-dot" style="background:var(--codex-col)"></i>Codex</span></div>
+          </div>
+          <div class="mod-ribbon" id="mod-ribbon"></div>
+          <div class="qb-row mod-chart-footer">
+            <span class="muted" id="mod-stack-source"></span>
+            <button class="qb-link" id="mod-settings">Model settings<i class="qb-chevron"></i></button>
+          </div>
+          <details class="mod-kpi-details">
+            <summary>Model statistics</summary><div class="mod-kpi-grid" id="mod-kpis"></div>
+          </details>
+        </section>
+
+        <div class="qb-stack" data-pane="benchmarks" hidden>
+          ${hasBenchmarks ? `
+          <div class="qb-pair mod-bench">
+            <section class="qb-panel an-section">
+              <div class="qb-row mod-scatter-head">
+                <h2 id="mod-scatter-title"></h2>
+                <div class="qb-segment mod-benchmark-switch" role="group" aria-label="Benchmark index">
+                  ${Object.entries(_data.benchmarkIndexes || { intelligence: benchmark }).map(([key, index]) =>
+                    `<button class="${key === _benchmarkIndex ? 'active' : ''}" data-benchmark-index="${QB.esc(key)}" aria-pressed="${key === _benchmarkIndex}">${QB.esc(index.label)}</button>`).join('')}
+                </div>
+              </div>
+              <div class="mod-scatter-wrap"><canvas id="mod-scatter-canvas"></canvas></div>
+              <div class="mod-note" id="mod-scatter-empty" hidden></div>
+            </section>
+            <section class="qb-panel mod-score-panel">
+              <div id="mod-score"></div>
+              <button type="button" class="qb-link" id="mod-methodology" aria-expanded="false" aria-controls="mod-method-info">Benchmark methodology<i class="info-icon">i</i></button>
+            </section>
+          </div>
+          <div id="mod-method-info" class="qb-notice" hidden>
+            <div id="mod-scatter-note"></div>
+            <div><span id="mod-methodology-text"></span> <button type="button" class="mod-methodology-link" id="mod-methodology-link" hidden>Methodology</button></div>
+            <div id="mod-scatter-reasoning" hidden></div>
+          </div>
+          <div class="qb-panel mod-bench-rows"><div class="mod-table-scroll"><table id="mod-bench-list" aria-label="Ranked models"></table></div></div>`
+          : '<div class="qb-notice">No benchmark scores available.</div>'}
         </div>
 
-        ${hasBenchmarks ? `
-        <div class="an-section">
-          <div class="an-section-head mod-scatter-head">
-            <span class="an-section-title" id="mod-scatter-title"></span>
-            <div class="hr-seg mod-benchmark-switch" role="group" aria-label="Benchmark index">
-              ${Object.entries(_data.benchmarkIndexes || { intelligence: benchmark }).map(([key, index]) =>
-                `<button class="hr-seg-btn${key === _benchmarkIndex ? ' active' : ''}" data-benchmark-index="${QB.esc(key)}" aria-pressed="${key === _benchmarkIndex}">${QB.esc(index.label)}</button>`).join('')}
+        <div class="qb-stack" data-pane="tokens" hidden>
+          <div id="mod-tt-section"></div><div id="mod-cost-section"></div>
+        </div>
+        <div class="qb-stack" data-pane="details" hidden>
+          <section class="qb-panel">
+            <div class="qb-row mod-details-head"><h2>Model details</h2>
+              <button class="qb-btn" id="mod-all-columns" aria-pressed="${_fullTable}">${_fullTable ? 'Summary columns' : 'All 14 columns'}</button>
             </div>
-          </div>
-          <div class="mod-scatter-wrap"><canvas id="mod-scatter-canvas"></canvas></div>
-          <div class="mod-note" id="mod-scatter-empty" hidden></div>
-          <div class="mod-scatter-note" id="mod-scatter-note"></div>
-          <div class="mod-scatter-methodology"><span id="mod-methodology-text"></span> <button type="button" class="mod-methodology-link" id="mod-methodology-link" hidden>Methodology</button></div>
-          <div class="mod-scatter-reasoning" id="mod-scatter-reasoning" hidden></div>
-        </div>` : ''}
-
-        <div id="mod-tt-section" hidden></div>
-
-        <div id="mod-cost-section" hidden></div>
-
-        <div class="an-section">
-          <div class="an-section-head"><span class="an-section-title">MODEL DETAILS</span></div>
-          <div class="mod-table-scroll"><table class="mod-table" id="mod-table"></table></div>
+            <div class="mod-table-scroll" tabindex="0"><table class="mod-table" id="mod-table"></table></div>
+          </section>
+          <section class="qb-panel" id="mod-selected" hidden></section>
         </div>
       </div>`;
-    _animated = true;
+    sections.bind(container, id => {
+      container.scrollTop = 0;
+      if (id === 'distribution') _stackChart?.resize?.();
+      if (id === 'benchmarks') _scatterChart?.resize?.();
+    });
+    QB.portalTip?.bindDataTips(container, '[data-tip]');
+    document.getElementById('mod-settings').addEventListener('click', () => document.getElementById('btn-settings').click());
+    document.getElementById('mod-methodology')?.addEventListener('click', event => {
+      const info = document.getElementById('mod-method-info');
+      info.hidden = !info.hidden;
+      event.currentTarget.setAttribute('aria-expanded', String(!info.hidden));
+    });
+    document.getElementById('mod-all-columns').addEventListener('click', event => {
+      _fullTable = !_fullTable;
+      event.currentTarget.setAttribute('aria-pressed', String(_fullTable));
+      event.currentTarget.textContent = _fullTable ? 'Summary columns' : 'All 14 columns';
+      renderTable();
+    });
+
 
     bindPills();
     syncPills();
@@ -293,28 +319,21 @@ window.QB = window.QB || {};
   }
 
   function bindPills() {
-    QB.filterBar.bindPeriod({
-      prefix: 'mod',
-      minDate: minDataDate,
-      onChange: ({ preset, from, to }) => {
-        _preset = preset;
-        _from = from || _from;
-        _to = to || _to;
-        refreshLocal();
+    QB.filterBar.bind({
+      prefix: 'mod', initial: filters(), minDate: minDataDate,
+      onChange(next, previous) {
+        _preset = next.preset;
+        _from = next.from;
+        _to = next.to;
+        _provider = next.provider;
+        _resolution = next.agg;
+        _showEmpty = next.showEmpty;
+        if (_provider !== previous.provider || _from !== previous.from || _to !== previous.to) refreshLocal();
+        else refreshChart();
       },
     });
-    document.querySelectorAll('#mod-agg-pills .hr-seg-btn').forEach((b) =>
-      b.addEventListener('click', () => { if (_resolution === b.dataset.agg) return; _resolution = b.dataset.agg; syncPills(); refreshChart(); }));
     document.querySelectorAll('#mod-metric-pills button').forEach((p) =>
       p.addEventListener('click', () => { _metric = p.dataset.metric; syncPills(); refreshChart(); }));
-    document.querySelectorAll('#mod-prov-pills .hr-seg-btn').forEach((b) =>
-      b.addEventListener('click', () => { _provider = b.dataset.prov; refreshLocal(); }));
-    document.getElementById('mod-empty-toggle')?.addEventListener('click', () => {
-      _showEmpty = !_showEmpty;
-      const btn = document.getElementById('mod-empty-toggle');
-      if (btn) { btn.classList.toggle('active', _showEmpty); btn.setAttribute('aria-pressed', String(_showEmpty)); }
-      refreshChart();
-    });
     document.getElementById('mod-load-btn')?.addEventListener('click', reloadData);
     document.querySelectorAll('[data-benchmark-index]').forEach((button) =>
       button.addEventListener('click', () => {
@@ -353,7 +372,7 @@ window.QB = window.QB || {};
   function syncBenchmarkContent() {
     const benchmark = selectedBenchmark();
     const title = document.getElementById('mod-scatter-title');
-    if (title) title.textContent = 'COST vs. ' + benchmarkAxisTitle(benchmark).toUpperCase();
+    if (title) title.textContent = 'Score vs. cost';
     document.querySelectorAll('[data-benchmark-index]').forEach((button) => {
       const active = button.dataset.benchmarkIndex === _benchmarkIndex;
       button.classList.toggle('active', active);
@@ -435,19 +454,19 @@ window.QB = window.QB || {};
       <div class="an-stat-tile">
         <div class="an-stat-lbl">${partial ? 'Top by known cost' : 'Top by cost'}</div>
         <span class="kv-fill"></span>
-        <div class="an-stat-val" title="${k.topCost ? QB.esc(k.topCost.model) : ''}">${k.topCost ? QB.esc(shortName(k.topCost.model)) : '—'}</div>
+        <div class="an-stat-val" tabindex="0" data-tip="${k.topCost ? QB.esc(k.topCost.model) : ''}">${k.topCost ? QB.esc(shortName(k.topCost.model)) : '—'}</div>
         <div class="mod-kpi-sub">${k.topCost ? '$' + k.topCost.costUSD.toFixed(0) + ' · ' + k.topCost.sharePct.toFixed(0) + '%' : ''}</div>
       </div>
       <div class="an-stat-tile">
         <div class="an-stat-lbl">Top by output</div>
         <span class="kv-fill"></span>
-        <div class="an-stat-val" title="${k.topOutput ? QB.esc(k.topOutput.model) : ''}">${k.topOutput ? QB.esc(shortName(k.topOutput.model)) : '—'}</div>
+        <div class="an-stat-val" tabindex="0" data-tip="${k.topOutput ? QB.esc(k.topOutput.model) : ''}">${k.topOutput ? QB.esc(shortName(k.topOutput.model)) : '—'}</div>
         <div class="mod-kpi-sub">${k.topOutput ? QB.fmtTokens(k.topOutput.outputTokens) : ''}</div>
       </div>
       <div class="an-stat-tile">
         <div class="an-stat-lbl">Best value</div>
         <span class="kv-fill"></span>
-        <div class="an-stat-val" title="${k.bestValue ? QB.esc(k.bestValue.model) : ''}">${k.bestValue ? QB.esc(shortName(k.bestValue.model)) : '—'}</div>
+        <div class="an-stat-val" tabindex="0" data-tip="${k.bestValue ? QB.esc(k.bestValue.model) : ''}">${k.bestValue ? QB.esc(shortName(k.bestValue.model)) : '—'}</div>
         <div class="mod-kpi-sub">${k.bestValue ? 'Highest score/$' : 'no score available'}</div>
       </div>
       <div class="an-stat-tile">
@@ -459,7 +478,7 @@ window.QB = window.QB || {};
   }
 
   function shortName(model) {
-    return QB.shortModelName(model);
+    return QB.shortModelName(model, 'display');
   }
 
   // reports:get-Zeilen (Stunde, live) → ModelDay-ähnliche Zellen für die calc-Funktionen.
@@ -504,6 +523,9 @@ window.QB = window.QB || {};
     const note = document.getElementById('mod-stack-note');
     const srcNote = document.getElementById('mod-stack-source');
     const granularity = _resolution;
+    document.getElementById('mod-chart-title').textContent =
+      ({ hourly: 'Hourly', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' })[granularity] + ' distribution';
+    document.getElementById('mod-ribbon-head').hidden = _metric === 'rate';
 
     let cells;
     if (_resolution === 'hourly') {
@@ -524,7 +546,7 @@ window.QB = window.QB || {};
     if (srcNote) {
       srcNote.textContent = _resolution === 'hourly'
         ? `Hourly · live source · max. 168 h · ${_from} – ${_to}`
-        : `${_from} – ${_to}`;
+        : `Benchmark share threshold · ${_data.minModelTokenSharePct || 0}%`;
     }
 
     if (_metric === 'rate') {
@@ -550,6 +572,7 @@ window.QB = window.QB || {};
     const datasets = stack.series.map((s) => ({
       label: s.model,
       data: s.values,
+      borderRadius: 3, maxBarThickness: 48,
       backgroundColor: colorFor(s.model, s.provider, order),
       hoverBackgroundColor: colorFor(s.model, s.provider, order) + 'E6',
     }));
@@ -592,31 +615,96 @@ window.QB = window.QB || {};
     renderProviderLegend(lineDefs);
   }
 
-  // Legende in Stapel-Reihenfolge; Farben identisch zu den Balkensegmenten.
-  function renderLegend(series, order) {
+  function legendButtons(items) {
     const el = document.getElementById('mod-legend');
-    el.innerHTML = series.map((s) => `
-      <div class="mod-legend-item" title="${QB.esc(s.model)}">
-        <span class="mod-legend-swatch" style="background:${colorFor(s.model, s.provider, order)}"></span>${QB.esc(s.model)}
-      </div>`).join('');
+    el.innerHTML = items.map((item, index) => `
+      <button class="mod-legend-item" data-index="${index}" aria-pressed="true" data-tip="${QB.esc(item.label)}">
+        <span class="mod-legend-swatch" style="background:${item.color}"></span>${QB.esc(shortName(item.label))}
+      </button>`).join('');
+    for (const button of el.querySelectorAll('button')) {
+      button.addEventListener('click', () => {
+        const index = Number(button.dataset.index);
+        const visible = !_stackChart.isDatasetVisible(index);
+        _stackChart.setDatasetVisibility(index, visible);
+        _stackChart.update();
+        button.setAttribute('aria-pressed', String(visible));
+      });
+    }
   }
 
-  function renderProviderLegend(lineDefs) {
-    const el = document.getElementById('mod-legend');
-    el.innerHTML = lineDefs.map((l) => `
-      <div class="mod-legend-item" title="${QB.esc(l.label)}">
-        <span class="mod-legend-swatch" style="background:${l.color}"></span>${QB.esc(l.label)}
-      </div>`).join('');
+  function renderLegend(series, order) {
+    legendButtons(series.map(s => ({ label: s.model, color: colorFor(s.model, s.provider, order) })));
   }
+
+  function renderProviderLegend(lines) { legendButtons(lines); }
 
   function renderRibbon(days, granularity) {
     const el = document.getElementById('mod-ribbon');
     const ribbon = calc.providerRibbon(days, _metric, granularity);
     el.innerHTML = ribbon.map((r) => `
-      <div class="mod-ribbon-cell" title="${QB.esc(r.bucket)}: Claude ${(r.claudeShare * 100).toFixed(0)}%">
+      <div class="mod-ribbon-cell" data-tip="${QB.esc(r.bucket)}: Claude ${(r.claudeShare * 100).toFixed(0)}%">
         <div class="mod-ribbon-claude" style="width:${(r.claudeShare * 100).toFixed(1)}%"></div>
         <div class="mod-ribbon-codex" style="width:${((1 - r.claudeShare) * 100).toFixed(1)}%"></div>
       </div>`).join('');
+  }
+
+  let _focusBenchmark;
+  let _focusModel;
+  let _fullTable = false;
+
+  function modelLabel(row) {
+    const logo = row.provider === 'claude' ? 'claude' : row.provider === 'codex' ? 'codex' : '';
+    return `${logo ? `<img src="../../logos/${logo}.png" width="17" height="17" alt="${logo}">` : ''}${QB.esc(shortName(row.model))}`;
+  }
+
+  function renderBenchmarkList(rows, pts, benchmark) {
+    const list = document.getElementById('mod-bench-list');
+    const card = document.getElementById('mod-score');
+    const matches = rows.filter(row => pts.some(p => p.model === row.model && p.provider === row.provider))
+      .sort((a,b) => b.score - a.score || a.effPerMTok - b.effPerMTok);
+    if (!matches.length) {
+      list.innerHTML = '';
+      card.innerHTML = '<h2>Score unavailable</h2><p class="muted">Check the dates, pricing and minimum token share.</p>';
+      return;
+    }
+    const row = matches.find(m => m.model === _focusBenchmark) || matches[0];
+    _focusBenchmark = row.model;
+    card.innerHTML = `<h2 class="mod-model" tabindex="0" data-tip="${QB.esc(row.model)}">${modelLabel(row)}</h2>
+      <div class="mod-index"><b>${row.score}</b> ${QB.esc(benchmarkAxisTitle(benchmark))}</div>
+      <div class="an-track"><i style="width:${clamp(row.score,0,100)}%;background:${QB.providerColor(row.provider)}"></i></div>
+      <div class="qb-row">Effective cost / 1M<b>$${row.effPerMTok.toFixed(2)}</b></div>
+      <div class="qb-row">Tokens<b>${QB.fmtTokens(row.totalTokens)}</b></div>
+      <div class="qb-row">API cost<b>$${row.costUSD.toFixed(2)}</b></div>`;
+    list.innerHTML = `<thead><tr><th>Model</th><th aria-sort="descending">Index ↓</th><th>Tokens</th><th>Cost / 1M</th><th>API cost</th><th>Share</th></tr></thead>
+      <tbody>${matches.map((m,i) => `<tr class="${m === row ? 'selected' : ''}">
+        <td><button class="mod-model" data-select="${i}" aria-pressed="${m === row}" data-tip="${QB.esc(m.model)}">${modelLabel(m)}</button></td>
+        <td>${m.score}</td><td>${QB.fmtTokens(m.totalTokens)}</td><td>$${m.effPerMTok.toFixed(2)}</td>
+        <td>$${m.costUSD.toFixed(2)}</td><td>${m.sharePct.toFixed(1)}%</td></tr>`).join('')}</tbody>`;
+    for (const button of list.querySelectorAll('button')) {
+      button.addEventListener('click', () => {
+        _focusBenchmark = matches[button.dataset.select].model;
+        renderBenchmarkList(rows, pts, benchmark);
+        list.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+      });
+    }
+  }
+
+  function choosePoint(_event, active, chart) {
+    const hit = active.find(a => a.datasetIndex === 0);
+    if (!hit) return;
+    const points = chart.data.datasets[0].pointsMeta;
+    _focusBenchmark = points[hit.index].model;
+    const benchmark = selectedBenchmark();
+    renderBenchmarkList(calc.tableRows(visibleDays(), benchmark.scores), points, benchmark);
+  }
+
+  function renderSelectedModel(row, fmt) {
+    const panel = document.getElementById('mod-selected');
+    panel.hidden = !row;
+    if (!row) return;
+    _focusModel = row.model;
+    panel.innerHTML = `<div class="qb-row"><h2>Selected model · ${QB.esc(shortName(row.model))}</h2><span class="qb-tag">${QB.esc(PROVIDER_LABELS[row.provider] || row.provider)}</span></div>
+      <div class="mod-selected-grid">${COLUMNS.slice(7).map(([key, label]) => `<div><span class="muted">${label}</span><b>${fmt[key](row)}</b></div>`).join('')}</div>`;
   }
 
   function renderScatter(initial) {
@@ -626,6 +714,7 @@ window.QB = window.QB || {};
     const benchmark = selectedBenchmark();
     const rows = calc.tableRows(visibleDays(), benchmark.scores);
     const pts = calc.scatterPoints(rows, _data.minModelTokenSharePct || 0);
+    renderBenchmarkList(rows, pts, benchmark);
 
     // Hinweis statt leerem Graph, wenn im gewählten Fenster/Provider-Filter
     // kein Modell mit Benchmark-Score Kosten verursacht hat.
@@ -688,7 +777,8 @@ window.QB = window.QB || {};
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        animation: { duration: 300 },
+        animation: { duration: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 240 },
+        onClick: choosePoint,
         plugins: {
           legend: { display: false },
           tooltip: {
@@ -711,15 +801,15 @@ window.QB = window.QB || {};
         },
         scales: {
           x: {
-            title: { display: true, text: '$ / MTok (effective)', color: '#708090', font: { size: 9 } },
+            title: { display: true, text: '$ / MTok (effective)', color: '#a4aebe', font: { size: 11 } },
             grid: { color: 'rgba(255,255,255,0.04)' }, border: { display: false },
-            ticks: { color: (ctx) => axisColors.costColor(tickValue(ctx)), font: { family: "'IBM Plex Mono', monospace", size: 9 },
+            ticks: { color: (ctx) => axisColors.costColor(tickValue(ctx)), font: { family: 'DM Sans', size: 11 },
                      callback: (v) => '$' + Number(v).toFixed(1) },
           },
           y: {
-            title: { display: true, text: benchmarkAxisTitle(benchmark), color: '#708090', font: { size: 9 } },
+            title: { display: true, text: benchmarkAxisTitle(benchmark), color: '#a4aebe', font: { size: 11 } },
             grid: { color: 'rgba(255,255,255,0.04)' }, border: { display: false },
-            ticks: { color: (ctx) => axisColors.scoreColor(tickValue(ctx)), font: { family: "'IBM Plex Mono', monospace", size: 9 } },
+            ticks: { color: (ctx) => axisColors.scoreColor(tickValue(ctx)), font: { family: 'DM Sans', size: 11 } },
           },
         },
       },
@@ -745,8 +835,7 @@ window.QB = window.QB || {};
 
   function renderTable() {
     const table = document.getElementById('mod-table');
-    const compact = document.body.classList.contains('view-compact');
-    const cols = compact ? COLUMNS_COMPACT : COLUMNS;
+    const cols = _fullTable ? COLUMNS : COLUMNS.slice(0, 7);
 
     const rows = calc.tableRows(visibleDays(), selectedBenchmark().scores);
     rows.sort((a, b) => {
@@ -759,7 +848,7 @@ window.QB = window.QB || {};
     });
 
     const fmt = {
-      model: (r) => `<span class="mod-dot" style="background:${QB.providerColor(r.provider)}"></span>${QB.esc(r.model)}`,
+      model: r => `<button type="button" class="mod-model" data-tip="${QB.esc(r.model)}">${modelLabel(r)}</button>`,
       inputTokens: (r) => QB.fmtTokens(r.inputTokens),
       outputTokens: (r) => QB.fmtTokens(r.outputTokens),
       cacheReadTokens: (r) => QB.fmtTokens(r.cacheReadTokens),
@@ -771,8 +860,8 @@ window.QB = window.QB || {};
       scorePerDollar: (r) => r.scorePerDollar != null ? r.scorePerDollar.toFixed(1) : '—',
       sharePct: (r) => r.sharePct.toFixed(1) + '%',
       cacheHitRate: (r) => r.cacheHitRate != null ? (r.cacheHitRate * 100).toFixed(0) + '%' : '—',
-      firstUsed: (r) => r.firstUsed,
-      lastUsed: (r) => r.lastUsed,
+      firstUsed: (r) => QB.esc(r.firstUsed),
+      lastUsed: (r) => QB.esc(r.lastUsed),
     };
 
     const totals = rows.reduce((acc, r) => ({
@@ -787,41 +876,44 @@ window.QB = window.QB || {};
     const partial = rows.some(r => r.partialPricing);
     const totalCost = fmt.costUSD({ ...totals, partialPricing: partial });
     const totalRate = !partial && totals.totalTokens > 0 ? '$' + ((totals.costUSD / totals.totalTokens) * 1e6).toFixed(2) : '—';
-    const totalRow = compact
-      ? `<td class="txt">Σ ${rows.length}</td>
-         <td>${QB.fmtTokens(totals.outputTokens)}</td>
-         <td>${totalCost}</td>
-         <td>${totalRate}</td>
-         <td></td>`
-      : `<td class="txt">Σ ${rows.length} models</td>
-         <td>${QB.fmtTokens(totals.inputTokens)}</td><td>${QB.fmtTokens(totals.outputTokens)}</td>
-         <td>${QB.fmtTokens(totals.cacheReadTokens)}</td><td>${QB.fmtTokens(totals.cacheCreationTokens)}</td>
-         <td>${QB.fmtTokens(totals.totalTokens)}</td><td>${totalCost}</td>
-         <td>${totalRate}</td>
-         <td colspan="6"></td>`;
+    const totalRow = `<td class="txt">Total · ${rows.length} models</td>
+      <td>${QB.fmtTokens(totals.inputTokens)}</td><td>${QB.fmtTokens(totals.outputTokens)}</td>
+      <td>${QB.fmtTokens(totals.cacheReadTokens)}</td><td>${QB.fmtTokens(totals.cacheCreationTokens)}</td>
+      <td>${QB.fmtTokens(totals.totalTokens)}</td><td>${totalCost}</td>
+      ${_fullTable ? `<td>${totalRate}</td><td colspan="6"></td>` : ''}`;
+    const selected = rows.find(row => row.model === _focusModel) || rows[0];
+    renderSelectedModel(selected, fmt);
 
     table.innerHTML = `
       ${partial ? '<caption>* Partial pricing. Shares use known costs only.</caption>' : ''}
       <thead><tr>${cols.map(([key, label, cls]) => `
-        <th class="${cls === 'txt' ? 'txt' : ''} ${_sortKey === key ? (_sortDesc ? 'sorted-desc' : 'sorted-asc') : ''}" data-key="${key}">
-          ${label}${_sortKey === key ? '<span class="sort-caret">▾</span>' : ''}
+        <th aria-sort="${_sortKey === key ? (_sortDesc ? 'descending' : 'ascending') : 'none'}" class="${cls === 'txt' ? 'txt' : ''} ${_sortKey === key ? (_sortDesc ? 'sorted-desc' : 'sorted-asc') : ''}" data-key="${key}">
+          <button>${label}${_sortKey === key ? (_sortDesc ? ' ↓' : ' ↑') : ''}</button>
         </th>`).join('')}</tr></thead>
       <tbody>
-        ${rows.map((r) => `<tr>${cols.map(([key, , cls]) =>
+        ${rows.map((r) => `<tr class="${r === selected ? 'selected' : ''}">${cols.map(([key, , cls]) =>
           `<td class="${cls === 'txt' ? 'txt' : ''}">${fmt[key](r)}</td>`).join('')}</tr>`).join('')}
         <tr class="mod-total">${totalRow}</tr>
       </tbody>`;
 
+    table.querySelectorAll('.mod-model').forEach((button, index) => {
+      button.addEventListener('click', () => {
+        table.querySelectorAll('tr.selected').forEach(tr => tr.classList.remove('selected'));
+        button.closest('tr').classList.add('selected');
+        renderSelectedModel(rows[index], fmt);
+      });
+    });
     table.querySelectorAll('th').forEach((th) => th.addEventListener('click', () => {
       const key = th.dataset.key;
       if (_sortKey === key) { _sortDesc = !_sortDesc; } else { _sortKey = key; _sortDesc = true; }
       renderTable();
+      table.querySelector(`[data-key="${key}"] button`)?.focus({ preventScroll: true });
     }));
   }
 
-  const PROVIDER_LABELS = { claude: 'Claude', codex: 'Codex', other: 'Other' };
+  const PROVIDER_LABELS = { all: 'All providers', claude: 'Claude', codex: 'Codex', other: 'Other' };
   // Token-Typ → Akzentfarbe (identisch zur TOKEN-TYPEN-Sektion, visuell verzahnt).
-  const COST_TYPE_COLORS = { input: '#6E8EE8', output: '#52d017', cacheRead: '#56C8D8', cacheCreation: '#E89B6F' };
+  const COST_TYPE_COLORS = { input: '#8da6ff', output: '#ff9771', cacheRead: '#55d4be', cacheCreation: '#b79afa' };
 
   // „Echte Nutzung": je Provider eine Tabelle mit Menge + Kosten je Token-Typ,
   // Gesamtzeile zeigt Total-Tokens, Total-$ und effektiven $/MTok. Backend-exakt:
@@ -829,17 +921,18 @@ window.QB = window.QB || {};
   function renderProviderCosts() {
     const el = document.getElementById('mod-cost-section');
     if (!el) return;
-    const providers = calc.providerCostBreakdown(visibleDays());
+    const days = visibleDays();
+    const providers = calc.providerCostBreakdown(days);
+    if (providers.length > 1) providers.unshift(...calc.providerCostBreakdown(days.map(day => ({ ...day, provider: 'all' }))));
     const withData = providers.filter((p) => p.totalTokens > 0);
     if (withData.length === 0) { el.hidden = true; el.innerHTML = ''; return; }
     el.hidden = false;
-    el.className = 'an-section';
+    el.className = 'qb-panel';
 
     const fmtUSD = (v, partial) => partial && !v ? '—' : '$' + v.toFixed(2);
     const fmtRate = (v) => v != null ? '$' + v.toFixed(2) : '—';
 
     const blocks = withData.map((p) => {
-      const col = QB.providerColor(p.provider);
       const name = QB.esc(PROVIDER_LABELS[p.provider] || p.provider);
       const bodyRows = p.rows.map((r) => `
         <tr>
@@ -850,12 +943,9 @@ window.QB = window.QB || {};
           <td class="mod-cost-perm">${fmtRate(r.perMTok)}</td>
         </tr>`).join('');
       return `
-        <div class="mod-cost-provider" style="--prov-col:${col}">
-          <div class="mod-cost-hd">
-            <span class="mod-cost-name"><span class="mod-cost-dot"></span>${name}</span>
-            <span class="mod-cost-spend">${p.partialPricing ? 'Partial pricing · ' : ''}${fmtUSD(p.totalCostUSD, p.partialPricing)}</span>
-          </div>
-          <table class="mod-cost-table">
+        <div class="mod-cost-provider" data-cost="${QB.esc(p.provider)}" ${p !== withData[0] ? 'hidden' : ''}>
+          <div class="mod-table-scroll"><table class="mod-cost-table" aria-label="Token costs · ${name}">
+            ${p.partialPricing ? '<caption>Partial pricing · Only known costs are included.</caption>' : ''}
             <thead><tr><th>Token type</th><th class="mod-cost-share">Share</th><th>Amount</th><th>Cost</th><th class="mod-cost-perm">$/MTok</th></tr></thead>
             <tbody>
               ${bodyRows}
@@ -867,44 +957,48 @@ window.QB = window.QB || {};
                 <td class="mod-cost-effcell">${fmtRate(p.effPerMTok)}</td>
               </tr>
             </tbody>
-          </table>
+          </table></div>
         </div>`;
     }).join('');
 
     const anyStale = withData.some((p) => !p.hasCostBreakdown && p.totalCostUSD > 0);
 
     el.innerHTML = `
-      <div class="an-section-head">
-        <span class="an-section-title">ACTUAL USAGE · COST BY TOKEN TYPE</span>
+      <div class="qb-row mod-cost-head"><h2>Actual cost by token type <i class="info-icon" tabindex="0" data-tip="Effective cost per million tokens includes cached usage.">i</i></h2>
+        ${withData.length > 1 ? `<div class="qb-segment">${withData.map((p, index) =>
+          `<button class="${index ? '' : 'active'}" aria-pressed="${index === 0}" data-cost-mode="${QB.esc(p.provider)}">${QB.esc(PROVIDER_LABELS[p.provider])}</button>`
+        ).join('')}</div>` : ''}
       </div>
-      <div class="mod-cost-sub">Amount × own $/MTok = cost per type; Total $/MTok = cost per million tokens of actual usage</div>
       ${blocks}
-      ${anyStale ? '<div class="mod-cost-note">Some older days were recorded with a total cost only, so their per-type costs are missing.</div>' : ''}`;
+      ${anyStale ? '<div class="mod-cost-note">Some older days have total costs only. Per-type costs may be incomplete.</div>' : ''}`;
+    for (const button of el.querySelectorAll('[data-cost-mode]')) {
+      button.addEventListener('click', () => {
+        for (const item of el.querySelectorAll('[data-cost-mode]')) {
+          item.classList.toggle('active', item === button);
+          item.setAttribute('aria-pressed', String(item === button));
+        }
+        for (const panel of el.querySelectorAll('[data-cost]')) panel.hidden = panel.dataset.cost !== button.dataset.costMode;
+      });
+    }
   }
 
   const TOKEN_TYPE_META = [
-    { pctKey: 'inputPct',         absKey: 'input',         label: 'Input',   col: '#6E8EE8' },
-    { pctKey: 'outputPct',        absKey: 'output',        label: 'Output',  col: '#52d017' },
-    { pctKey: 'cacheReadPct',     absKey: 'cacheRead',     label: 'Cache R', col: '#56C8D8' },
-    { pctKey: 'cacheCreationPct', absKey: 'cacheCreation', label: 'Cache C', col: '#E89B6F' },
+    ['cacheRead', 'Cache read'], ['input', 'Input'], ['output', 'Output'], ['cacheCreation', 'Cache write'],
   ];
 
   function renderTokenTypes() {
     const el = document.getElementById('mod-tt-section');
-    if (!el) return;
     const b = calc.tokenTypeBreakdown(visibleDays());
-    if (b.total === 0) { el.hidden = true; el.innerHTML = ''; return; }
-    el.hidden = false;
-    el.className = 'an-section';
+    el.className = 'qb-panel';
+    if (!b.total) { el.innerHTML = '<div class="empty">No tokens in this period.</div>'; return; }
     el.innerHTML = `
-      <div class="an-section-head"><span class="an-section-title">TOKEN TYPES</span></div>
+      <div class="qb-row"><h2>Token types</h2><span class="muted">${QB.fmtTokens(b.total)} tokens</span></div>
       <div class="mod-tt-grid">
-        ${TOKEN_TYPE_META.map((t) => `
-          <div class="an-stat-tile mod-tt-tile" style="--tt-col:${t.col}">
-            <div class="an-stat-lbl"><span class="mod-tt-dot"></span>${QB.esc(t.label)}</div>
-            <span class="kv-fill"></span>
-            <div class="an-stat-val">${b[t.pctKey].toFixed(2)}%</div>
-            <div class="mod-tt-abs">${QB.fmtTokens(b[t.absKey])}</div>
+        ${TOKEN_TYPE_META.map(([key, name]) => `
+          <div class="mod-tt-tile" style="--prov:${COST_TYPE_COLORS[key]}">
+            <span><i class="model-dot"></i>${name}</span>
+            <div class="qb-row"><b>${QB.fmtTokens(b[key])}</b><span class="muted">${b[key + 'Pct'].toFixed(2)}%</span></div>
+            <div class="an-track"><i style="width:${b[key + 'Pct']}%"></i></div>
           </div>`).join('')}
       </div>`;
   }

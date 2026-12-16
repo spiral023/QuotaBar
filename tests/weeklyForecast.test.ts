@@ -49,6 +49,20 @@ describe("computeWeeklyForecast", () => {
     weeksOfData: 4,
   };
 
+  it.each([10, 30, 45])("aligns the chart and forecast with %i minutes until reset", minutes => {
+    const reset = NOW.getTime() + minutes * 60_000;
+    const fc = computeWeeklyForecast({
+      weeklyUsedPercent: 99, weeklyResetsAt: new Date(reset).toISOString(),
+      tokensInCurrentWindow: 4_950_000, profile: flatProfile, now: NOW,
+      burnRatePctPerHour: null, pace: null,
+    });
+    const limit = NOW.getTime() + 30 * 60_000;
+    expect(fc.primaryLastsUntilReset).toBe(minutes <= 30);
+    expect(fc.primaryAt).toBe(minutes > 30 ? new Date(limit).toISOString() : null);
+    expect(fc.projection?.at(-1)?.t).toBe(Math.min(reset, limit));
+    expect(fc.projection?.at(-1)?.weeklyPct).toBeCloseTo(Math.min(100, 99 + minutes / 30));
+  });
+
   it("Profil-Prognose: findet den 100%-Schnittpunkt", () => {
     const fc = computeWeeklyForecast({
       weeklyUsedPercent: 50,
@@ -80,6 +94,9 @@ describe("computeWeeklyForecast", () => {
     });
     expect(fc.primaryLastsUntilReset).toBe(true);
     expect(fc.primaryAt).toBeNull();
+    expect(fc.projection?.[0]).toEqual({ t: NOW.getTime(), weeklyPct: 10 });
+    expect(fc.projection?.at(-1)?.weeklyPct).toBeCloseTo(12);
+    expect(fc.projection?.at(-1)?.t).toBe(NOW.getTime() + 24 * 3600_000);
   });
 
   it("fällt auf linear (pace) zurück, wenn das Profil zu dünn ist", () => {

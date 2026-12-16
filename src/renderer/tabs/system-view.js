@@ -9,7 +9,7 @@
 
   function deleteGroupRow(group, appPaths) {
     const size = groupSizeBytes(group.pathIds, appPaths);
-    return `<div class="sys-delete-row" data-delete-group="${QB.esc(group.id)}">
+    return `<button type="button" class="sys-delete-row" aria-pressed="false" data-delete-group="${QB.esc(group.id)}">
       <div class="sys-del-check-box">
         <svg class="sys-del-check-mark" width="10" height="10" viewBox="0 0 10 10" fill="none"
           stroke="var(--green)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -21,7 +21,7 @@
         <div class="sys-del-note">${QB.esc(group.note)}</div>
       </div>
       <div class="sys-del-size">${size > 0 ? fmtBytes(size) : '—'}</div>
-    </div>`;
+    </button>`;
   }
 
   async function openPath(target) {
@@ -35,26 +35,16 @@
 
   function dsRow(label, info) {
     const s = info?.status ?? null;
-    let text, color, meta = '';
-    if (!s) {
-      text = 'Not loaded yet'; color = '#888';
-    } else {
-      if (s.ok && s.source === 'live') { text = 'Downloaded'; color = 'var(--green)'; }
-      else if (s.source === 'offline') { text = 'Offline mode'; color = '#9aa0a6'; }
-      else { text = 'Fallback (download failed)'; color = '#e0a030'; }
-      const detailHtml = s.detail ? `<div class="sys-path-meta-detail">${QB.esc(s.detail)}</div>` : '';
-      const timeLabel = s.ok && s.source === 'live' ? 'last refreshed' : 'last checked';
-      const timeHtml = s.at ? `<div class="sys-path-meta-time">${timeLabel} ${relativeTime(s.at)}</div>` : '';
-      meta = detailHtml + timeHtml;
-    }
+    const [text, badge] = !s ? ['Not loaded yet', ''] : s.ok && s.source === 'live'
+      ? ['Downloaded', 'good'] : s.source === 'offline' ? ['Offline mode', ''] : ['Fallback', 'warn'];
     const openFile = sourceOpenFile(info);
-    const title = s && s.error ? QB.esc(s.error) : (s && s.at ? formatDateTime(s.at) : '');
-    return `<div class="sys-path-row"${title ? ` title="${title}"` : ''}>
-      <div class="sys-path-label"><div class="sys-path-name">${QB.esc(label)}</div></div>
-      <div class="sys-path-value" style="color:${color}">● ${QB.esc(text)}</div>
-      <div class="sys-path-meta">${meta}</div>
+    const meta = [s?.detail, s?.error].filter(Boolean).join(' · ');
+    return `<div class="sys-source">
+      <span>${QB.esc(label)}</span>
+      <span class="qb-tag ${badge}" ${meta ? `data-tip="${QB.esc(meta)}" tabindex="0"` : ''}>${text}</span>
+      <span class="muted">${s?.at ? `${badge === 'good' ? 'Refreshed' : 'Checked'} ${formatDateTime(s.at)}` : '—'}</span>
       <button class="sys-open-btn" ${openFile ? `data-open-path="${QB.esc(openFile.path)}"` : 'disabled'}
-              title="${openFile ? `Open ${QB.esc(openFile.label)}` : 'No local file yet'}" aria-label="Open data source file">
+              data-tip="${openFile ? `Open ${QB.esc(openFile.label)}` : 'No local file yet'}" aria-label="Open data source file">
         ${folderIcon()}
       </button>
     </div>`;
@@ -68,71 +58,58 @@
   }
 
   function dataSourcesPanelHtml(ds) {
-    ds = ds || {};
-    return `<div class="sys-panel">
-      <div class="sys-section-head">
-        <span class="sys-section-title">Pricing &amp; FX data</span>
-      </div>
-      <div class="sys-path-list">
-        ${dsRow('LiteLLM model prices', ds.litellm)}
-        ${dsRow('FX rates (EUR→USD)', ds.fx)}
-      </div>
-      <div class="sys-note">Downloaded = last successful remote refresh. Fallback = refresh failed and cached/built-in data is used. Offline = pricing offline mode.</div>
-    </div>`;
+    return `<section class="qb-panel sys-sources">
+      <h2 tabindex="0" data-tip="Downloaded means the last remote refresh succeeded. Fallback uses cached or built-in prices. Offline mode uses local data.">Pricing &amp; FX data</h2>
+      ${dsRow('LiteLLM model prices', ds?.litellm)}
+      ${dsRow('FX rates · EUR to USD', ds?.fx)}
+    </section>`;
   }
 
   function kpi(label, value, sub) {
-    return `<div class="sys-kpi">
-      <div class="sys-kpi-label">${QB.esc(label)}</div>
-      <div class="sys-kpi-value">${QB.esc(value)}</div>
-      <div class="sys-kpi-sub">${QB.esc(sub)}</div>
+    return `<div class="sys-kpi" tabindex="0" data-tip="${QB.esc(sub)}">
+      <div class="muted">${QB.esc(label)}</div>
+      <strong>${QB.esc(value)}</strong>
     </div>`;
   }
 
   function agentCard(agent) {
-    return `<div class="sys-agent-card">
-      <div class="sys-agent-top">
-        <div class="sys-agent-logo"><img src="${QB.esc(agent.logo)}" alt="" aria-hidden="true" draggable="false"></div>
-        <div class="sys-agent-info">
-          <div class="sys-agent-name">${QB.esc(agent.name)}</div>
-          <div class="sys-agent-vendor">${QB.esc(agent.vendor)}</div>
-        </div>
-        <span class="sys-status ${QB.esc(agent.status)}">${statusLabel(agent.status)}</span>
+    return `<div class="qb-row sys-agent-card">
+      <img class="sys-agent-logo" src="${QB.esc(agent.logo)}" alt="" draggable="false">
+      <div>
+        <b tabindex="0" data-tip="${QB.esc(agent.vendor)} · ${QB.esc(statusLabel(agent.status))}">${QB.esc(agent.name)}</b>
+        <div class="muted">${fmtCount(agent.totals.fileCount)} files · ${fmtBytes(agent.totals.totalBytes)}</div>
       </div>
-      <div class="sys-agent-stats">
-        <div class="sys-mini-stat">
-          <div class="sys-mini-label">Files</div>
-          <div class="sys-mini-value">${fmtCount(agent.totals.fileCount)}</div>
-        </div>
-        <div class="sys-mini-stat">
-          <div class="sys-mini-label">Size</div>
-          <div class="sys-mini-value">${fmtBytes(agent.totals.totalBytes)}</div>
-        </div>
-      </div>
+      <button class="qb-link" data-paths="${QB.esc(agent.id)}">Paths <i class="qb-chevron"></i></button>
     </div>`;
   }
 
-  function categoryCard(category) {
-    return `<div class="sys-cat">
-      <div class="sys-cat-label">${QB.esc(category.label)}</div>
-      <div class="sys-cat-value">${fmtCount(category.fileCount)}</div>
-      <div class="sys-cat-sub">${fmtBytes(category.totalBytes)}</div>
+  function categoryCard(category, peak) {
+    return `<div class="sys-cat" tabindex="0" data-tip="${fmtCount(category.fileCount)} files">
+      <span>${QB.esc(category.label)}</span>
+      <span class="an-track"><i style="width:${100 * category.totalBytes / peak}%"></i></span>
+      <span>${fmtBytes(category.totalBytes)}</span>
     </div>`;
+  }
+
+  function displayPath(path, source) {
+    if (source !== 'default' && source !== 'app') return path;
+    const relative = path.replaceAll('\\', '/');
+    const start = relative.search(/\/(?:\.claude|\.codex|\.config\/claude|\.quotabar-win)(?:\/|$)/i);
+    return start < 0 ? path : '~' + relative.slice(start);
   }
 
   function pathRow(item, owner) {
-    const exists = item.exists;
-    const meta = exists ? `${fmtCount(item.fileCount)} · ${fmtBytes(item.totalBytes)}` : 'not found';
-    const title = `${owner} · ${item.label}`;
+    const meta = item.exists ? fmtBytes(item.totalBytes) : 'Not found';
+    const title = [item.path, owner, categoryLabel(item.category), item.source, item.active ? 'active' : '', `${fmtCount(item.fileCount)} files`].filter(Boolean).join(' · ');
+    const label = /[\\/]archived_sessions$/i.test(item.path) ? 'Archived sessions' : item.label;
     return `<div class="sys-path-row">
-      <div class="sys-path-label">
-        <div class="sys-path-name" title="${QB.esc(title)}">${QB.esc(item.label)}</div>
-        <div class="sys-path-kind">${QB.esc(owner)} · ${QB.esc(categoryLabel(item.category))}</div>
+      <div class="sys-path-label" tabindex="0" data-tip="${QB.esc(title)}">
+        <b>${QB.esc(label)}</b>
+        <div class="sys-path-value muted">${QB.esc(displayPath(item.path,owner === 'QuotaBar' ? 'app' : item.source))}</div>
       </div>
-      <div class="sys-path-value" title="${QB.esc(item.path)}">${QB.esc(item.path)}</div>
-      <div class="sys-path-meta">${QB.esc(meta)}</div>
+      <span class="muted">${QB.esc(meta)}</span>
       <button class="sys-open-btn" ${item.openPath ? `data-open-path="${QB.esc(item.openPath)}"` : 'disabled'}
-              title="${item.openPath ? 'Open in Explorer' : 'Path not found'}" aria-label="Open in Explorer">
+              data-tip="${item.openPath ? 'Open in Explorer' : 'Path not found'}" aria-label="Open ${QB.esc(label)} in Explorer">
         ${folderIcon()}
       </button>
     </div>`;
@@ -272,5 +249,5 @@
     </svg>`;
   }
 
-  QB.systemView = { kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, folderIcon, fmtSeconds, fmtOptionalSeconds, uniqueStrings, newestDate, formatDateTime, relativeTime, githubIcon, refreshIcon, warnIcon, trashIcon, plusIcon, saveIcon, deleteGroupRow, groupSizeBytes, dataSourcesPanelHtml };
+  QB.systemView = { displayPath, statusLabel, kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, folderIcon, fmtSeconds, fmtOptionalSeconds, uniqueStrings, newestDate, formatDateTime, relativeTime, githubIcon, refreshIcon, warnIcon, trashIcon, plusIcon, saveIcon, deleteGroupRow, groupSizeBytes, dataSourcesPanelHtml };
 })();

@@ -22,6 +22,19 @@ describe("makeFxLookup", () => {
 });
 
 describe("FxFetcher", () => {
+  it("previews cached plan conversions without fetching rates", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "qb-fx-"));
+    const cachePath = path.join(tmp, "fx.json");
+    try {
+      await fs.writeFile(cachePath, JSON.stringify({ EURUSD: { "2026-03-06": 1.15 } }), "utf8");
+      const fetcher = new FxFetcher(false, cachePath);
+      await expect(fetcher.cachedRate("EURUSD", "2026-03-06")).resolves.toEqual({ value: 1.15, estimated: false });
+      await expect(fetcher.cachedRate("EURUSD", "2026-03-09")).resolves.toEqual({ value: 1.15, estimated: true });
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("checks business days by local day keys, not UTC rollover boundaries", async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "qb-fx-"));
     const cachePath = path.join(tmp, "fx.json");

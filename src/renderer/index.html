@@ -11,6 +11,7 @@
   <script src="shared/ipc.js"></script>
   <script src="shared/format.js"></script>
   <script src="shared/dates.js"></script>
+  <script src="shared/sections.js"></script>
   <script src="shared/filter-bar.js"></script>
   <script src="shared/tooltip.js"></script>
   <script src="shared/colors.js"></script>
@@ -37,16 +38,15 @@
   <!-- ── Title Bar ──────────────────────────────────────── -->
   <div class="titlebar">
     <div class="titlebar-logo">
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
-        <path d="M9 1L17 9L9 17L1 9Z" fill="#52d017" opacity="0.85"/>
-        <path d="M9 4.5L13.5 9L9 13.5L4.5 9Z" fill="#07090d"/>
-        <path d="M9 7L11 9L9 11L7 9Z" fill="#52d017" opacity="0.65"/>
+      <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+        <path d="M11 2L20 11L11 20L2 11Z" stroke="currentColor" stroke-width="3"/>
+        <path d="M11 8L14 11L11 14L8 11Z" fill="currentColor"/>
       </svg>
       <span class="logo-name">QuotaBar</span>
-      <span class="logo-version" id="titlebar-version" aria-label="App version"></span>
     </div>
+    <div class="title-status"><span class="status-dot"></span><span id="header-ts">Waiting for data</span></div>
     <div class="titlebar-btns">
-      <button class="tbtn" id="btn-refresh" title="Refresh now">
+      <button class="tbtn" id="btn-refresh" aria-label="Refresh now" data-tip="Refresh now">
         <svg class="icon-r" width="14" height="14" viewBox="0 0 14 14" fill="none"
              stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
           <path d="M1.5 7a5.5 5.5 0 0 1 9.9-3.3"/>
@@ -55,7 +55,7 @@
           <path d="M3 11.8 1 10l2-1.8"/>
         </svg>
       </button>
-      <button class="tbtn" id="btn-pin" title="Keep window open">
+      <button class="tbtn" id="btn-pin" aria-label="Keep window open" data-tip="Keep window open">
         <svg width="13" height="13" viewBox="0 0 13 13" fill="none"
              stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <line x1="6.5" y1="8.5" x2="6.5" y2="12"/>
@@ -63,7 +63,7 @@
           <path d="M4.5 8.5V5.5L3 3.5V2h7v1.5L8.5 5.5v3"/>
         </svg>
       </button>
-      <button class="tbtn" id="btn-view-switch" title="Switch view">
+      <button class="tbtn" id="btn-view-switch" aria-label="Switch view" data-tip="Switch view">
         <svg width="13" height="13" viewBox="0 0 13 13" fill="none"
              stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <rect x="1" y="1" width="5" height="5" rx="1"/>
@@ -72,7 +72,7 @@
           <rect x="7" y="7" width="5" height="5" rx="1"/>
         </svg>
       </button>
-      <button class="tbtn" id="btn-close" title="Close">
+      <button class="tbtn" id="btn-close" aria-label="Close" data-tip="Close">
         <svg width="11" height="11" viewBox="0 0 11 11" fill="none"
              stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
           <line x1="1" y1="1" x2="10" y2="10"/>
@@ -83,7 +83,7 @@
   </div>
 
   <!-- ── Tab Navigation ────────────────────────────────── -->
-  <nav class="tab-nav">
+  <nav class="tab-nav" aria-label="Main views">
     <button class="tab-btn active" id="tab-live" data-tab="live" data-idx="0">
       <svg class="tab-icon" width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
         <polyline points="1,6.5 3,6.5 4.5,3 6,10 7.5,4.5 8.5,8 10,8 12,6.5"/>
@@ -151,51 +151,52 @@
 
   <!-- ── Dashboard View ─────────────────────────────────── -->
   <div class="view" id="view-dashboard">
+    <div id="live-head" class="view-head"><h1>Usage limits</h1></div>
     <div class="content" id="content">
-      <div class="empty">
-        <div class="spinner"></div>
-        <span>Loading…</span>
-      </div>
+      <div class="empty"><div class="spinner"></div><span>Loading…</span></div>
     </div>
-    <!-- Rechtes Panel (nur Dashboard-Modus) -->
-    <div id="right-panel">
-      <div class="rp-section">
-        <div class="rp-section-title">Quick Stats<span class="cw-dot"></span></div>
-        <div class="qs-grid" id="qs-grid">
-          <div class="qs-tile"><div class="qs-tile-lbl"><span id="qs-api-cost-lbl">API Eq.</span><i id="qs-api-cost-tip" class="info-icon tip-right tip-below" data-tip="Projected API cost for the selected window.">i</i></div><div class="qs-tile-val" id="qs-api-cost">—</div></div>
-          <div class="qs-tile"><div class="qs-tile-lbl">Sub ROI<i class="info-icon tip-below" data-tip="API cost ÷ proportional subscription price for the selected window.&#10;&#10;1× = cost equals the subscription. 10× = API would be 10× more expensive than the subscription.">i</i></div><div class="qs-tile-val" id="qs-roi">—</div></div>
-          <div class="qs-tile"><div class="qs-tile-lbl">Active days</div><div class="qs-tile-val" id="qs-active-days">—</div></div>
-          <div class="qs-tile"><div class="qs-tile-lbl">Avg session</div><div class="qs-tile-val" id="qs-session">—</div></div>
+    <div id="live-notices" class="qb-pair"></div>
+
+    <section class="insights-panel" id="insights-panel">
+      <button class="qb-row" id="insights-toggle" aria-expanded="false" aria-controls="insights-body">
+        <strong>Insights</strong><span class="muted" id="ins-sparkline-label">7-day cost</span><i class="qb-chevron"></i>
+      </button>
+      <div class="insights-body" id="insights-body">
+        <div>
+          <div class="insights-row1" id="ins-cost-roi" tabindex="0">—</div>
+          <div class="insights-row2" id="ins-days-session">—</div>
         </div>
+        <button id="ins-sparkline" aria-controls="right-panel" aria-expanded="false">
+          <span id="ins-plot" aria-hidden="true"></span>
+          <span>Quick stats <i class="qb-chevron down"></i></span>
+        </button>
       </div>
-      <div class="rp-section">
-        <div class="rp-section-title">Top Models<span class="cw-dot"></span></div>
-        <table class="top-models-table" id="top-models-table">
-          <thead><tr><th>Model</th><th>Cost</th><th>%</th></tr></thead>
-          <tbody id="top-models-body"><tr><td colspan="3" style="color:var(--t400);text-align:center">Loading…</td></tr></tbody>
-        </table>
-      </div>
-      <div class="rp-section">
-        <div class="rp-section-title">Cost Window</div>
-        <div class="pill-grid-3" id="window-pill-grid">
+    </section>
+    <div id="right-panel">
+      <div class="stats-head qb-row">
+        <h2>Quick stats</h2>
+        <div class="qb-segment" id="window-pill-grid" role="group" aria-label="Cost window">
           <button class="pill" data-win="7d">7 days</button>
           <button class="pill active" data-win="30d">30 days</button>
           <button class="pill" data-win="all">All time</button>
         </div>
       </div>
-    </div>
-  </div>
-
-  <!-- Compact Insights (nur Compact-Modus) -->
-  <div class="insights-panel" id="insights-panel">
-    <div class="insights-toggle" id="insights-toggle">
-      INSIGHTS <span class="insights-toggle-icon">∨</span>
-    </div>
-    <div class="insights-body">
-      <div class="insights-row1" id="ins-cost-roi">—</div>
-      <div class="insights-row2" id="ins-days-session">—</div>
-      <div class="insights-sparkline" id="ins-sparkline"></div>
-      <div class="sparkline-label" id="ins-sparkline-label">7-day cost</div>
+      <div class="qb-panel rp-section">
+        <div class="qs-grid" id="qs-grid">
+          <div class="qs-tile"><div class="qs-tile-lbl"><span id="qs-api-cost-lbl">API equivalent</span><i id="qs-api-cost-tip" class="info-icon" tabindex="0" data-tip="Projected API cost for the selected window.">i</i></div><div class="qs-tile-val" id="qs-api-cost">—</div></div>
+          <div class="qs-tile"><div class="qs-tile-lbl">Sub ROI<i class="info-icon" tabindex="0" data-tip="API cost ÷ proportional subscription price for the selected window.&#10;&#10;1× = cost equals the subscription. 10× = API would be 10× more expensive than the subscription.">i</i></div><div class="qs-tile-val" id="qs-roi">—</div></div>
+          <div class="qs-tile"><div class="qs-tile-lbl">Active days</div><div class="qs-tile-val" id="qs-active-days">—</div></div>
+          <div class="qs-tile"><div class="qs-tile-lbl">Avg session</div><div class="qs-tile-val" id="qs-session">—</div></div>
+        </div>
+        <div id="qs-sparkline"></div>
+      </div>
+      <div class="qb-panel rp-section models-summary">
+        <div class="qb-row"><h2>Top models</h2><span class="muted">Cost / share</span></div>
+        <table class="top-models-table" id="top-models-table" aria-label="Top models by API cost">
+          <thead class="sr-only"><tr><th>Model</th><th>Cost</th><th>%</th></tr></thead>
+          <tbody id="top-models-body"><tr><td colspan="3">Loading…</td></tr></tbody>
+        </table>
+      </div>
     </div>
   </div>
 
@@ -244,83 +245,58 @@
   <!-- ── Settings View ──────────────────────────────────── -->
   <div class="view" id="view-settings" hidden>
     <div class="settings-wrap">
-      <div class="s-section">
-        <div class="s-section-title">Refresh Interval</div>
-        <div class="pill-grid" id="pill-grid">
-          <button class="pill" data-val="30">30s</button>
-          <button class="pill active" data-val="60">1m</button>
-          <button class="pill" data-val="120">2m</button>
-          <button class="pill" data-val="300">5m</button>
-        </div>
-      </div>
-
-      <div class="s-section">
-        <div class="s-section-title">Options</div>
-        <div class="toggle-row">
-          <span class="toggle-label">Pricing Offline Mode</span>
-          <label class="tgl">
-            <input type="checkbox" id="tog-offline">
-            <span class="tgl-track"></span>
-          </label>
-        </div>
-        <div class="toggle-row">
-          <span class="toggle-label">Anonymize email addresses</span>
-          <label class="tgl">
-            <input type="checkbox" id="tog-anonymize">
-            <span class="tgl-track"></span>
-          </label>
-        </div>
-      </div>
-
-      <div class="s-section">
-        <div class="s-section-title">Models</div>
-        <div class="cost-rows">
-          <div class="cost-row">
-            <span class="cost-label">Minimum token share</span>
-            <div class="cost-wrap">
-              <input type="number" class="cost-field" id="inp-min-share" min="0" max="100" step="1" inputmode="decimal">
-              <span class="cost-sym">%</span>
-            </div>
+      <div class="view-head"><h1>Settings</h1><button class="qb-btn" id="btn-back"><i class="qb-chevron back"></i><span id="settings-return">Back to Live</span></button></div>
+      <div class="qb-pair">
+        <section class="qb-panel">
+          <h2>Refresh interval</h2>
+          <div class="qb-segment" id="pill-grid" role="group" aria-label="Refresh interval">
+            <button class="pill" data-val="30">30s</button>
+            <button class="pill active" data-val="60">1 min</button>
+            <button class="pill" data-val="120">2 min</button>
+            <button class="pill" data-val="300">5 min</button>
           </div>
-        </div>
-        <div class="s-hint">Models below this token share are hidden in "Cost/Performance" and "Cost vs. Intelligence" to prevent rarely used models from skewing the ranking. 0 % = off.</div>
-      </div>
-
-      <div class="s-section">
-        <div class="s-section-title">Network / Proxy</div>
-        <div class="pill-grid" id="proxy-mode-grid">
-          <button class="pill active" data-proxy="auto">Auto</button>
-          <button class="pill" data-proxy="manual">Manual</button>
-          <button class="pill" data-proxy="off">Off</button>
-        </div>
-        <div class="cost-rows" id="proxy-url-row" style="margin-top:8px">
-          <div class="cost-row">
-            <span class="cost-label">Proxy URL</span>
-            <div class="cost-wrap">
-              <input type="text" class="cost-field" id="inp-proxy-url" placeholder="http://127.0.0.1:3128" style="width:auto;min-width:170px;text-align:left">
-            </div>
+          <p>Interval changes take effect after restart.</p>
+          <h2>Options</h2>
+          <label class="s-row">Pricing offline mode<input type="checkbox" class="qb-switch" id="tog-offline"></label>
+          <label class="s-row">Anonymize email addresses<input type="checkbox" class="qb-switch" id="tog-anonymize"></label>
+          <h2>Models</h2>
+          <label class="s-row">Minimum token share
+            <span class="qb-field"><input type="number" id="inp-min-share" min="0" max="100" step="1" inputmode="decimal">%</span>
+          </label>
+          <p>Exclude smaller models from cost and benchmark rankings. Set to 0% to include all models.</p>
+        </section>
+        <section class="qb-panel">
+          <h2>Network &amp; proxy</h2>
+          <div class="qb-segment" id="proxy-mode-grid" role="group" aria-label="Proxy mode">
+            <button class="pill active" data-proxy="auto">Auto</button>
+            <button class="pill" data-proxy="manual">Manual</button>
+            <button class="pill" data-proxy="off">Off</button>
           </div>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
-          <button class="pill" id="btn-proxy-test" style="flex:0 0 auto">Test connection</button>
-          <span id="proxy-test-result" class="s-hint" style="margin:0"></span>
-        </div>
-        <div class="s-hint">For corporate networks where the live API is only reachable through a proxy. <b>Auto</b> uses the HTTPS_PROXY variable or a local proxy on 127.0.0.1:3128 (e.g. Px) when reachable; <b>Manual</b> forces a specific proxy; <b>Off</b> always connects directly. Uses the system certificate store, so TLS-inspecting proxies work. Changes apply immediately.</div>
+          <label id="proxy-url-row">Proxy URL
+            <input type="text" class="qb-field" id="inp-proxy-url" placeholder="http://127.0.0.1:3128" autocomplete="off" spellcheck="false">
+          </label>
+          <div class="s-test qb-row">
+            <button class="qb-btn" id="btn-proxy-test">Test connection</button>
+            <span id="proxy-test-result" role="status"></span>
+          </div>
+          <div class="qb-notice">Auto checks HTTPS_PROXY and the local proxy on 127.0.0.1:3128. Manual uses the specified URL. Off connects directly.</div>
+          <p>QuotaBar uses the system certificate store. Network changes apply immediately after saving.</p>
+        </section>
       </div>
-
-      <button class="save-btn" id="btn-save">Save Settings</button>
-      <div class="save-note">Refresh interval changes take effect on restart</div>
+      <div class="s-save qb-row"><span class="muted">Applies to this Windows profile.</span><button class="qb-btn primary" id="btn-save">Save settings</button></div>
     </div>
   </div>
 
   <!-- ── Footer ─────────────────────────────────────────── -->
   <div class="footer">
     <div class="footer-status">
-      <div class="footer-dot" id="footer-dot"></div>
+      <div class="status-dot" id="footer-dot"></div>
       <span class="footer-ts" id="footer-ts">—</span>
     </div>
     <div class="footer-btns">
-      <button class="tbtn" id="btn-settings" title="Settings">
+      <span class="logo-version">QuotaBar <span id="titlebar-version" aria-label="App version"></span></span>
+      <button id="open-dashboard">Open dashboard <span aria-hidden="true">→</span></button>
+      <button class="tbtn" id="btn-settings" aria-label="Settings" data-tip="Settings">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"/>

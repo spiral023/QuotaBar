@@ -1,4 +1,4 @@
-/* Notifications / Alerts tab: status header, rules accordion, history, sticky save bar */
+/* Notification rules and history */
 
 window.QB = window.QB || {};
 
@@ -19,55 +19,55 @@ const sevColor = sev => SEV_COLOR[sev] ?? 'var(--t300)';
 // Rule definitions, including severity for the accent bar.
 const RULE_GROUPS = [
   {
-    label: 'Quota Window',
+    label: 'Quota window',
     rules: [
-      { id: 'confirmedReset',  sev: 'info',     label: 'Confirmed Reset',    tooltip: 'Quota was reset at the expected time – a new cycle has started.' },
-      { id: 'unexpectedReset', sev: 'watch',    label: 'Unexpected Reset',   tooltip: 'A reset outside the normal cycle was detected, e.g. after a plan change.' },
-      { id: 'resetSoon',       sev: 'info',     label: 'Reset Soon',         tooltip: 'Quota will reset soon.',
+      { id: 'confirmedReset',  sev: 'info',     label: 'Confirmed reset',    tooltip: 'Quota was reset at the expected time – a new cycle has started.' },
+      { id: 'unexpectedReset', sev: 'watch',    label: 'Unexpected reset',   tooltip: 'A reset outside the normal cycle was detected, e.g. after a plan change.' },
+      { id: 'resetSoon',       sev: 'info',     label: 'Reset soon',         tooltip: 'Quota will reset soon.',
         extras: [{ key: 'minutesBeforeReset', label: 'Min. before reset', type: 'number', min: 1, max: 120 }] },
-      { id: 'highUsage',       sev: 'warning',  label: 'High Usage',         tooltip: 'A high usage threshold has been exceeded.',
+      { id: 'highUsage',       sev: 'warning',  label: 'High usage',         tooltip: 'A high usage threshold has been exceeded.',
         extras: [{ key: 'thresholdPercent', label: 'Threshold %', type: 'number', min: 50, max: 99 }] },
-      { id: 'criticalUsage',   sev: 'critical', label: 'Critical Usage',     tooltip: 'Critical threshold reached – quota will be exhausted soon.',
+      { id: 'criticalUsage',   sev: 'critical', label: 'Critical usage',     tooltip: 'Critical threshold reached – quota will be exhausted soon.',
         extras: [{ key: 'thresholdPercent', label: 'Threshold %', type: 'number', min: 50, max: 99 }] },
     ],
   },
   {
-    label: 'Pace & Forecast',
+    label: 'Pace & forecast',
     rules: [
-      { id: 'projectedDepletion', sev: 'warning', label: 'Depletion Before Reset', tooltip: 'At the current pace, the quota will run out before the next reset.' },
-      { id: 'farAhead',           sev: 'watch',   label: 'Much Too Fast',          tooltip: 'Consumption rate is significantly above the planned daily average.',
-        extras: [{ key: 'minDeltaPercent', label: 'Min. Delta %', type: 'number', min: 5, max: 50 }] },
-      { id: 'farBehind',          sev: 'info',    label: 'Much Too Slow',          tooltip: 'Significantly less usage than possible. Plenty of quota remaining.',
-        extras: [{ key: 'minDeltaPercent', label: 'Min. Delta %', type: 'number', min: 5, max: 50 }] },
+      { id: 'projectedDepletion', sev: 'warning', label: 'Depletion before reset', tooltip: 'At the current pace, the quota will run out before the next reset.' },
+      { id: 'farAhead',           sev: 'watch',   label: 'Much too fast',          tooltip: 'Consumption rate is significantly above the planned daily average.',
+        extras: [{ key: 'minDeltaPercent', label: 'Min. delta %', type: 'number', min: 5, max: 50 }] },
+      { id: 'farBehind',          sev: 'info',    label: 'Much too slow',          tooltip: 'Significantly less usage than possible. Plenty of quota remaining.',
+        extras: [{ key: 'minDeltaPercent', label: 'Min. delta %', type: 'number', min: 5, max: 50 }] },
     ],
   },
   {
     // Phase 3 — history-based rules. These have config shape but no engine
     // implementation yet, so they render as disabled "Soon" cards (pending: true)
     // instead of toggles that would do nothing when enabled.
-    label: 'Historical Usage',
+    label: 'Historical usage',
     rules: [
-      { id: 'freshQuotaWorkWindow',     sev: 'info',    label: 'Fresh Quota (Work Hours)',  pending: true, tooltip: 'A fresh work window is available after a reset.' },
-      { id: 'quotaIdleAfterReset',      sev: 'info',    label: 'Quota Idle',                pending: true, tooltip: 'Quota was reset but no activity detected.' },
-      { id: 'weeklyReserveOpportunity', sev: 'info',    label: 'Weekly Reserve',            pending: true, tooltip: 'Weekly remaining budget can still be used before the cycle ends.' },
-      { id: 'rolling5hOutputSpike',     sev: 'watch',   label: 'Output Token Spike (5h)',   pending: true, tooltip: 'Unusually high output token surge in the rolling 5h window.' },
-      { id: 'rolling5hProxyLimit',      sev: 'warning', label: 'Proxy Limit (5h)',          pending: true, tooltip: 'Output token proxy threshold reached in the 5h window.' },
-      { id: 'burnRateSpike',            sev: 'warning', label: 'Burn Rate Unusually High',  pending: true, tooltip: 'Token consumption rate per hour is unusually high.' },
+      { id: 'freshQuotaWorkWindow',     sev: 'info',    label: 'Fresh quota (work hours)',  pending: true, tooltip: 'A fresh work window is available after a reset.' },
+      { id: 'quotaIdleAfterReset',      sev: 'info',    label: 'Quota idle',                pending: true, tooltip: 'Quota was reset but no activity detected.' },
+      { id: 'weeklyReserveOpportunity', sev: 'info',    label: 'Weekly reserve',            pending: true, tooltip: 'Weekly remaining budget can still be used before the cycle ends.' },
+      { id: 'rolling5hOutputSpike',     sev: 'watch',   label: 'Output token spike (5h)',   pending: true, tooltip: 'Unusually high output token surge in the rolling 5h window.' },
+      { id: 'rolling5hProxyLimit',      sev: 'warning', label: 'Proxy limit (5h)',          pending: true, tooltip: 'Output token proxy threshold reached in the 5h window.' },
+      { id: 'burnRateSpike',            sev: 'warning', label: 'Burn rate unusually high',  pending: true, tooltip: 'Token consumption rate per hour is unusually high.' },
     ],
   },
   {
-    label: 'Cost Efficiency',
+    label: 'Cost efficiency',
     rules: [
-      { id: 'missingPlan',       sev: 'info',    label: 'Missing Plan',             tooltip: 'Local provider usage data exists, but no active subscription plan is configured for ROI calculation.' },
-      { id: 'cacheHitDrop',        sev: 'watch',   label: 'Cache Hit Rate Dropped',  pending: true, tooltip: 'Prompt cache hit rate has dropped. Higher costs possible.' },
-      { id: 'expensiveModelShare', sev: 'watch',   label: 'Expensive Models (Spike)', pending: true, tooltip: 'Sudden spike in expensive model usage (e.g. Opus).' },
-      { id: 'roiMilestone',        sev: 'info',    label: 'ROI Milestone',            pending: true, tooltip: 'An ROI milestone was reached based on usage patterns.' },
+      { id: 'missingPlan',       sev: 'info',    label: 'Missing plan',             tooltip: 'Local provider usage data exists, but no active subscription plan is configured for ROI calculation.' },
+      { id: 'cacheHitDrop',        sev: 'watch',   label: 'Cache hit rate dropped',  pending: true, tooltip: 'Prompt cache hit rate has dropped. Higher costs possible.' },
+      { id: 'expensiveModelShare', sev: 'watch',   label: 'Expensive models (spike)', pending: true, tooltip: 'Sudden spike in expensive model usage (e.g. Opus).' },
+      { id: 'roiMilestone',        sev: 'info',    label: 'ROI milestone',            pending: true, tooltip: 'An ROI milestone was reached based on usage patterns.' },
     ],
   },
   {
-    label: 'Data Quality',
+    label: 'Data quality',
     rules: [
-      { id: 'providerDataHealth', sev: 'watch', label: 'Data Stale / Restored', tooltip: 'API data has not been updated for a while or is available again.',
+      { id: 'providerDataHealth', sev: 'watch', label: 'Data stale / restored', tooltip: 'API data has not been updated for a while or is available again.',
         extras: [{ key: 'staleMinutes', label: 'Minutes until alert', type: 'number', min: 1, max: 60 }] },
     ],
   },
@@ -78,339 +78,261 @@ const ALL_RULES = RULE_GROUPS.flatMap(g => g.rules);
 // (Phase 3) rules are shown as disabled and cannot be enabled.
 const RULE_COUNT = ALL_RULES.filter(r => !r.pending).length;
 
-// Module state for dirty tracking and header text.
 let initialSnapshot = '';
 let lastFiredText = '';
+let groupIndex = 0;
+let savedRules = {};
+let loadId = 0;
+let dirty = false;
+let saving = false;
+let currentView = 'rules';
 
-QB.renderNotifications = async function () {
+QB.renderNotifications = async function (section, discard = false) {
   const wrap = document.getElementById('notifications-content');
   if (!wrap) return;
-  wrap.innerHTML = '<div class="empty"><div class="spinner"></div><span>Loading…</span></div>';
-
+  if (section === 'history' || section === 'rules') currentView = section;
+  if (!discard && (dirty || saving)) {
+    selectView(wrap, currentView);
+    void loadNotificationHistory(wrap);
+    return;
+  }
+  const id = ++loadId;
   let settings;
+  if (!discard) wrap.innerHTML = '<div class="empty"><div class="spinner"></div><span>Loading…</span></div>';
   try {
     settings = await QB.ipc.invoke('settings:get');
   } catch {
-    wrap.innerHTML = '<div class="empty"><span>Failed to load settings.</span></div>';
+    if (loadId !== id) return;
+    if (discard) wrap.querySelector('#notif-savebar-text').textContent = 'Could not reload settings.';
+    else wrap.innerHTML = '<div class="empty"><span>Failed to load settings.</span></div>';
     return;
   }
-
+  if (loadId !== id) return;
   const ns = settings.notifications ?? {};
-  const rules = ns.rules ?? {};
-
+  savedRules = ns.rules ?? {};
   lastFiredText = '';
-  wrap.innerHTML = buildNotificationsHTML(ns, rules);
+  wrap.innerHTML = buildNotificationsHTML(ns);
   bindNotificationsEvents(wrap);
-
+  selectGroup(wrap, groupIndex);
+  selectView(wrap, currentView);
   initialSnapshot = JSON.stringify(collectPayload(wrap));
   refreshCounts(wrap);
   updateSaveBar(wrap);
-
-  loadNotificationHistory(wrap, rules);
+  void loadNotificationHistory(wrap);
 };
 
-// Build HTML.
+function toggle(id, checked, name, extra = '') {
+  return `<input type="checkbox" class="qb-switch ${id ? '' : 'notif-rule-toggle'}" ${id ? `id="${id}"` : ''}
+    aria-label="${name}" ${checked ? 'checked' : ''} ${extra}>`;
+}
 
-function buildNotificationsHTML(ns, rules) {
-  const enabled = ns.enabled ?? false;
+function buildNotificationsHTML(ns) {
+  const labels = ['Global settings', ...RULE_GROUPS.map(g => g.label)];
   return `
-    <div class="notif-head">
-      <div class="notif-head-top">
-        <div class="notif-head-titles">
-          <div class="notif-head-title">
-            Notifications
-            <span class="notif-paused-badge">Paused</span>
-          </div>
-          <div class="notif-head-sub" id="notif-status-sub">—</div>
-        </div>
-        <label class="notif-master-wrap tgl" title="Enable all notifications">
-          <input type="checkbox" id="notif-master" ${enabled ? 'checked' : ''}>
-          <span class="tgl-track"></span>
-        </label>
+    <div class="view-head notif-head">
+      <h1>Notifications</h1>
+      <label class="qb-row notif-master-wrap"><span>Enable alerts</span>${toggle('notif-master', ns.enabled, 'Enable alerts')}</label>
+      <div class="qb-segment notif-segment" role="group" aria-label="Notification views">
+        <button class="notif-seg-btn" data-seg="rules">Rules</button>
+        <button class="notif-seg-btn" data-seg="history">History</button>
       </div>
-
-      <div class="notif-segment" data-active="rules">
-        <span class="notif-segment-thumb"></span>
-        <button class="notif-seg-btn active" data-seg="rules">
-          Rules <span class="notif-seg-count" id="notif-seg-rules">0</span>
-        </button>
-        <button class="notif-seg-btn" data-seg="history">
-          History <span class="notif-seg-count" id="notif-seg-history">0</span>
-        </button>
-      </div>
+      <span class="muted" id="notif-status-sub"></span>
     </div>
 
-    <div class="notif-body">
-      <div class="notif-view" data-view="rules">
+    <div class="notif-view" data-view="rules">
+      <nav class="qb-panel notif-rail" aria-label="Rule categories">
+        ${labels.map((label, i) => `<button class="qb-row" data-category="${i-1}">
+          ${label}<span class="notif-group-count"></span><i class="qb-chevron"></i>
+        </button>`).join('')}
+        <div class="muted">Changes apply after saving.</div>
+        <div id="notif-count" class="muted"></div>
+      </nav>
+      <div class="qb-panel notif-config">
+        <select id="notif-category" class="qb-field" aria-label="Rule category">
+          ${labels.map((label, i) => `<option value="${i-1}">${label}</option>`).join('')}
+        </select>
         ${buildGlobalPanel(ns)}
-        ${buildRuleGroups(rules)}
-      </div>
-      <div class="notif-view" data-view="history" hidden>
-        <div id="notif-history-list"><div class="empty" style="padding:24px 0"><span>Loading…</span></div></div>
+        ${RULE_GROUPS.map(buildRuleGroup).join('')}
       </div>
     </div>
-
-    <div class="notif-savebar" id="notif-savebar">
-      <div class="notif-savebar-info">
-        <span class="notif-savebar-dot"></span>
-        <span id="notif-savebar-text">No changes</span>
-      </div>
-      <button class="notif-btn notif-btn-ghost" id="notif-discard-btn">Discard</button>
-      <button class="notif-btn notif-btn-save" id="notif-save-btn">Save</button>
-    </div>
-  `;
+    <section class="notif-view qb-panel" data-view="history" hidden>
+      <div class="qb-row"><h2>Notification history</h2><span class="muted" id="notif-seg-history"></span></div>
+      <div id="notif-history-list"><div class="empty">Loading…</div></div>
+    </section>
+    <div class="qb-row notif-savebar" id="notif-savebar">
+      <span id="notif-savebar-text" role="status" class="muted"></span>
+      <button class="qb-btn" id="notif-discard-btn">Discard</button>
+      <button class="qb-btn primary" id="notif-save-btn">Save changes</button>
+    </div>`;
 }
 
 function buildGlobalPanel(ns) {
-  const quietOn = ns.quietHours?.enabled ?? false;
+  const quiet = ns.quietHours ?? {};
   const gap = ns.minimumGapMinutes ?? 0;
+  const gaps = [...new Set([0,5,15,30,gap])].sort((a,b) => a-b);
   return `
-    <div class="notif-panel" id="notif-global-panel">
-      <button class="notif-collap-head" data-collap>
-        ${chevron()}
-        <span class="notif-collap-title">Global Settings</span>
-        <span class="notif-collap-meta">Quiet Hours · Gap</span>
-      </button>
-      <div class="notif-collap-body"><div class="notif-collap-inner"><div class="notif-collap-pad">
-
-        <div class="notif-set-row">
-          <div class="notif-set-col">
-            <div class="notif-set-label">Quiet Hours</div>
-            <div class="notif-set-hint">Only critical alerts during this period</div>
-          </div>
-          <label class="tgl">
-            <input type="checkbox" id="notif-quiet-enabled" ${quietOn ? 'checked' : ''}>
-            <span class="tgl-track"></span>
-          </label>
+    <section id="notif-global-panel" data-group="-1">
+      <div class="qb-row notif-panel-head"><h2>Global settings</h2><span class="qb-tag" id="notif-enabled"></span></div>
+      <div class="qb-row notif-setting">
+        <div><h3>Quiet hours</h3><span class="muted">Only critical alerts come through during this time.</span></div>
+        ${toggle('notif-quiet-enabled', quiet.enabled, 'Quiet hours')}
+      </div>
+      <div class="qb-row notif-setting" id="notif-quiet-times" ${quiet.enabled ? '' : 'hidden'}>
+        <label>From <input class="qb-field" type="time" required id="notif-quiet-start" value="${QB.esc(quiet.start ?? '22:30')}"></label>
+        <label>to <input class="qb-field" type="time" required id="notif-quiet-end" value="${QB.esc(quiet.end ?? '08:00')}"></label>
+        <span class="muted">Local time</span>
+      </div>
+      <div class="qb-row notif-setting">
+        <div><h3>Minimum gap</h3><span class="muted">Between consecutive alerts</span></div>
+        <div class="qb-segment" role="group" aria-label="Minimum gap" id="notif-gap-pills">
+          ${gaps.map(v => `<button class="pill${gap === v ? ' active' : ''}" aria-pressed="${gap === v}" data-gap="${v}">${v === 0 ? 'Off' : v + ' min'}</button>`).join('')}
         </div>
-        <div class="notif-set-row notif-times" id="notif-quiet-times" ${quietOn ? '' : 'hidden'}>
-          <div class="notif-set-label">From</div>
-          <span class="notif-time-field"><input class="cost-field" type="time" id="notif-quiet-start" value="${ns.quietHours?.start ?? '22:30'}"></span>
-          <div class="notif-set-label">To</div>
-          <span class="notif-time-field"><input class="cost-field" type="time" id="notif-quiet-end" value="${ns.quietHours?.end ?? '08:00'}"></span>
-        </div>
-
-        <div class="notif-set-row" style="display:block">
-          <div class="notif-set-label">Minimum gap between alerts</div>
-          <div class="notif-gap" id="notif-gap-pills">
-            ${[0, 5, 15, 30].map(v =>
-              `<button class="pill${gap === v ? ' active' : ''}" data-gap="${v}">${v === 0 ? 'Off' : v + ' min'}</button>`
-            ).join('')}
-          </div>
-          <button class="notif-test-btn" id="notif-test-btn">Send test notification</button>
-        </div>
-
-      </div></div></div>
-    </div>
-  `;
+      </div>
+      <button class="qb-btn" id="notif-test-btn">Send test notification</button>
+      <div class="qb-notice">Each rule also has its own cooldown. You can mute a rule from notification history.</div>
+    </section>`;
 }
 
-function buildRuleGroups(rules) {
-  return RULE_GROUPS.map((group, gi) => {
-    const open = gi === 0 ? ' is-open' : '';
-    const implemented = group.rules.filter(r => !r.pending).length;
-    const metaHtml = implemented === 0
-      ? `<span class="notif-collap-soon">Soon</span>`
-      : `<span class="notif-collap-active-dot"></span><span data-group-count>0/${implemented}</span>`;
-    return `
-      <div class="notif-panel notif-group-panel${open} notif-anim" data-group="${gi}" style="animation-delay:${gi * 45}ms">
-        <button class="notif-collap-head" data-collap>
-          ${chevron()}
-          <span class="notif-collap-title">${group.label}</span>
-          <span class="notif-collap-meta" data-group-meta>
-            ${metaHtml}
-          </span>
-        </button>
-        <div class="notif-collap-body"><div class="notif-collap-inner"><div class="notif-collap-pad">
-          <div class="notif-cards">
-            ${group.rules.map(def => buildRuleCard(def, rules[def.id] ?? {})).join('')}
-          </div>
-        </div></div></div>
-      </div>
-    `;
-  }).join('');
+function tip(text, severity) {
+  return `<span class="info-icon notif-tip" tabindex="0" role="img" aria-label="${QB.esc(text)}" data-tip="${QB.esc(text)}"
+    style="color:${sevColor(severity)}">i</span>`;
+}
+
+function buildRuleGroup(group, index) {
+  const enabled = group.rules.filter(r => !r.pending);
+  const pending = group.rules.filter(r => r.pending);
+  return `<section class="notif-group-panel" data-group="${index}" hidden>
+    <div class="qb-row notif-panel-head">
+      <h2>${group.label}</h2>
+      ${enabled.length ? tip('Cooldown is the minimum time between two alerts of the same type.') : '<span class="qb-tag">Soon</span>'}
+    </div>
+    ${enabled.length ? `<div class="notif-columns notif-column-labels muted"><span>Rule</span><span>Threshold</span><span>Cooldown</span><span>Active</span></div>` : ''}
+    ${enabled.map(def => buildRuleCard(def, savedRules[def.id] ?? {})).join('')}
+    ${index === 0 ? '<p class="muted notif-note">Usage thresholds apply to both 5-hour and weekly limits.</p>' : ''}
+    ${pending.length ? `<div class="notif-pending">
+      <div class="qb-row"><h3>Upcoming rules</h3><span class="qb-tag">Soon</span></div>
+      ${pending.map(r => `<div class="notif-rule is-pending" data-rule-id="${r.id}">${r.label} ${tip(r.tooltip, r.sev)}</div>`).join('')}
+    </div>` : ''}
+  </section>`;
+}
+
+const suffixes = { cooldownMinutes: 'min', minutesBeforeReset: 'min before', thresholdPercent: '%', minDeltaPercent: '% delta', staleMinutes: 'min stale' };
+function ruleField(def, cfg, ex) {
+  const cls = ex.key === 'cooldownMinutes' ? 'notif-cooldown-field' : 'notif-extra-field';
+  const fallback = cls === 'notif-cooldown-field' ? 60 : ex.min;
+  return `<label class="notif-field">
+    <span class="notif-field-label">${ex.label}</span>
+    <span class="qb-field notif-field-box">
+      <input class="${cls}" type="number" min="${ex.min}" max="${ex.max}" required
+        aria-label="${def.label} · ${ex.label}" data-rule="${def.id}" data-key="${ex.key}"
+        style="width:${String(ex.max).length + .5}ch" value="${QB.esc(cfg[ex.key] ?? fallback)}">
+      ${suffixes[ex.key]}
+    </span>
+  </label>`;
 }
 
 function buildRuleCard(def, cfg) {
-  if (def.pending) {
-    // Not implemented in the engine yet — render a disabled card so it cannot be
-    // toggled on. No .notif-rule-toggle here, so it is excluded from active counts
-    // and from the saved payload (collectPayload).
-    return `
-    <div class="notif-rule is-pending" data-rule-id="${def.id}" style="--sev:${sevColor(def.sev)}">
-      <div class="notif-rule-head">
-        <label class="tgl tgl-disabled" title="Not available yet">
-          <input type="checkbox" disabled>
-          <span class="tgl-track"></span>
-        </label>
-        <span class="notif-rule-name">${def.label}</span>
-        <span class="notif-rule-soon">Soon</span>
-        <span class="notif-tip" tabindex="0" role="img" aria-label="${attrEscape(def.tooltip)}" data-tip="${attrEscape(def.tooltip)}">
-          <span class="notif-tip-icon">?</span>
-        </span>
-      </div>
-    </div>
-  `;
-  }
-
-  const enabled = cfg.enabled ?? false;
-  const cooldown = cfg.cooldownMinutes ?? 60;
-  const extrasHtml = (def.extras ?? []).map(ex => {
-    const val = cfg[ex.key] ?? '';
-    const step = ex.step ? `step="${ex.step}"` : '';
-    return `
-      <label class="notif-field">
-        <span class="notif-field-label">${ex.label}</span>
-        <span class="notif-field-box">
-          <input class="notif-field-input notif-extra-field" type="${ex.type}"
-                 min="${ex.min}" max="${ex.max}" ${step}
-                 data-rule="${def.id}" data-key="${ex.key}" value="${val}">
-        </span>
-      </label>`;
-  }).join('');
-
+  const extra = def.extras?.[0];
   return `
-    <div class="notif-rule ${enabled ? 'is-on' : 'is-off'}" data-rule-id="${def.id}" style="--sev:${sevColor(def.sev)}">
-      <div class="notif-rule-head">
-        <label class="tgl">
-          <input type="checkbox" class="notif-rule-toggle" data-rule="${def.id}" ${enabled ? 'checked' : ''}>
-          <span class="tgl-track"></span>
-        </label>
-        <span class="notif-rule-name">${def.label}</span>
-        <span class="notif-tip" tabindex="0" role="img" aria-label="${attrEscape(def.tooltip)}" data-tip="${attrEscape(def.tooltip)}">
-          <span class="notif-tip-icon">?</span>
-        </span>
+    <div class="notif-rule notif-columns" data-rule-id="${def.id}">
+      <div class="notif-rule-name">
+        <button class="notif-expand" aria-expanded="false">${def.label}<i class="qb-chevron down"></i></button>
+        <span>${def.label}</span> ${tip(def.tooltip, def.sev)}
       </div>
+      <span class="notif-value muted"></span>
       <div class="notif-rule-config">
-        <div class="notif-rule-config-inner">
-          <div class="notif-rule-fields">
-            <label class="notif-field">
-              <span class="notif-field-label">Cooldown</span>
-              <span class="notif-field-box">
-                <input class="notif-field-input notif-cooldown-field" type="number" min="0" max="10080"
-                       data-rule="${def.id}" data-key="cooldownMinutes" value="${cooldown}">
-                <span class="notif-field-unit">min</span>
-              </span>
-            </label>
-            ${extrasHtml}
-          </div>
-        </div>
+        ${extra ? ruleField(def,cfg,extra) : '<span class="notif-no-threshold muted">—</span>'}
+        ${ruleField(def,cfg,{ key:'cooldownMinutes', label:'Cooldown', min:0, max:10080 })}
       </div>
-    </div>
-  `;
+      ${toggle('', cfg.enabled, def.label, `data-rule="${def.id}"`)}
+    </div>`;
 }
 
-function chevron() {
-  return `<svg class="notif-collap-icon" width="11" height="11" viewBox="0 0 16 16" fill="none">
-    <path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-  </svg>`;
+function selectGroup(wrap, index) {
+  groupIndex = index;
+  QB.portalTip?.hide();
+  wrap.querySelector('#notif-category').value = String(index);
+  wrap.querySelectorAll('[data-category]').forEach(btn => btn.setAttribute('aria-pressed', String(Number(btn.dataset.category) === index)));
+  wrap.querySelectorAll('[data-group]').forEach(panel => { panel.hidden = Number(panel.dataset.group) !== index; });
 }
 
-function attrEscape(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function selectView(wrap, view) {
+  currentView = view;
+  QB.portalTip?.hide();
+  wrap.querySelectorAll('.notif-seg-btn').forEach(button => {
+    button.classList.toggle('active', button.dataset.seg === view);
+    button.setAttribute('aria-pressed', String(button.dataset.seg === view));
+  });
+  wrap.querySelectorAll('.notif-view').forEach(v => { v.hidden = v.dataset.view !== view; });
+  wrap.querySelector('#notif-savebar').hidden = view === 'history' && !dirty;
+  wrap.scrollTop = 0;
 }
 
-// Event binding.
+function setExpanded(rule, expanded) {
+  rule.classList.toggle('expanded', expanded);
+  rule.querySelector('.notif-expand').setAttribute('aria-expanded', String(expanded));
+}
 
 function bindNotificationsEvents(wrap) {
-  // Segmented control
-  const segment = wrap.querySelector('.notif-segment');
-  wrap.querySelectorAll('.notif-seg-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const seg = btn.dataset.seg;
-      segment.dataset.active = seg;
-      wrap.querySelectorAll('.notif-seg-btn').forEach(b => b.classList.toggle('active', b === btn));
-      wrap.querySelectorAll('.notif-view').forEach(v => { v.hidden = v.dataset.view !== seg; });
-    });
-  });
-
-  // Accordion for global settings and rule groups
-  wrap.querySelectorAll('[data-collap]').forEach(head => {
-    head.addEventListener('click', () => head.closest('.notif-panel').classList.toggle('is-open'));
-  });
-
-  // Shared body-level portal tooltip (no overflow clipping); binding is idempotent per container.
-  QB.portalTip?.bindDataTips(wrap, '.notif-tip');
-  // Hide while scrolling so the tooltip does not remain detached from its anchor
+  wrap.querySelectorAll('.notif-seg-btn').forEach(btn => btn.addEventListener('click', () => selectView(wrap, btn.dataset.seg)));
+  wrap.querySelectorAll('[data-category]').forEach(btn => btn.addEventListener('click', () => selectGroup(wrap, Number(btn.dataset.category))));
+  wrap.querySelector('#notif-category').addEventListener('change', e => selectGroup(wrap, Number(e.target.value)));
+  wrap.querySelectorAll('.notif-expand').forEach(btn => btn.addEventListener('click', () => {
+    const rule = btn.closest('.notif-rule');
+    const expanded = !rule.classList.contains('expanded');
+    wrap.querySelectorAll('.notif-rule.expanded').forEach(other => setExpanded(other,false));
+    setExpanded(rule, expanded);
+  }));
+  QB.portalTip?.bindDataTips(wrap, '[data-tip]');
   if (QB.portalTip) wrap.addEventListener('scroll', QB.portalTip.hide, { passive: true });
 
-  // Master switch updates the paused badge
-  const master = wrap.querySelector('#notif-master');
-  const syncPaused = () => wrap.classList.toggle('is-paused', !master.checked);
-  master?.addEventListener('change', syncPaused);
-  syncPaused();
-
-  // Quiet hours toggle
-  const quietToggle = wrap.querySelector('#notif-quiet-enabled');
-  const quietTimes  = wrap.querySelector('#notif-quiet-times');
-  quietToggle?.addEventListener('change', () => { if (quietTimes) quietTimes.hidden = !quietToggle.checked; });
-
-  // Gap pills
   wrap.querySelectorAll('#notif-gap-pills .pill').forEach(btn => {
     btn.addEventListener('click', () => {
-      wrap.querySelectorAll('#notif-gap-pills .pill').forEach(p => p.classList.toggle('active', p === btn));
+      wrap.querySelectorAll('#notif-gap-pills .pill').forEach(p => {
+        p.classList.toggle('active', p === btn);
+        p.setAttribute('aria-pressed', String(p === btn));
+      });
       updateSaveBar(wrap);
     });
   });
-
-  // Rule toggles update is-on/is-off classes, counts, and save bar
-  wrap.querySelectorAll('.notif-rule-toggle').forEach(tog => {
-    tog.addEventListener('change', () => {
-      tog.closest('.notif-rule')?.classList.toggle('is-on', tog.checked);
-      tog.closest('.notif-rule')?.classList.toggle('is-off', !tog.checked);
-      refreshCounts(wrap);
-      updateSaveBar(wrap);
-    });
+  wrap.querySelectorAll('input').forEach(input => input.addEventListener('input', () => {
+    refreshCounts(wrap);
+    updateSaveBar(wrap);
+  }));
+  const test = wrap.querySelector('#notif-test-btn');
+  test.addEventListener('click', async () => {
+    test.disabled = true;
+    try {
+      await QB.ipc.invoke('notification:test');
+      test.textContent = 'Test requested';
+    } catch { test.textContent = 'Could not send test'; }
+    setTimeout(() => { test.textContent = 'Send test notification'; test.disabled = false; }, 1800);
   });
-
-  // Any field change → save bar
-  wrap.querySelectorAll('.notif-cooldown-field, .notif-extra-field, #notif-quiet-start, #notif-quiet-end')
-    .forEach(inp => inp.addEventListener('input', () => updateSaveBar(wrap)));
-  wrap.querySelector('#notif-master')?.addEventListener('change', () => updateSaveBar(wrap));
-  wrap.querySelector('#notif-quiet-enabled')?.addEventListener('change', () => updateSaveBar(wrap));
-
-  // Test button
-  wrap.querySelector('#notif-test-btn')?.addEventListener('click', async () => {
-    try { await QB.ipc.invoke('notification:test'); } catch (e) { console.error(e); }
-  });
-
-  // Save and discard
-  wrap.querySelector('#notif-save-btn')?.addEventListener('click', () => saveNotificationSettings(wrap));
-  wrap.querySelector('#notif-discard-btn')?.addEventListener('click', () => QB.renderNotifications());
+  wrap.querySelector('#notif-save-btn').addEventListener('click', () => saveNotificationSettings(wrap));
+  wrap.querySelector('#notif-discard-btn').addEventListener('click', () => QB.renderNotifications(currentView, true));
 }
-
-// Counts and status header.
 
 function refreshCounts(wrap) {
-  let activeTotal = 0;
+  const enabled = wrap.querySelector('#notif-master').checked;
+  const badge = wrap.querySelector('#notif-enabled');
+  badge.textContent = enabled ? 'Enabled' : 'Paused';
+  badge.classList.toggle('good', enabled);
+  wrap.querySelector('#notif-quiet-times').hidden = !wrap.querySelector('#notif-quiet-enabled').checked;
+  const active = wrap.querySelectorAll('.notif-rule-toggle:checked').length;
+  wrap.querySelector('#notif-status-sub').textContent = enabled ? `${active} active` : 'Paused';
+  const status = enabled ? `${active} of ${RULE_COUNT} rules active` : 'Alerts paused';
+  wrap.querySelector('#notif-count').textContent = status + (lastFiredText ? ` · last ${lastFiredText}` : '');
   wrap.querySelectorAll('.notif-group-panel').forEach(panel => {
-    const toggles = panel.querySelectorAll('.notif-rule-toggle');
-    const active = panel.querySelectorAll('.notif-rule-toggle:checked').length;
-    activeTotal += active;
-    const countEl = panel.querySelector('[data-group-count]');
-    if (countEl) countEl.textContent = `${active}/${toggles.length}`;
-    const dot = panel.querySelector('.notif-collap-active-dot');
-    if (dot) dot.classList.toggle('is-zero', active === 0);
+    const total = panel.querySelectorAll('.notif-rule-toggle').length;
+    const on = panel.querySelectorAll('.notif-rule-toggle:checked').length;
+    const count = wrap.querySelector(`[data-category="${panel.dataset.group}"] .notif-group-count`);
+    count.textContent = total ? `${on}/${total}` : 'Soon';
   });
-
-  const segRules = wrap.querySelector('#notif-seg-rules');
-  if (segRules) segRules.textContent = String(activeTotal);
-
-  updateStatusSub(wrap, activeTotal);
+  wrap.querySelectorAll('.notif-rule:not(.is-pending)').forEach(rule => {
+    const field = rule.querySelector('input[type=number]');
+    rule.querySelector('.notif-value').textContent = field.value + ' ' + suffixes[field.dataset.key];
+  });
 }
-
-function updateStatusSub(wrap, activeTotal) {
-  const sub = wrap.querySelector('#notif-status-sub');
-  if (!sub) return;
-  if (activeTotal == null) {
-    activeTotal = wrap.querySelectorAll('.notif-rule-toggle:checked').length;
-  }
-  let text = `${activeTotal} of ${RULE_COUNT} rules active`;
-  if (lastFiredText) text += ` · last ${lastFiredText}`;
-  sub.textContent = text;
-}
-
-// Dirty tracking and save bar.
 
 function collectPayload(wrap) {
   const enabled      = wrap.querySelector('#notif-master')?.checked ?? true;
@@ -445,52 +367,74 @@ function countChanges(a, b) {
 
 function updateSaveBar(wrap) {
   const bar = wrap.querySelector('#notif-savebar');
-  if (!bar || !initialSnapshot) return;
-  const current = collectPayload(wrap);
-  const diff = countChanges(JSON.parse(initialSnapshot), current);
-  const txt = wrap.querySelector('#notif-savebar-text');
-  if (diff > 0) {
-    if (txt) txt.textContent = diff === 1 ? '1 change' : `${diff} changes`;
-    bar.classList.add('is-open');
-  } else {
-    bar.classList.remove('is-open');
+  const diff = countChanges(JSON.parse(initialSnapshot), collectPayload(wrap));
+  dirty = diff > 0;
+  bar.hidden = currentView === 'history' && !dirty;
+  wrap.querySelector('#notif-savebar-text').textContent = dirty
+    ? `${diff} unsaved ${diff === 1 ? 'change' : 'changes'}` : 'No changes';
+  wrap.querySelector('#notif-discard-btn').disabled = saving || !dirty;
+  wrap.querySelector('#notif-save-btn').disabled = saving || !dirty;
+  wrap.querySelectorAll('.notif-hist-mute').forEach(button => {
+    const muted = savedRules[button.dataset.rule]?.enabled === false;
+    button.disabled = saving || muted;
+    button.textContent = muted ? 'Disabled' : 'Mute rule';
+  });
+}
+
+// Send only fields edited since the form was opened. A rule can be muted
+// independently from a Windows notification, even during a threshold edit.
+function changedFields(before, after) {
+  const patch = {};
+  for (const [key, value] of Object.entries(after)) {
+    if (value !== null && typeof value === 'object') {
+      const nested = changedFields(before?.[key], value);
+      if (Object.keys(nested).length) patch[key] = nested;
+    } else if (before?.[key] !== value) patch[key] = value;
   }
+  return patch;
 }
 
 async function saveNotificationSettings(wrap) {
-  const btn  = wrap.querySelector('#notif-save-btn');
-  const bar  = wrap.querySelector('#notif-savebar');
-  btn.disabled = true;
-  btn.textContent = 'Saving…';
-
+  if (saving) return;
+  const invalid = wrap.querySelector('input:invalid');
+  if (invalid) {
+    selectView(wrap, 'rules');
+    selectGroup(wrap, Number(invalid.closest('[data-group]').dataset.group));
+    const rule = invalid.closest('.notif-rule');
+    if (rule) setExpanded(rule, true);
+    else wrap.querySelector('#notif-quiet-times').hidden = false;
+    invalid.reportValidity();
+    return;
+  }
+  const btn = wrap.querySelector('#notif-save-btn');
   const payload = collectPayload(wrap);
-
+  saving = true;
+  updateSaveBar(wrap);
+  btn.textContent = 'Saving…';
+  const patch = changedFields(JSON.parse(initialSnapshot), payload);
   try {
-    await QB.ipc.invoke('notification:settings:save', payload);
+    const saved = await QB.ipc.invoke('notification:settings:save', patch);
+    savedRules = saved.rules;
+    for (const toggle of wrap.querySelectorAll('.notif-rule-toggle')) {
+      const id = toggle.dataset.rule;
+      const enabled = savedRules[id].enabled;
+      if (toggle.checked === payload.rules[id].enabled) toggle.checked = enabled;
+      payload.rules[id].enabled = enabled;
+    }
     initialSnapshot = JSON.stringify(payload);
-    btn.textContent = '✓ Saved';
-    bar?.classList.remove('is-open');
-    setTimeout(() => { btn.textContent = 'Save'; btn.disabled = false; }, 1600);
-  } catch (e) {
-    btn.textContent = 'Error – retry';
-    btn.disabled = false;
-    console.error(e);
+    refreshCounts(wrap);
+    btn.textContent = 'Saved';
+    setTimeout(() => { btn.textContent = 'Save changes'; }, 1400);
+  } catch {
+    btn.textContent = 'Error — retry';
+  } finally {
+    saving = false;
+    updateSaveBar(wrap);
   }
 }
 
-// Load history.
-
-function ruleLabel(ruleId) {
-  return ALL_RULES.find(r => r.id === ruleId)?.label ?? ruleId;
-}
-
-function ruleSeverity(ruleId, fallback) {
-  return ALL_RULES.find(r => r.id === ruleId)?.sev ?? fallback ?? 'info';
-}
-
 function formatRelative(date) {
-  const diffMs = Date.now() - date.getTime();
-  const min = Math.round(diffMs / 60000);
+  const min = Math.round((Date.now() - date.getTime()) / 60000);
   if (min < 1) return 'just now';
   if (min < 60) return `${min} min ago`;
   const h = Math.round(min / 60);
@@ -499,87 +443,65 @@ function formatRelative(date) {
   return `${d} ${d === 1 ? 'day' : 'days'} ago`;
 }
 
-async function loadNotificationHistory(wrap, rules) {
+async function loadNotificationHistory(wrap) {
   const list = wrap.querySelector('#notif-history-list');
-  const segHist = wrap.querySelector('#notif-seg-history');
-  if (!list) return;
   try {
     const history = await QB.ipc.invoke('notification:history');
-    if (segHist) segHist.textContent = String(history?.length ?? 0);
-
-    if (history && history.length > 0) {
-      lastFiredText = formatRelative(new Date(history[0].firedAt));
-      updateStatusSub(wrap, null);
-    }
-
-    if (!history || history.length === 0) {
-      list.innerHTML = '<div class="empty notif-hist-empty"><span>No alerts yet.</span></div>';
+    if (!list.isConnected) return;
+    if (!history?.length) {
+      list.innerHTML = '<div class="empty">No alerts yet.</div>';
       return;
     }
-
-    list.className = 'notif-hist';
-    list.innerHTML = history.map((e, i) => {
-      const time = new Date(e.firedAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-      const date = new Date(e.firedAt).toLocaleDateString('en-US', { day: '2-digit', month: '2-digit' });
-      const providerLabel = e.provider ? e.provider[0].toUpperCase() + e.provider.slice(1) : '';
-      const providerCls = e.provider === 'claude' ? 'is-claude' : e.provider === 'codex' ? 'is-codex' : '';
-      const sev = ruleSeverity(e.ruleId, e.severity);
-      const isMuteEntry = e.reason === 'rule-muted';
-      const ruleEnabled = rules[e.ruleId]?.enabled !== false;
-      const delay = `animation-delay:${Math.min(i, 14) * 40}ms`;
-      const muteBtn = isMuteEntry ? '' : `
-        <button class="notif-hist-mute" data-rule="${e.ruleId}" ${ruleEnabled ? '' : 'disabled'}
-                title="Permanently disable notification type &quot;${ruleLabel(e.ruleId)}&quot;">
-          ${ruleEnabled ? 'Mute' : 'Disabled'}
-        </button>`;
-      return `
-        <div class="notif-hist-entry notif-anim${isMuteEntry ? ' notif-hist-muted' : ''}" style="--sev:${sevColor(sev)};${delay}">
-          <div class="notif-hist-meta">
-            <span class="notif-hist-time">${date} ${time}</span>
-            ${providerLabel ? `<span class="notif-hist-provider ${providerCls}">${providerLabel}</span>` : ''}
-            ${e.windowName ? `<span class="notif-hist-window">${e.windowName}</span>` : ''}
-            ${muteBtn}
-          </div>
-          <div class="notif-hist-body">${isMuteEntry ? `Type &quot;${ruleLabel(e.ruleId)}&quot; disabled` : e.body}</div>
-          <div class="notif-hist-reason">${e.reason}</div>
+    lastFiredText = formatRelative(new Date(history[0].firedAt));
+    refreshCounts(wrap);
+    wrap.querySelector('#notif-seg-history').textContent = `${history.length} recent ${history.length === 1 ? 'alert' : 'alerts'}`;
+    list.innerHTML = history.map(e => {
+      const dt = new Date(e.firedAt);
+      const time = dt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+      const date = dt.toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
+      const provider = e.provider === 'claude' ? 'Claude' : e.provider === 'codex' ? 'Codex' : e.provider;
+      const rule = ALL_RULES.find(r => r.id === e.ruleId);
+      const label = QB.esc(rule?.label ?? e.ruleId);
+      const muted = e.reason === 'rule-muted';
+      return `<div class="notif-hist-entry">
+        <time>${time}<small>${date}</small></time>
+        <span>${provider ? `<i class="model-dot" style="background:${QB.providerColor(e.provider)}"></i>${QB.esc(provider)}` : '—'}
+          ${e.windowName ? `<small>${QB.esc(e.windowName)}</small>` : ''}</span>
+        <div>
+          <b>${label}${muted ? ' disabled' : ''}</b>
+          ${!muted ? `<div class="muted">${QB.esc(e.body ?? '')}</div>` : ''}
+          <small style="color:${sevColor(rule?.sev ?? e.severity)}">${QB.esc(e.reason ?? '')}</small>
         </div>
-      `;
+        ${muted || !rule || rule.pending ? '' : `<button type="button" class="qb-btn notif-hist-mute" data-rule="${rule.id}"
+          data-tip="Permanently disable ${label}">Mute rule</button>`}
+      </div>`;
     }).join('');
-
-    list.querySelectorAll('.notif-hist-mute').forEach(btn => {
-      btn.addEventListener('click', () => void muteRuleFromHistory(wrap, rules, btn.dataset.rule));
-    });
-  } catch (e) {
-    list.innerHTML = '<div class="empty notif-hist-empty"><span>History not available.</span></div>';
-    console.error(e);
+    list.querySelectorAll('.notif-hist-mute').forEach(btn =>
+      btn.addEventListener('click', () => void muteRuleFromHistory(wrap, btn.dataset.rule)));
+    updateSaveBar(wrap);
+  } catch {
+    list.innerHTML = '<div class="empty">History not available.</div>';
   }
 }
 
-async function muteRuleFromHistory(wrap, rules, ruleId) {
+async function muteRuleFromHistory(wrap, ruleId) {
+  if (saving) return;
+  const rule = { enabled: false };
+  saving = true;
+  updateSaveBar(wrap);
   try {
-    await QB.ipc.invoke('notification:settings:save', {
-      rules: { [ruleId]: { ...(rules[ruleId] ?? {}), enabled: false } },
-    });
-    if (rules[ruleId]) rules[ruleId].enabled = false; else rules[ruleId] = { enabled: false };
-
-    wrap.querySelectorAll(`.notif-hist-mute[data-rule="${ruleId}"]`).forEach(b => {
-      b.disabled = true;
-      b.textContent = 'Disabled';
-    });
-    // Sync rule toggle + card in rules tab
-    const toggle = wrap.querySelector(`.notif-rule-toggle[data-rule="${ruleId}"]`);
-    if (toggle) {
-      toggle.checked = false;
-      toggle.closest('.notif-rule')?.classList.replace('is-on', 'is-off');
-    }
-    refreshCounts(wrap);
-    // Sync snapshot so direct mute doesn't trigger an "unsaved change"
-    const snap = JSON.parse(initialSnapshot || '{}');
-    if (snap.rules?.[ruleId]) snap.rules[ruleId].enabled = false;
+    const saved = await QB.ipc.invoke('notification:settings:save', { rules: { [ruleId]: rule } });
+    savedRules = saved.rules;
+    wrap.querySelector(`.notif-rule-toggle[data-rule="${ruleId}"]`).checked = false;
+    const snap = JSON.parse(initialSnapshot);
+    snap.rules[ruleId].enabled = false;
     initialSnapshot = JSON.stringify(snap);
+    refreshCounts(wrap);
+  } catch {
+    wrap.querySelector('#notif-seg-history').textContent = 'Could not mute rule. Try again.';
+  } finally {
+    saving = false;
     updateSaveBar(wrap);
-  } catch (e) {
-    console.error('Mute via history failed', e);
   }
 }
 

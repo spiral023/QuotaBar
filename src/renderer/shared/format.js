@@ -38,6 +38,20 @@ QB.fmtUSD = function fmtUSD(n) {
   return '$' + n.toFixed(2);
 };
 
-QB.shortModelName = function shortModelName(model) {
-  return String(model).replace(/^claude-/, '');
+// Use readable names in the dashboard. Keep exact identifiers for tooltips,
+// model keys and callers that need a compact identifier rather than a label.
+QB.shortModelName = function shortModelName(model, format = 'id') {
+  const name = String(model).replace(/^claude-/, '');
+  if (format !== 'display') return name;
+  const claude = /^(haiku|sonnet|opus)-(\d)(?:-(\d{1,2}))?$/.exec(name);
+  if (claude) {
+    const [, family, major, minor] = claude;
+    return family[0].toUpperCase() + family.slice(1) + ' ' + major + (minor ? '.' + minor : '');
+  }
+  const gpt = /^gpt-(\d+(?:\.\d+)?)(?:-(codex|astra|sol|mini|nano|pro))?$/.exec(name);
+  if (gpt) {
+    const [, version, variant] = gpt;
+    return 'GPT-' + version + (variant ? ' ' + variant[0].toUpperCase() + variant.slice(1) : '');
+  }
+  return name;
 };

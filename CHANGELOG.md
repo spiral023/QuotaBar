@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.0 - 2026-12-16
+
+- Redesign the dashboard, compact view, tray menu and onboarding. Open provider details for forecast curves and budget information. Reorder providers with the mouse or Alt and the arrow keys.
+- Show usage, reset times and the earliest projected limit in a compact tray menu that adjusts to its content. Keep weekly projections within the current reset window.
+- Group analytics, model comparisons and usage history into focused views with shared filters. Keep the 14-column model table, token breakdowns and project-to-session drill-down.
+- Keep alert drafts when switching tabs, preserve rules muted from Windows notifications and make quiet hours, cooldowns and recent alerts easier to find.
+- Review subscription periods and preview currency conversion when a local rate is available. Preserve the end date when changing a fixed-term price and refresh costs after saving a plan.
+- Separate System into overview, paths, data roots, portable data and updates. Confirm the selected archive before import and review data groups before deletion. If the post-delete scan fails, scan again before repeating the cleanup.
+
 ## 2.5.1 - 2026-12-16
 
 - Include archived Codex sessions in usage history, even when only the archive remains. Active copies take precedence to avoid counting the same rollout twice.

@@ -4,7 +4,8 @@ import { buildIconState } from "../icon/iconState";
 import { normalizeProviderOrder, sortByProviderOrder } from "../providers/providerOrder";
 import { UsageProvider, UsageSnapshot } from "../providers/types";
 import { RefreshLoop } from "../usage/refreshLoop";
-import { buildContextMenu } from "./menu";
+import { buildTrayMenu, nativeTrayMenu, type TrayMenuModel } from "./menu";
+import { TrayMenuWindow } from "./trayMenuWindow";
 import type { DetailsWindowController } from "./detailsWindow";
 import { quitAndInstall } from "./updater";
 import type { UpdateUiState } from "./updateState";
@@ -19,6 +20,9 @@ export class TrayController {
   private isStaleAfterResume = false;
   private updateState: UpdateUiState | null = null;
   private providerOrder: string[];
+  private menu: TrayMenuModel | null = null;
+  private menuRevision = 0;
+  private readonly popup = new TrayMenuWindow(() => this.showNativeMenu());
 
   constructor(
     private readonly providers: UsageProvider[],
@@ -79,7 +83,8 @@ export class TrayController {
 
   async rebuildMenu(): Promise<void> {
     const orderedProviders = sortByProviderOrder(this.providers, this.providerOrder, (provider) => provider.id);
-    this.tray.setContextMenu(await buildContextMenu(this.snapshots, orderedProviders, {
+    const revision = ++this.menuRevision;
+    const menu = await buildTrayMenu(this.snapshots, orderedProviders, {
       refreshNow: async () => {
         this.snapshots = await this.refreshLoop.refreshNow("manual");
         await this.update();
@@ -95,11 +100,20 @@ export class TrayController {
       updateReady: this.updateState?.status === "ready",
       updateVersion: this.updateState?.newVersion ?? null,
       installUpdate: () => quitAndInstall(),
-    }));
+    });
+    if (revision !== this.menuRevision) return;
+    this.menu = menu;
+    this.popup.update(menu);
+  }
+
+  private showNativeMenu(): void {
+    if (this.menu && !this.tray.isDestroyed()) this.tray.popUpContextMenu(nativeTrayMenu(this.menu));
   }
 
   async showMenu(): Promise<void> {
-    await this.rebuildMenu();
-    this.tray.popUpContextMenu();
+    try {
+      await this.rebuildMenu();
+      if (this.menu && !this.tray.isDestroyed()) await this.popup.show(this.menu, this.tray.getBounds());
+    } catch { this.showNativeMenu(); }
   }
 }

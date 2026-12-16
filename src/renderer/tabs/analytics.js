@@ -8,7 +8,11 @@ window.QB = window.QB || {};
 // gemeinsamen globalen Scope kollidieren (sonst SyntaxError beim Laden des
 // nachfolgenden history.js → QB.renderHistory bliebe undefiniert).
 (function () {
-const _windowHistory = QB.createAnalyticsWindowHistory(() => _agg);
+const _windowHistory = QB.createAnalyticsWindowHistory(() => _agg, () => _provider);
+const sections = QB.sections('Analytics views', [
+  ['overview', 'Overview'], ['activity', 'Activity'], ['patterns', 'Patterns'],
+  ['efficiency', 'Efficiency'], ['windows', 'Windows'],
+]);
 const { _buildHourHeatmap } = QB.createAnalyticsActivity(_pick);
 const { _statTooltip, _activityHeatColor, _cumulativeRoiSeries, _isoWeekStart, _isoWeekNum, _aggregateBuckets, _bucketLabel, _visibleLineDatasets, _weekdayLabel } = QB.analyticsHelpers;
 
@@ -21,7 +25,8 @@ let _activePreset = null;
 let _from         = null;
 let _to           = null;
 let _lastData     = null;     // aktuell gerendertes AnalyticsData (für Chart-Toggles)
-let _chartMode    = 'cost';   // 'cost' | 'roi'
+let _chartMode = 'cost';
+let _bars = true;
 let _provider     = 'all';    // globaler Provider-Toggle: 'all' | 'claude' | 'codex' — steuert ALLE provider-abhängigen Sektionen
 let _agg          = 'daily';  // 'daily' | 'weekly' | 'monthly' | 'hourly'
 let _hourlyBuckets = null;    // gecachte Stunden-Daten für den Linien-Chart
@@ -44,9 +49,12 @@ function _applyProvider() {
   _buildLineChart(_lastData);
   _buildSessionTimeChart(_lastData);
   _buildStats(_lastData);
-  _buildHourHeatmap(_lastData);
-  _buildWeekdayBars(_lastData);
-  _buildTopDays(_lastData);
+  if (_clock) _buildHourHeatmap(_lastData);
+  _buildMatrix(_lastData);
+  _buildDayPatterns(_lastData);
+  _buildOverview(_lastData);
+  _buildDonut(_lastData);
+  _buildTopModels(_lastData);
   _buildFiveHourPressure(_lastData);
   _buildCostEfficiency(_lastData);
 }
@@ -122,68 +130,32 @@ function _winLabel() {
 }
 
 function _buildControls(container) {
-  const today     = QB.localDayKey(new Date());
-  const ninetyAgo = QB.localDayKeyDaysAgo(new Date(), 90);
-
-  // Default-Zeitraum: letzte 30 Tage (wie bisher).
-  if (_activePreset === null && _from === null) {
-    _activePreset = '30d';
-    const d = _presetDates('30d');
-    _from = d.from;
-    _to   = d.to;
-  }
-
-  const fb = QB.filterBar;
-  container.innerHTML = `
-    <div class="hr-controls">
-      ${fb.periodRowHtml({ prefix: 'an', preset: _activePreset, from: _from ?? ninetyAgo, to: _to ?? today })}
-      <div class="hr-ctrl-row2">
-        ${fb.resolutionSegHtml({ id: 'an-agg-pills', active: _agg, extraClass: 'an-agg-seg' })}
-        ${fb.providerSegHtml({ id: 'an-provider-pills', active: _provider })}
-      </div>
-    </div>
-    <div id="an-results"></div>
-  `;
-
-  fb.bindPeriod({
-    prefix: 'an',
-    minDate: () => _minDate,
-    onChange: ({ preset, from, to }) => {
+  _activePreset = '30d';
+  ({ from: _from, to: _to } = _presetDates('30d'));
+  const initial = { preset: _activePreset, from: _from, to: _to, provider: _provider, agg: _agg };
+  container.innerHTML = QB.filterBar.html({ prefix: 'an', title: 'Usage analytics', sections, ...initial })
+    + '<div id="an-results"></div>';
+  sections.bind(container, () => {
+    container.scrollTop = 0;
+    for (const chart of [_lineChart, _donutChart, _sessionTimeChart]) chart?.resize?.();
+    if (sections.current === 'windows') _windowHistory.rebuild();
+  });
+  QB.filterBar.bind({
+    prefix: 'an', initial, minDate: () => _minDate,
+    async onChange({ preset, from, to, provider, agg }, previous) {
       _activePreset = preset;
       _from = from;
       _to = to;
-      _loadAndRender();
-    },
-  });
-
-  // Auflösungs-Umschaltung: betrifft nur den Linien-Chart.
-  container.querySelectorAll('#an-agg-pills .hr-seg-btn').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      if (btn.classList.contains('active')) return;
-      container.querySelectorAll('#an-agg-pills .hr-seg-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      _agg = btn.dataset.agg;
-      _updateLineTitle();
-      if (_agg === 'hourly') await _ensureHourlyBuckets();
-      if (_lastData) _buildLineChart(_lastData);
-      if (_lastData) _buildSessionTimeChart(_lastData);
-      // Auch die 5h-Fenster-Historie folgt der Auflösung (Woche ↔ Monat).
+      _provider = provider;
+      _agg = agg;
+      if (from !== previous.from || to !== previous.to || preset !== previous.preset) return _loadAndRender();
+      if (!_lastData) return;
+      if (agg === 'hourly') await _ensureHourlyBuckets();
+      if (!_lastData) return;
+      _applyProvider();
       _windowHistory.updateTitle();
       _windowHistory.rebuild();
-    });
-  });
-
-  // Globaler Provider-Toggle: steuert alle provider-abhängigen Sektionen.
-  // Lebt in der persistenten Controls-Leiste (nicht im neu gerenderten Ergebnis),
-  // daher Active-State manuell pflegen statt neu zu rendern.
-  container.querySelectorAll('#an-provider-pills .hr-seg-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      if (btn.classList.contains('active')) return;
-      container.querySelectorAll('#an-provider-pills .hr-seg-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      _provider = btn.dataset.prov;
-      _applyProvider();
-    });
+    },
   });
 }
 
@@ -195,10 +167,11 @@ async function _loadAndRender() {
   const results = document.getElementById('an-results');
   if (!results) return;
 
+  _lastData = null;
   const request = ++_requestGeneration;
   const key = _rangeKey();
   const isCurrent = () => request === _requestGeneration && key === _rangeKey();
-  results.innerHTML = '<div class="empty"><div class="loading-dots"><span></span><span></span><span></span></div></div>';
+  results.innerHTML = '<div class="empty"><div class="spinner"></div></div>';
 
   try {
     const data = await _analyticsData.load(_query());
@@ -223,131 +196,123 @@ async function _loadAndRender() {
 function _renderResults(data) {
   const results = document.getElementById('an-results');
   if (!results) return;
-
-  const winLabel = _winLabel();
-
+  const winLabel = QB.esc(_winLabel());
   results.innerHTML = `
-    <div class="an-section">
-      <div class="an-section-head">
-        <span class="an-section-title" id="an-line-title">${_lineTitle()}</span>
-        <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end">
-          <div class="mod-seg" id="an-ctype-pills">
-            <button class="${_chartMode === 'cost' ? 'active' : ''}" data-ctype="cost">$</button>
-            <button class="${_chartMode === 'roi'  ? 'active' : ''}" data-ctype="roi">ROI</button>
-          </div>
-          <div class="hr-chart-legend" id="an-line-legend">
-            <span class="hr-legend-dot" style="background:var(--claude-col)"></span>
-            <span class="hr-legend-dot" style="background:var(--codex-col)"></span>
-          </div>
-        </div>
-      </div>
-      <div class="an-chart-wrap"><canvas id="an-line-canvas"></canvas></div>
+    <div class="qb-notice warn qb-row" id="an-partial" hidden>
+      <span><b>Partial pricing</b> · Costs include priced usage only. All tokens are included. ROI is unavailable.</span>
+      <button class="qb-link" id="an-history">View history<i class="qb-chevron"></i></button>
     </div>
-
-    <div class="an-row2">
-      <div class="an-section">
-        <div class="an-section-head"><span class="an-section-title">USAGE BREAKDOWN (${winLabel})</span></div>
-        <div class="an-donut-wrap">
-          <canvas id="an-donut-canvas"></canvas>
-          <div class="an-donut-center" id="an-donut-center"></div>
-        </div>
-        <div class="an-legend" id="an-legend"></div>
-      </div>
-      <div class="an-section">
-        <div class="an-section-head"><span class="an-section-title">TOP MODELS BY COST (${winLabel})</span></div>
-        <table class="top-models-table">
-          <thead><tr><th>Model</th><th>Cost</th><th>%</th></tr></thead>
-          <tbody id="an-top-models-body"></tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="an-section">
-      <div class="an-section-head"><span class="an-section-title">ACTIVITY STATS (${winLabel})</span></div>
-      <div class="an-stats-grid" id="an-stats-grid"></div>
-    </div>
-
-    <div class="an-section">
-      <div class="an-section-head">
-        <span class="an-section-title" id="an-session-time-title">${_sessionTimeTitle()}</span>
-        <div class="hr-chart-legend" id="an-session-time-legend">
-          <span class="hr-legend-dot" style="background:var(--claude-col)"></span>
-          <span class="hr-legend-dot" style="background:var(--codex-col)"></span>
-        </div>
-      </div>
-      <div class="an-wh-sub">Average session time is the average duration of measurable sessions in each bucket. A session duration is last recorded activity minus first recorded activity; sessions with only one activity entry are excluded because their length cannot be measured.</div>
-      <div class="an-chart-wrap"><canvas id="an-session-time-canvas"></canvas></div>
-    </div>
-
-    <div class="an-row2">
-      <div class="an-section">
-        <div class="an-section-head"><span class="an-section-title">HOUR HEATMAP (${winLabel})</span></div>
-        <div id="an-hour-heatmap"></div>
-      </div>
-      <div class="an-section">
-        <div class="an-section-head"><span class="an-section-title">WEEKDAY (${winLabel})</span></div>
-        <div id="an-weekday-bars"></div>
-        <div class="an-section-head" style="margin-top:8px"><span class="an-section-title">TOP 5 DAYS</span></div>
-        <div id="an-top-days"></div>
-      </div>
-    </div>
-
-    <div class="an-section">
-      <div class="an-section-head"><span class="an-section-title">5H WINDOW PRESSURE (${winLabel})</span></div>
-      <div id="an-peak"></div>
-    </div>
-
-    <div class="an-section">
-      <div class="an-section-head"><span class="an-section-title">COST EFFICIENCY</span></div>
-      <div id="an-cost-eff"></div>
-    </div>
-
-    <div class="an-section">
-      <div class="an-section-head">
-        <span class="an-section-title" id="an-wh-title">${_windowHistory.title()}</span>
-        <div style="display:flex;gap:6px;align-items:center">
-          <div class="mod-seg" id="an-wh-pills">
-            <button class="${_windowHistory.mode() === 'util' ? 'active' : ''}" data-whmode="util">%</button>
-            <button class="${_windowHistory.mode() === 'used' ? 'active' : ''}" data-whmode="used">Cnt</button>
-            <button class="${_windowHistory.mode() === 'max'  ? 'active' : ''}" data-whmode="max">Max</button>
-          </div>
-          <div class="hr-chart-legend">
-            <span class="hr-legend-dot" style="background:var(--claude-col)"></span>
-            <span class="hr-legend-dot" style="background:var(--codex-col)"></span>
+    <div class="qb-stack" data-pane="overview">
+      <section class="qb-panel an-overview">
+        <div class="an-overview-kpis" id="an-overview-kpis"></div>
+        <div class="qb-row an-section-head">
+          <h2 id="an-line-title"></h2>
+          <div class="hr-chart-legend" id="an-line-legend"></div>
+          <div class="qb-row">
+            <button type="button" class="an-plot" id="an-plot" data-tip="Switch between bars and lines" aria-label="Switch between bars and lines">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M1 12l5-6 4 3 5-7M1 15h14"/></svg>
+            </button>
+            <div class="qb-segment" id="an-ctype-pills">
+              <button data-ctype="cost">Cost</button><button data-ctype="tokens">Tokens</button><button data-ctype="roi">ROI</button>
+            </div>
           </div>
         </div>
+        <div class="an-chart-wrap"><canvas id="an-line-canvas"></canvas></div>
+      </section>
+      <div class="qb-pair">
+        <section class="qb-panel" aria-label="Usage breakdown">
+          <h2>Cost by provider</h2>
+          <div class="an-cost-row">
+            <div class="an-donut-wrap"><canvas id="an-donut-canvas"></canvas><div id="an-donut-center"></div></div>
+            <div id="an-legend"></div>
+          </div>
+        </section>
+        <section class="qb-panel" id="an-mix"></section>
       </div>
-      <div class="an-wh-sub">5h windows used (peak above 5%) compared with the estimated number available each week.</div>
-      <div class="an-chart-wrap"><canvas id="an-wh-canvas"></canvas></div>
-      <div id="an-wh-note" class="an-wh-empty" hidden></div>
     </div>
-  `;
+    <div class="qb-stack" data-pane="activity" hidden>
+      <section class="qb-panel">
+        <div class="qb-row an-section-head">
+          <h2 id="an-session-time-title"></h2>
+          <div class="hr-chart-legend" id="an-session-time-legend"></div>
+        </div>
+        <div class="an-chart-wrap"><canvas id="an-session-time-canvas"></canvas></div>
+      </section>
+      <section class="qb-panel">
+        <div class="qb-row"><h2>Activity stats</h2><i class="info-icon" tabindex="0" data-tip="Average session time measures the time between first and last activity. Sessions with a single event count toward sessions but have no measurable duration.">i</i></div>
+        <div class="an-stats-grid" id="an-stats-grid"></div>
+      </section>
+    </div>
+    <div class="qb-stack" data-pane="patterns" hidden>
+      <section class="qb-panel an-patterns">
+        <div class="qb-row"><h2>Hourly activity</h2>
+          <div class="qb-segment"><button id="an-grid" class="active">Heatmap</button><button id="an-clock">Clock</button></div>
+        </div>
+        <div id="an-matrix"></div><div id="an-hour-heatmap" hidden></div>
+      </section>
+      <div class="qb-pair an-pattern-pair">
+        <section class="qb-panel">
+          <div class="qb-row"><h2 id="an-weekday-title">Cost by weekday</h2>
+            <div id="an-pattern-mode" class="qb-segment"><button data-pattern="cost">Cost</button><button data-pattern="calls">Calls</button></div>
+          </div>
+          <div id="an-weekday-bars"></div>
+        </section>
+        <section class="qb-panel">
+          <div class="qb-row"><h2>Top 5 days</h2><span class="muted" id="an-days-label"></span></div>
+          <div id="an-top-days"></div>
+        </section>
+      </div>
+    </div>
+    <div class="qb-stack" data-pane="efficiency" hidden>
+      <section class="qb-panel"><h2>Cost efficiency</h2><div id="an-cost-eff"></div></section>
+      <div class="qb-pair">
+        <section class="qb-panel">
+          <div class="qb-row"><h2>Top models by cost</h2><span class="muted">API equivalent</span></div>
+          <div id="an-top-models-body"></div>
+        </section>
+        <section class="qb-panel">
+          <div class="qb-row"><h2>Subscription return</h2><span class="qb-tag">${winLabel}</span></div>
+          <div id="an-return"></div>
+          <button class="qb-link" id="an-plans">Review subscriptions<i class="qb-chevron"></i></button>
+        </section>
+      </div>
+    </div>
+    <div data-pane="windows" hidden>
+      <div class="qb-pair an-window-panels">
+        <section class="qb-panel"><h2>5-hour pressure</h2><div id="an-peak"></div></section>
+        <section class="qb-panel">
+          <h2 id="an-wh-title">${_windowHistory.title()}</h2>
+          <div class="qb-row an-section-head">
+            <div class="qb-segment" id="an-wh-pills">
+              ${[['util','Utilization'],['used','Count'],['max','Max']].map(([mode,label]) =>
+                `<button data-whmode="${mode}" class="${_windowHistory.mode() === mode ? 'active' : ''}">${label}</button>`).join('')}
+            </div>
+            <div class="hr-chart-legend" id="an-wh-legend"></div>
+          </div>
+          <div class="an-chart-wrap"><canvas id="an-wh-canvas"></canvas></div>
+          <div id="an-wh-note" class="muted" hidden></div>
+          <div class="qb-notice">Counts 5-hour windows with a peak above 5% against estimated weekly capacity. Highlighted points include a bonus reset.</div>
+        </section>
+      </div>
+      <div class="qb-row muted an-window-foot">Pressure · ${winLabel}<span id="an-wh-range"></span></div>
+    </div>`;
 
+  sections.sync();
   _lastData = data;
-  _buildLineChart(data);
+  _applyProvider();
   _bindLineToggles();
-  _buildDonut(data);
-  _buildTopModels(data);
-  _buildStats(data);
-  _buildSessionTimeChart(data);
-  _buildHourHeatmap(data);
-  _buildWeekdayBars(data);
-  _buildTopDays(data);
-  _buildFiveHourPressure(data);
-  _buildCostEfficiency(data);
+  _bindPatterns();
+  document.getElementById('an-plans').addEventListener('click', () => QB.openTab('plans'));
+  document.getElementById('an-history').addEventListener('click', () => QB.openTab('history'));
+  QB.portalTip?.bindDataTips(results, '[data-tip]');
   void _windowHistory.render();
 }
 
 function _lineTitle() {
-  const winLabel = _winLabel();
-  if (_chartMode === 'roi') {
-    return `API EQUIVALENT FACTOR · RUNNING (${winLabel})`;
-  }
-  const per = _agg === 'monthly' ? 'AVG API COST/DAY · MONTH'
-            : _agg === 'weekly'  ? 'AVG API COST/DAY · WEEK'
-            : _agg === 'hourly'  ? 'API COST PER HOUR'
-            : 'API COST PER DAY';
-  return `${per} (${winLabel})`;
+  if (_chartMode === 'roi') return _agg === 'hourly' ? 'Running subscription ROI · Daily' : 'Running subscription ROI';
+  const unit = { daily: 'Daily', hourly: 'Hourly', weekly: 'Weekly', monthly: 'Monthly' }[_agg];
+  if (_chartMode === 'tokens') return unit + ' tokens';
+  return _agg === 'weekly' || _agg === 'monthly' ? unit + ' avg. cost / day' : unit + ' cost';
 }
 
 function _sessionTimeAgg() {
@@ -355,10 +320,7 @@ function _sessionTimeAgg() {
 }
 
 function _sessionTimeTitle() {
-  const unit = _sessionTimeAgg() === 'monthly' ? 'MONTH'
-             : _sessionTimeAgg() === 'weekly' ? 'WEEK'
-             : 'DAY';
-  return `AVG SESSION TIME · ${unit} (${_winLabel()})`;
+  return 'Average session time per ' + ({ daily: 'day', weekly: 'week', monthly: 'month' })[_sessionTimeAgg()];
 }
 
 function _updateSessionTimeTitle() {
@@ -384,11 +346,12 @@ async function _ensureHourlyBuckets() {
     if (!isCurrent()) return;
     const cr = batch?.claude || {};
     const xr = batch?.codex || {};
-    const cm = new Map((cr.rows || []).map(r => [r.bucket, r.costUSD || 0]));
-    const xm = new Map((xr.rows || []).map(r => [r.bucket, r.costUSD || 0]));
+    const cm = new Map((cr.rows || []).map(r => [r.bucket, r]));
+    const xm = new Map((xr.rows || []).map(r => [r.bucket, r]));
     const all = new Set([...cm.keys(), ...xm.keys()]);
     _hourlyBuckets = Array.from(all).sort().map(b => ({
-      date: b, days: 1, claudeUSD: cm.get(b) || 0, codexUSD: xm.get(b) || 0,
+      date: b, days: 1, claudeUSD: cm.get(b)?.costUSD || 0, codexUSD: xm.get(b)?.costUSD || 0,
+      claudeTokens: cm.get(b)?.totalTokens || 0, codexTokens: xm.get(b)?.totalTokens || 0,
     }));
   } catch { if (isCurrent()) _hourlyBuckets = []; }
 }
@@ -399,44 +362,53 @@ function _buildLineChart(data) {
   if (!ctx || typeof Chart === 'undefined') return;
 
   const partial = !!data.partialPricing?.[_provider];
-  if (partial) _chartMode = 'cost';
+  if (partial && _chartMode === 'roi') _chartMode = 'cost';
   document.querySelectorAll('#an-ctype-pills button').forEach(btn => {
     btn.disabled = partial && btn.dataset.ctype === 'roi';
     btn.classList.toggle('active', btn.dataset.ctype === _chartMode);
   });
   _updateLineTitle();
 
-  const buckets = _agg === 'hourly'
-    ? (_hourlyBuckets || [])
-    : _aggregateBuckets(data.dailyBuckets || [], _agg);
-  const labels  = buckets.map(b => _bucketLabel(b.date, _agg));
-
+  // Hourly usage reports contain API costs and tokens only. Subscription
+  // costs are billed by day, so ROI uses the daily plan series in this view.
   const isRoi = _chartMode === 'roi';
-  // Kosten: Ø $/Tag je Bucket (bei 'daily' == Tageswert). ROI: laufender
-  // kumulativer Faktor über die aufsummierten Bucket-Werte.
+  const resolution = isRoi && _agg === 'hourly' ? 'daily' : _agg;
+  const buckets = resolution === 'hourly'
+    ? (_hourlyBuckets || [])
+    : _aggregateBuckets(data.dailyBuckets || [], resolution);
+  const labels = buckets.map(b => _bucketLabel(b.date, resolution));
+
+  const plot = document.getElementById('an-plot');
+  plot.hidden = isRoi;
+  plot.setAttribute('aria-pressed', String(_bars));
+  // Cost uses the mean per day. ROI accumulates costs over the selected period.
   const claudeData = isRoi
     ? _cumulativeRoiSeries(buckets, 'claudeUSD', 'claudeSubUSD')
+    : _chartMode === 'tokens' ? buckets.map(b => b.claudeTokens)
     : buckets.map(b => b.days > 0 ? b.claudeUSD / b.days : 0);
   const codexData = isRoi
     ? _cumulativeRoiSeries(buckets, 'codexUSD', 'codexSubUSD')
+    : _chartMode === 'tokens' ? buckets.map(b => b.codexTokens)
     : buckets.map(b => b.days > 0 ? b.codexUSD / b.days : 0);
 
   // Plan-Wechsel-Marker (nur Tages/Wochen/Monats-Modus).
   const dayKeys = buckets.map(b => b.date);
-  const changes = _agg === 'hourly'
+  const changes = resolution === 'hourly'
     ? []
     : QB.charts.mapChangesToIndex(data.planChanges || [], dayKeys);
 
   // "Kein Abo"-Hinweis (nur ROI): keine Abo-Baseline im sichtbaren Bereich.
-  const totalSub = buckets.reduce((s, b) => s + (b.claudeSubUSD || 0) + (b.codexSubUSD || 0), 0);
+  const totalSub = buckets.reduce((sum, b) => sum
+    + (_provider !== 'codex' ? b.claudeSubUSD || 0 : 0)
+    + (_provider !== 'claude' ? b.codexSubUSD || 0 : 0), 0);
   _renderNoPlanChip(isRoi && totalSub === 0);
 
   const datasets = [
     {
       label: 'Claude',
       data: claudeData,
-      borderColor: '#DA785B',
-      backgroundColor: 'rgba(218,120,91,0.08)',
+      borderColor: '#ff9771',
+      backgroundColor: 'rgba(255,151,113,0.10)',
       borderWidth: 1.5,
       pointRadius: 2,
       pointHoverRadius: 4,
@@ -446,8 +418,8 @@ function _buildLineChart(data) {
     {
       label: 'Codex',
       data: codexData,
-      borderColor: '#4B55C8',
-      backgroundColor: 'rgba(75,85,200,0.07)',
+      borderColor: '#8da6ff',
+      backgroundColor: 'rgba(141,166,255,0.10)',
       borderWidth: 1.5,
       pointRadius: 2,
       pointHoverRadius: 4,
@@ -456,10 +428,18 @@ function _buildLineChart(data) {
     },
   ];
 
+  if (_bars && !isRoi) {
+    for (const series of datasets) {
+      series.backgroundColor = series.borderColor;
+      series.borderWidth = 0;
+      series.borderRadius = 4;
+      series.maxBarThickness = 42;
+    }
+  }
   const visibleDatasets = _visibleLineDatasets(_provider, datasets);
   _renderLineLegend(visibleDatasets);
 
-  _lineChart = QB.charts.createLine(ctx, labels, visibleDatasets, { yFormat: isRoi ? 'roi' : 'cost', planChanges: changes });
+  _lineChart = QB.charts.createLine(ctx, labels, visibleDatasets, { yFormat: _chartMode, stackedBars: _bars && !isRoi, planChanges: changes });
 }
 
 function _sessionDurationBucketsFor(data) {
@@ -479,8 +459,8 @@ function _buildSessionTimeChart(data) {
     {
       label: 'Claude',
       data: buckets.map(b => b.claudeMinutes || 0),
-      borderColor: '#DA785B',
-      backgroundColor: 'rgba(218,120,91,0.08)',
+      borderColor: '#ff9771',
+      backgroundColor: 'rgba(255,151,113,0.10)',
       borderWidth: 1.5,
       pointRadius: 2,
       pointHoverRadius: 4,
@@ -490,8 +470,8 @@ function _buildSessionTimeChart(data) {
     {
       label: 'Codex',
       data: buckets.map(b => b.codexMinutes || 0),
-      borderColor: '#4B55C8',
-      backgroundColor: 'rgba(75,85,200,0.07)',
+      borderColor: '#8da6ff',
+      backgroundColor: 'rgba(141,166,255,0.10)',
       borderWidth: 1.5,
       pointRadius: 2,
       pointHoverRadius: 4,
@@ -506,20 +486,28 @@ function _buildSessionTimeChart(data) {
   _sessionTimeChart = QB.charts.createLine(ctx, labels, visibleDatasets, { yFormat: 'minutes' });
 }
 
+function _legend(id, datasets, chart) {
+  const legend = document.getElementById(id);
+  legend.innerHTML = datasets.map((d, index) =>
+    `<button data-index="${index}" aria-pressed="true"><i class="model-dot" style="background:${d.borderColor}"></i>${QB.esc(d.label)}</button>`).join('');
+  for (const button of legend.querySelectorAll('button')) {
+    button.addEventListener('click', () => {
+      const current = chart();
+      const index = Number(button.dataset.index);
+      const visible = !current.isDatasetVisible(index);
+      current.setDatasetVisibility(index, visible);
+      current.update();
+      button.setAttribute('aria-pressed', String(visible));
+    });
+  }
+}
+
 function _renderLineLegend(datasets) {
-  const legend = document.getElementById('an-line-legend');
-  if (!legend) return;
-  legend.innerHTML = datasets.map(d => (
-    `<span class="hr-legend-dot" style="background:${QB.esc(d.borderColor)}"></span>`
-  )).join('');
+  _legend('an-line-legend', datasets, () => _lineChart);
 }
 
 function _renderSessionTimeLegend(datasets) {
-  const legend = document.getElementById('an-session-time-legend');
-  if (!legend) return;
-  legend.innerHTML = datasets.map(d => (
-    `<span class="hr-legend-dot" style="background:${QB.esc(d.borderColor)}"></span>`
-  )).join('');
+  _legend('an-session-time-legend', datasets, () => _sessionTimeChart);
 }
 
 // Zeigt/entfernt einen kleinen Hinweis-Chip über dem Linien-Chart, wenn im
@@ -537,7 +525,7 @@ function _renderNoPlanChip(show) {
   chip.className = 'an-noplan-chip';
   chip.setAttribute('role', 'button');
   chip.setAttribute('tabindex', '0');
-  chip.textContent = "No subscription set up — configure in the Subscriptions tab";
+  chip.textContent = "No subscription cost for these periods. Review plans";
   const go = () => document.getElementById('tab-plans')?.click();
   chip.addEventListener('click', go);
   chip.addEventListener('keydown', e => {
@@ -547,6 +535,10 @@ function _renderNoPlanChip(show) {
 }
 
 function _bindLineToggles() {
+  document.getElementById('an-plot').addEventListener('click', () => {
+    _bars = !_bars;
+    if (_lastData) _buildLineChart(_lastData);
+  });
   document.querySelectorAll('#an-ctype-pills button').forEach(btn => {
     btn.addEventListener('click', () => {
       if (btn.classList.contains('active')) return;
@@ -561,64 +553,81 @@ function _bindLineToggles() {
 
 function _updateLineTitle() {
   const el = document.getElementById('an-line-title');
-  if (el) el.textContent = _lineTitle() + (_lastData?.partialPricing?.[_provider] ? ' · PARTIAL PRICING' : '');
+  if (el) el.textContent = _lineTitle();
+}
+
+function _cost(data) {
+  return data.apiCostUSD?.[_provider === 'all' ? 'total' : _provider] ?? 0;
+}
+
+function _buildOverview(data) {
+  const partial = !!data.partialPricing?.[_provider];
+  const api = _cost(data);
+  const plan = data.subscriptionCostUSD?.[_provider === 'all' ? 'total' : _provider] ?? 0;
+  const roi = data.roiFactor?.[_provider === 'all' ? 'combined' : _provider] ?? 0;
+  const amount = partial && !api ? '—' : `$${api.toFixed(2)}`;
+  const ret = partial || !plan ? '—' : `${roi.toFixed(2)}×`;
+  const c = _provider === 'codex' ? {} : data.totalTokens?.claude ?? {};
+  const x = _provider === 'claude' ? {} : data.totalTokens?.codex ?? {};
+  const parts = [
+    ['Cache read', (c.cacheRead || 0) + (x.cached || 0), 'var(--activity-col)'],
+    ['Input', (c.input || 0) + (x.input || 0), 'var(--codex-col)'],
+    ['Output', (c.output || 0) + (x.output || 0), 'var(--claude-col)'],
+    ['Cache write', (c.cacheCreate || 0) + (x.cacheCreate || 0), 'var(--purple)'],
+  ];
+  const total = parts.reduce((sum, item) => sum + item[1], 0);
+  const kpis = [
+    [partial ? 'Known API cost' : 'Estimated API cost', amount],
+    [partial ? 'Known daily avg.' : 'Daily average', partial && !api ? '—' : `$${(api / Math.max(1, data.windowDays || 1)).toFixed(2)}`],
+    ['Total tokens', QB.fmtTokens(total)],
+    ['Sessions', _pick(data.sessionStats, {}).count ?? 0],
+  ];
+  document.getElementById('an-partial').hidden = !partial;
+  document.getElementById('an-overview-kpis').innerHTML = kpis.map(([k, v]) =>
+    `<div><span class="muted">${k}</span><strong>${v}</strong></div>`
+  ).join('');
+  document.getElementById('an-mix').innerHTML = `<div class="qb-row"><h2>Token mix</h2><span class="muted">${QB.fmtTokens(total)} tokens</span></div>
+    <div class="an-mix-bar">${parts.filter(p => p[1]).map(([, value, color]) =>
+      `<i style="flex:${value};background:${color}"></i>`).join('')}</div>
+    <div class="an-mix-items">${parts.map(([name, value, color]) =>
+      `<div class="qb-row" tabindex="0" data-tip="${value.toLocaleString('en-US')} tokens · ${total ? (100 * value / total).toFixed(1) : 0}%"><span><i class="model-dot" style="background:${color}"></i>${name}</span><b>${QB.fmtTokens(value)}</b></div>`
+    ).join('')}</div>`;
+  document.getElementById('an-return').innerHTML = `<strong class="an-roi" style="color:${!partial && plan ? QB.roiColor(roi) : 'var(--t400)'}">${ret}</strong>
+    <p class="muted">${partial ? 'ROI is unavailable with partial pricing.' : plan ? 'API equivalent ÷ prorated plan cost' : 'Set up a plan to calculate ROI.'}</p>
+    <div class="qb-row">${partial ? 'Known cost' : 'API equivalent'}<b>${amount}</b></div>
+    <div class="qb-row">Plan cost<b>$${plan.toFixed(2)}</b></div>`;
 }
 
 function _buildDonut(data) {
-  if (_donutChart) { _donutChart.destroy(); _donutChart = null; }
+  _donutChart?.destroy();
   const ctx = document.getElementById('an-donut-canvas');
   if (!ctx || typeof Chart === 'undefined') return;
-
-  const claudeCost = data.apiCostUSD?.claude ?? 0;
-  const codexCost  = data.apiCostUSD?.codex  ?? 0;
-  const total      = claudeCost + codexCost;
-
-  const chartData   = total > 0 ? [claudeCost, codexCost] : [1, 1];
-  const chartColors = ['#DA785B', '#4B55C8'];
-  const labels      = ['Claude', 'Codex'];
-
-  _donutChart = QB.charts.createDoughnut(ctx, labels, chartData, chartColors, { empty: total <= 0 });
-
-  const roi    = data.roiFactor?.combined ?? 0;
+  const rows = ['claude', 'codex'].filter(id => _provider === 'all' || id === _provider).map(id => ({
+    label: id === 'claude' ? 'Claude' : 'Codex', cost: data.apiCostUSD?.[id] ?? 0, color: QB.providerColor(id),
+  }));
+  const total = _cost(data);
+  _donutChart = QB.charts.createDoughnut(ctx, rows.map(p => p.label), total ? rows.map(p => p.cost) : [1],
+    total ? rows.map(p => p.color) : ['#343944'], { empty: total <= 0 });
   const center = document.getElementById('an-donut-center');
-  if (center) {
-    center.innerHTML = data.partialPricing?.all
-      ? '<div class="an-donut-center-val">—</div><div class="an-donut-center-lbl">Partial pricing</div>'
-      : `
-      <div class="an-donut-center-val" style="color:${QB.roiColor(roi)}">${roi.toFixed(1)}×</div>
-      <div class="an-donut-center-lbl">ROI</div>
-    `;
-  }
-
-  const legend = document.getElementById('an-legend');
-  if (legend && total > 0) {
-    legend.innerHTML = [
-      { label: 'Claude', cost: claudeCost, color: '#DA785B' },
-      { label: 'Codex',  cost: codexCost,  color: '#4B55C8' },
-    ].map(p => `
-      <div class="an-legend-row">
-        <span class="an-legend-dot" style="background:${p.color}"></span>
-        <span>${QB.esc(p.label)}</span>
-        <span class="an-legend-pct">$${p.cost.toFixed(2)} · ${total > 0 ? ((p.cost/total)*100).toFixed(0) : 0}%</span>
-      </div>
-    `).join('');
-  }
+  center.textContent = !total && data.partialPricing?.[_provider] ? '—' : `$${total.toFixed(2)}`;
+  document.getElementById('an-legend').innerHTML = rows.map(p => `
+    <div class="an-legend-row">
+      <span><i class="model-dot" style="background:${p.color}"></i>${p.label}</span>
+      <b>$${p.cost.toFixed(2)}</b><span class="muted">${total ? (p.cost / total * 100).toFixed(1) : 0}%</span>
+    </div>`).join('');
 }
 
 function _buildTopModels(data) {
-  const tbody = document.getElementById('an-top-models-body');
-  if (!tbody) return;
-  if (!data.topModels?.length) {
-    tbody.innerHTML = '<tr><td colspan="3" style="color:var(--t400);text-align:center;padding:8px">No data</td></tr>';
-    return;
-  }
-  tbody.innerHTML = data.topModels.map(m => `
-    <tr>
-      <td class="model-name" title="${QB.esc(m.model)}">${QB.esc(QB.shortModelName(m.model))}</td>
-      <td>$${(m.costUSD).toFixed(2)}</td>
-      <td>${(m.pctOfTotal * 100).toFixed(0)}%</td>
-    </tr>
-  `).join('');
+  const list = document.getElementById('an-top-models-body');
+  const models = (data.topModels || []).filter(m => _provider === 'all' || m.provider === _provider).slice(0, 5);
+  const max = Math.max(.001, ...models.map(m => m.costUSD));
+  const total = _cost(data);
+  list.innerHTML = models.length ? models.map(m => `
+    <div class="an-model" style="--prov:${QB.providerColor(m.provider)}">
+      <div class="an-legend-row"><span class="model-name" tabindex="0" data-tip="${QB.esc(m.model)}"><i class="model-dot"></i>${QB.esc(QB.shortModelName(m.model, 'display'))}</span>
+        <b>$${m.costUSD.toFixed(2)}</b><span class="muted">${total ? (m.costUSD * 100 / total).toFixed(1) : 0}%</span></div>
+      <div class="an-track"><i style="width:${m.costUSD / max * 100}%"></i></div>
+    </div>`).join('') : '<div class="empty">No priced models</div>';
 }
 
 function _buildStats(data) {
@@ -656,6 +665,7 @@ function _buildStats(data) {
 
   const sessions = _pick(data.sessionStats, {});
   const partial = data.partialPricing?.[_provider];
+  const hasRoi = !partial && data.subscriptionCostUSD?.[_provider === 'all' ? 'total' : _provider] > 0;
 
   const tiles = [
     { lbl: 'Active days',      val: `${data.activeDays ?? 0}/${data.windowDays ?? 30}` },
@@ -664,74 +674,125 @@ function _buildStats(data) {
     { lbl: 'Sessions',         val: `${sessions.count ?? 0}` },
     { lbl: 'Ses/day',          val: `${sessions.sessionsPerActiveDay ?? 0}` },
     { lbl: 'Total hours',      val: `${sessions.totalHours ?? 0} h` },
-    { lbl: partial ? 'Known cost' : 'API cost', val: partial && !apiCost ? '—' : `$${apiCost.toFixed(0)}`, color: 'var(--t100)' },
-    { lbl: 'ROI', val: partial ? '—' : `${roi.toFixed(1)}×`, color: partial ? 'var(--t400)' : QB.roiColor(roi) },
+    { lbl: partial ? 'Known cost' : 'API cost', val: partial && !apiCost ? '—' : `$${apiCost.toFixed(2)}`, color: 'var(--t100)' },
+    { lbl: 'ROI', val: hasRoi ? `${roi.toFixed(1)}×` : '—', color: hasRoi ? QB.roiColor(roi) : 'var(--t400)' },
     { lbl: 'Tokens',           val: QB.fmtTokens(tokens) },
   ];
 
   grid.innerHTML = tiles.map(_statTileHtml).join('');
-  _bindAnalyticsStatTooltips(grid);
+
 }
 
 function _statTileHtml(t) {
   const tip = _statTooltip(t.lbl);
+  const names = { 'Ses/day': 'Sessions / day', 'ROI': 'Sub ROI', 'Tokens': 'Input + output',
+    '$/1k output': 'API / 1K output', '$/hr (API)': 'API / active hour', '$/hr (sub)': 'Plan / active hour',
+    '$/session': 'API / session', 'Out tok/hr': 'Output / hour', 'Tok/session': 'Tokens / session' };
   const tipAttrs = tip
     ? ` tabindex="0" aria-label="${QB.esc(`${t.lbl}: ${tip}`)}" data-tip="${QB.esc(tip)}"`
     : '';
   return `
     <div class="an-stat-tile${tip ? ' an-stat-tip' : ''}"${tipAttrs}>
-      <div class="an-stat-lbl">${QB.esc(t.lbl)}</div>
+      <div class="an-stat-lbl">${QB.esc(names[t.lbl] || t.lbl)}</div>
       <div class="an-stat-val" style="${t.color ? `color:${t.color}` : ''}">${QB.esc(String(t.val))}</div>
     </div>
   `;
 }
 
-// Stat tiles re-render via innerHTML; the delegated portal tooltip binds once per container.
-function _bindAnalyticsStatTooltips(root) {
-  QB.portalTip?.bindDataTips(root, '.an-stat-tip[data-tip]');
+let _patternMode = 'cost';
+let _clock = false;
+
+function _bindPatterns() {
+  const change = clock => {
+    _clock = clock;
+    document.getElementById('an-grid').classList.toggle('active', !clock);
+    document.getElementById('an-clock').classList.toggle('active', clock);
+    document.getElementById('an-hour-heatmap').hidden = !clock;
+    document.getElementById('an-matrix').hidden = clock;
+    if (clock) _buildHourHeatmap(_lastData);
+  };
+  document.getElementById('an-grid').classList.toggle('active', !_clock);
+  document.getElementById('an-clock').classList.toggle('active', _clock);
+  document.getElementById('an-hour-heatmap').hidden = !_clock;
+  document.getElementById('an-matrix').hidden = _clock;
+  document.getElementById('an-matrix').addEventListener('keydown', event => {
+    const delta = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 24, ArrowUp: -24 }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    const cells = [...event.currentTarget.querySelectorAll('i')];
+    const next = cells[cells.indexOf(event.target) + delta];
+    if (!next) return;
+    event.target.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+  });
+  document.getElementById('an-grid').addEventListener('click', () => change(false));
+  document.getElementById('an-clock').addEventListener('click', () => change(true));
+  for (const btn of document.querySelectorAll('#an-pattern-mode button')) {
+    btn.addEventListener('click', () => { _patternMode = btn.dataset.pattern; _buildDayPatterns(_lastData); });
+  }
 }
 
-function _buildWeekdayBars(data) {
-  const el = document.getElementById('an-weekday-bars');
-  if (!el) return;
-  const dist = _pick(data.weekdayDistribution, []);
-  el.innerHTML = dist.map(d => `
-    <div class="an-wkday-row" style="--wk-pct:${(d.pct * 100).toFixed(1)}%">
-      <span class="an-wkday-lbl">${QB.esc(_weekdayLabel(d))}</span>
-      <div class="an-wkday-track">
-        <div class="an-wkday-fill"></div>
-      </div>
-      <span class="an-wkday-pct">${(d.pct * 100).toFixed(0)}%</span>
-    </div>
-  `).join('');
-}
-
-function _buildTopDays(data) {
-  const el = document.getElementById('an-top-days');
-  if (!el) return;
-  const days = _pick(data.topActiveDays, []);
-  if (!days.length) {
-    el.innerHTML = '<div style="color:var(--t400);font-size:10px">No data</div>';
+function _buildMatrix(data) {
+  const hours = _pick(data.hoursByDay, []);
+  const el = document.getElementById('an-matrix');
+  if (!hours.length || !hours.some(row => row.some(Boolean))) {
+    el.innerHTML = '<div class="empty">No activity for the selected period</div>';
     return;
   }
-  const maxCalls = Math.max(...days.map(d => d.count), 1);
-  el.innerHTML = '<div class="an-top-days">' + days.map((d, index) => `
-    <div class="an-top-day-row">
-      <span class="an-top-day-rank">${index + 1}</span>
-      <span class="an-top-day-date">${QB.esc(d.date)}</span>
-      <span class="an-top-day-count">${d.count}<small>Calls</small></span>
-      <span class="an-top-day-spark" style="--day-pct:${((d.count / maxCalls) * 100).toFixed(1)}%"></span>
-      <span class="an-top-day-tokens">${QB.fmtTokens(d.outputTokens)} out</span>
-    </div>
-  `).join('') + '</div>';
+  const peak = Math.max(1, ...hours.flat());
+  const scale = Array.from({ length: 24 }, (_, i) => i);
+  const format = hour => String(hour).padStart(2, '0');
+  el.innerHTML = '<span></span>' + scale.map(h => `<span>${h % 3 ? '' : format(h)}</span>`).join('')
+    + [1,2,3,4,5,6,0].map(day => {
+      const label = _weekdayLabel({ day });
+      return `<span>${label.slice(0, 3)}</span>` + hours[day].map((n, hour) => {
+        const tip = `${label} · ${format(hour)}:00 · ${n} activities`;
+        return `<i tabindex="${day === 1 && hour === 0 ? 0 : -1}" role="img" aria-label="${tip}" data-tip="${tip}" style="--heat:${n ? Math.round(14 + n / peak * 86) : 0}%"></i>`;
+      }).join('');
+    }).join('');
+}
+
+function _buildDayPatterns(data) {
+  const calls = _patternMode === 'calls';
+  const unit = calls ? 'Activity' : data.partialPricing?.[_provider] ? 'Known cost' : 'Cost';
+  document.getElementById('an-weekday-title').textContent = unit + ' by weekday';
+  document.getElementById('an-days-label').textContent = calls ? 'Calls · output' : 'API cost';
+  for (const button of document.querySelectorAll('[data-pattern]')) button.classList.toggle('active', button.dataset.pattern === _patternMode);
+  const dist = _pick(data.weekdayDistribution, []);
+  const costs = (data.dailyBuckets || []).map(b => ({
+    date: b.date, count: (_provider !== 'codex' ? b.claudeUSD || 0 : 0) + (_provider !== 'claude' ? b.codexUSD || 0 : 0),
+  }));
+  const amounts = Array(7).fill(0);
+  for (const item of costs) amounts[new Date(item.date + 'T12:00:00').getDay()] += item.count;
+  const series = [1,2,3,4,5,6,0].map(day => {
+    const row = dist.find(d => d.day === day);
+    const value = calls ? row?.pct || 0 : amounts[day];
+    return { day, value, count: row?.count ?? 0 };
+  });
+  const max = Math.max(.001, ...series.map(d => d.value));
+  document.getElementById('an-weekday-bars').innerHTML = series.map(({ day, value, count }) => {
+    const label = _weekdayLabel({ day });
+    const text = calls ? `${(value * 100).toFixed(0)}%` : `$${value.toFixed(2)}`;
+    return `<div class="an-weekday" tabindex="0" data-tip="${label} · ${text} · ${count} calls">
+      <span>${text}</span><i class="${value === max ? 'best' : ''}" style="height:${Math.max(1, value / max * 54)}px"></i>${label.slice(0, 3)}</div>`;
+  }).join('');
+  const days = calls ? _pick(data.topActiveDays, []) : costs.filter(d => d.count > 0).sort((a,b) => b.count - a.count).slice(0, 5);
+  const peak = Math.max(...days.map(d => d.count), .01);
+  document.getElementById('an-top-days').innerHTML = days.length ? days.map((d, index) => `
+    <div class="an-top-day-row" tabindex="0" data-tip="${QB.esc(d.date)}">
+      <span>0${index + 1}</span>${_bucketLabel(d.date, 'daily')}
+      <div class="an-track"><i style="width:${d.count / peak * 100}%"></i></div>
+      <b>${calls ? `${d.count} · ${QB.fmtTokens(d.outputTokens)} out` : `$${d.count.toFixed(2)}`}</b>
+    </div>`).join('') : '<div class="empty">No data</div>';
 }
 
 const _PRESSURE_BUCKETS = [
-  { key: 'crit', lbl: '>=90%', color: '#e55' },
-  { key: 'high', lbl: '75-90', color: '#f59830' },
-  { key: 'mid',  lbl: '50-75', color: '#b9d617' },
-  { key: 'low',  lbl: '25-50', color: '#52d017' },
-  { key: 'min',  lbl: '5-25',  color: '#3a8a2a' },
+  { key: 'crit', lbl: '≥90%', color: '#ff858d' },
+  { key: 'high', lbl: '75-90', color: '#ffbd71' },
+  { key: 'mid',  lbl: '50-75', color: '#a4ed70' },
+  { key: 'low',  lbl: '25-50', color: '#55d4be' },
+  { key: 'min',  lbl: '5-25',  color: '#8da6ff' },
 ];
 
 function _pressureColumn(title, dist) {
@@ -769,7 +830,7 @@ function _buildFiveHourPressure(data) {
   const el = document.getElementById('an-peak');
   if (!el) return;
   const dist  = _pick(data.fiveHourPressure, null);
-  const title = _provider === 'claude' ? 'CLAUDE' : _provider === 'codex' ? 'CODEX' : 'ALL PROVIDERS';
+  const title = _provider === 'claude' ? 'Claude' : _provider === 'codex' ? 'Codex' : 'All providers';
   el.innerHTML = `
     <div class="an-pressure">
       ${_pressureColumn(title, dist)}
@@ -799,7 +860,7 @@ function _buildCostEfficiency(data) {
 
   elTiles.innerHTML = `<div class="an-stats-grid">` +
     tiles.map(_statTileHtml).join('') + '</div>';
-  _bindAnalyticsStatTooltips(elTiles);
+
 }
 
 // ── 5h-Fenster-Historie: ein Chart, beide Anbieter, umschaltbare Metrik ──────

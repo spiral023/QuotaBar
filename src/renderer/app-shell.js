@@ -1,10 +1,6 @@
 /* global QB */
 'use strict';
 
-// IIFE-gekapselt (wie die Tab-Skripte): die App-Shell-Symbole (switchTab,
-// render, loadAnalyticsSummary, …) bleiben lokal statt den globalen Renderer-
-// Scope zu verschmutzen. Nach außen wird nur über QB.* kommuniziert; nichts
-// referenziert diese Symbole von außen (verifiziert).
 (function () {
 
     let lastRefreshedAt = null;
@@ -18,40 +14,50 @@
 
     const TAB_ORDER = ['live', 'analytics', 'models', 'notifications', 'history', 'plans', 'system'];
 
-    function switchTab(tab) {
-      if (inSettings) {
-        inSettings = false;
-        document.getElementById('view-settings').hidden = true;
-        document.getElementById('btn-settings').classList.remove('active');
+    function showView() {
+      QB.portalTip?.hide();
+      for (const name of TAB_ORDER) {
+        const view = document.getElementById('view-' + (name === 'live' ? 'dashboard' : name));
+        const active = !inSettings && name === activeTab;
+        view.hidden = !active;
+        const button = document.getElementById('tab-' + name);
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', String(active));
       }
-      activeTab = tab;
-      document.getElementById('view-dashboard').hidden     = tab !== 'live';
-      document.getElementById('view-analytics').hidden     = tab !== 'analytics';
-      document.getElementById('view-models').hidden        = tab !== 'models';
-      document.getElementById('view-notifications').hidden = tab !== 'notifications';
-      document.getElementById('view-history').hidden       = tab !== 'history';
-      document.getElementById('view-plans').hidden         = tab !== 'plans';
-      document.getElementById('view-system').hidden        = tab !== 'system';
-      document.querySelectorAll('.tab-btn').forEach(b =>
-        b.classList.toggle('active', b.dataset.tab === tab)
-      );
-      const idx = TAB_ORDER.indexOf(tab);
-      if (idx >= 0) document.querySelector('.tab-nav').style.setProperty('--nav-idx', idx);
-      if (tab === 'analytics')     QB.renderAnalytics();
-      if (tab === 'models')        QB.renderModels();
-      if (tab === 'notifications') QB.renderNotifications();
-      if (tab === 'history')       QB.renderHistory();
-      if (tab === 'plans' && QB.renderPlans) QB.renderPlans();
-      if (tab === 'system')        QB.renderSystem();
+      document.getElementById('view-settings').hidden = !inSettings;
+      const settings = document.getElementById('btn-settings');
+      settings.classList.toggle('active', inSettings);
+      settings.setAttribute('aria-pressed', String(inSettings));
     }
 
-    document.getElementById('tab-live').addEventListener('click',          () => switchTab('live'));
-    document.getElementById('tab-analytics').addEventListener('click',     () => switchTab('analytics'));
-    document.getElementById('tab-models').addEventListener('click', () => switchTab('models'));
-    document.getElementById('tab-notifications').addEventListener('click', () => switchTab('notifications'));
-    document.getElementById('tab-history').addEventListener('click',       () => switchTab('history'));
-    document.getElementById('tab-plans').addEventListener('click',         () => switchTab('plans'));
-    document.getElementById('tab-system').addEventListener('click',        () => switchTab('system'));
+    function switchTab(tab, section) {
+      if (!TAB_ORDER.includes(tab)) return;
+      inSettings = false;
+      activeTab = tab;
+      showView();
+      if (tab === 'analytics')     QB.renderAnalytics();
+      if (tab === 'models')        QB.renderModels();
+      if (tab === 'notifications') QB.renderNotifications(section);
+      if (tab === 'history')       QB.renderHistory();
+      if (tab === 'plans' && QB.renderPlans) QB.renderPlans();
+      if (tab === 'system')        QB.renderSystem(section);
+    }
+
+    QB.openTab = switchTab;
+    for (const tab of TAB_ORDER) {
+      const button = document.getElementById('tab-' + tab);
+      button.addEventListener('click', () => switchTab(tab));
+    }
+    showView();
+    QB.portalTip?.bindDataTips(document.body, '.tbtn[data-tip], .tab-btn[data-tip], .logo-version [data-tip]');
+    QB.portalTip?.bindDataTips(document.getElementById('view-dashboard'), '[data-tip]');
+    document.body.addEventListener('scroll', () => QB.portalTip?.hide(), true);
+    document.body.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && inSettings) {
+        event.preventDefault();
+        document.getElementById('btn-back').click();
+      }
+    });
 
     // ── IPC ──────────────────────────────────────────────────────
 
@@ -80,7 +86,18 @@
       document.body.classList.toggle('view-compact',   data.viewMode !== 'dashboard');
       const s = await QB.ipc.invoke('settings:get');
       QB.settings = s;
+      const compact = data.viewMode !== 'dashboard';
+      for (const button of document.querySelectorAll('.tab-btn')) {
+        const name = button.querySelector('.tab-lbl')?.textContent;
+        if (name) button.setAttribute('aria-label', name);
+        if (compact && name) button.dataset.tip = name;
+      }
+      const modeButton = document.getElementById('btn-view-switch');
+      modeButton.dataset.tip = compact ? 'Open dashboard' : 'Switch to compact view';
+      modeButton.setAttribute('aria-label', modeButton.dataset.tip);
+      if (compact) modeButton.innerHTML = '<svg viewBox="0 0 16 16" stroke="currentColor" fill="none"><path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/></svg>';
       if (_lastSnapshots) render(_lastSnapshots);
+      updateFooter();
       pollIntervalSec = s.pollIntervalSeconds ?? 120;
       restartRefreshFuse();
       // Cost Window initialisieren
@@ -89,7 +106,8 @@
         p.classList.toggle('active', p.dataset.win === activeCostWindow);
       });
       // Insights-Panel Zustand
-      if (s.insightsPanelOpen) document.getElementById('insights-panel').classList.add('open');
+      document.getElementById('insights-panel').classList.toggle('open', !!s.insightsPanelOpen);
+      document.getElementById('insights-toggle').setAttribute('aria-expanded', String(!!s.insightsPanelOpen));
       // Analytics sofort laden — Skeleton statt "—"/"Lädt…" beim Start
       void loadAnalyticsSummary(activeCostWindow, { skeleton: true }).finally(() => {
         void prefetchDashboardData(activeCostWindow);
@@ -98,7 +116,10 @@
 
     QB.ipc.on('window:pin-state', (pinned) => {
       document.getElementById('btn-pin').classList.toggle('active', pinned);
-      document.getElementById('btn-pin').title = pinned ? 'Unpin window' : 'Keep window open';
+      const pin = document.getElementById('btn-pin');
+      pin.dataset.tip = pinned ? 'Unpin window' : 'Keep window open';
+      pin.setAttribute('aria-label', pin.dataset.tip);
+      pin.setAttribute('aria-pressed', String(pinned));
     });
 
     void loadAppChromeMeta();
@@ -126,18 +147,26 @@
       await QB.ipc.invoke('window:set-view', newMode);
     });
 
+    document.getElementById('open-dashboard').addEventListener('click', () => {
+      document.getElementById('btn-view-switch').click();
+    });
+    function closeSettings() {
+      inSettings = false;
+      showView();
+      // The settings view hides the active tab. Repopulate reports that
+      // may have been invalidated while it was hidden.
+      if (activeTab === 'analytics') QB.renderAnalytics();
+      if (activeTab === 'models') QB.renderModels();
+      document.getElementById('btn-settings').focus();
+    }
+    document.getElementById('btn-back').addEventListener('click', closeSettings);
     document.getElementById('btn-settings').addEventListener('click', () => {
-      inSettings = !inSettings;
-      document.getElementById('view-dashboard').hidden     = inSettings || activeTab !== 'live';
-      document.getElementById('view-analytics').hidden     = inSettings || activeTab !== 'analytics';
-      document.getElementById('view-models').hidden        = inSettings || activeTab !== 'models';
-      document.getElementById('view-notifications').hidden = inSettings || activeTab !== 'notifications';
-      document.getElementById('view-history').hidden       = inSettings || activeTab !== 'history';
-      document.getElementById('view-plans').hidden         = inSettings || activeTab !== 'plans';
-      document.getElementById('view-system').hidden        = inSettings || activeTab !== 'system';
-      document.getElementById('view-settings').hidden      = !inSettings;
-      document.getElementById('btn-settings').classList.toggle('active', inSettings);
-      if (inSettings) loadSettingsUI();
+      if (inSettings) return closeSettings();
+      inSettings = true;
+      showView();
+      const label = document.getElementById('tab-' + activeTab).querySelector('.tab-lbl').textContent;
+      document.getElementById('settings-return').textContent = 'Back to ' + label;
+      void loadSettingsUI();
     });
 
     // ── Interval pills ───────────────────────────────────────────
@@ -251,10 +280,11 @@
         if (QB.clearAnalyticsCache) QB.clearAnalyticsCache();
         if (QB.clearModelsCache) QB.clearModelsCache();
         QB.settings = { ...(QB.settings || {}), ...payload };
+        if (!inSettings && activeTab === 'models') QB.renderModels();
         QB.closeHistoryDay?.();
         if (_lastSnapshots) render(_lastSnapshots);
         btn.textContent = '✓ Saved';
-        setTimeout(() => { btn.textContent = 'Save Settings'; btn.disabled = false; }, 1800);
+        setTimeout(() => { btn.textContent = 'Save settings'; btn.disabled = false; }, 1800);
       } catch {
         btn.textContent = 'Error — try again';
         btn.disabled = false;
@@ -273,7 +303,7 @@
         const versionEl = document.getElementById('titlebar-version');
         if (versionEl && meta?.version) {
           versionEl.textContent = `v${meta.version}`;
-          versionEl.title = meta.variant?.label ? `${meta.variant.label} build` : '';
+          versionEl.dataset.tip = meta.variant?.label ? `${meta.variant.label} build` : '';
         }
       } catch (e) {
         console.error('app:meta failed', e);
@@ -320,6 +350,9 @@
     function renderSummary(s) {
       if (QB.isPortableDataPreparing(s)) {
         for (const el of document.querySelectorAll('#qs-grid .qs-tile-val')) el.textContent = 'Preparing data…';
+        document.getElementById('ins-cost-roi').textContent = 'Preparing data…';
+        document.getElementById('ins-days-session').textContent = '';
+        renderSparkline([]);
         const tbody = document.getElementById('top-models-body');
         if (tbody) tbody.innerHTML = '<tr><td colspan="3" style="text-align:center">Preparing data…</td></tr>';
         return;
@@ -363,6 +396,12 @@
       analyticsSummaryCache.clear();
       clearInactiveSummaryRetries(null);
     }
+
+    QB.refreshPlanCosts = function refreshPlanCosts() {
+      clearDashboardDataCache();
+      void loadAnalyticsSummary();
+      QB.ipc.send('quota:recompute-cost');
+    };
 
     function clearInactiveSummaryRetries(activeWindow) {
       for (const win of ['7d', '30d', 'all']) {
@@ -426,8 +465,8 @@
       const partial = s.partialPricing?.all;
       const cost = s.apiCostUSD?.total ?? 0;
       const vals = {
-        'qs-api-cost':    partial ? (cost > 0 ? `$${cost.toFixed(2)}` : '—') : `$${cost.toFixed(0)}`,
-        'qs-roi':         partial ? '—' : `${roi.toFixed(1)}×`,
+        'qs-api-cost':    partial && !cost ? '—' : '$' + cost.toFixed(2).replace(/\.00$/, ''),
+        'qs-roi':         partial || !s.subscriptionCostUSD?.total ? '—' : `${roi.toFixed(2)}×`,
         'qs-active-days': `${s.activeDays ?? 0}/${s.windowDays ?? 30}`,
         'qs-session':     `${s.avgSessionMinutes ?? 0} min`,
       };
@@ -435,13 +474,11 @@
         const el = document.getElementById(id);
         if (el) { el.textContent = val; }
       }
-      const roiEl = document.getElementById('qs-roi');
-      if (roiEl) roiEl.style.color = partial ? 'var(--t400)' : QB.roiColor(roi);
-
       const win = activeCostWindowFromUI();
       const winLabel = win === '7d' ? '7d' : win === 'all' ? 'all time' : '30d';
       const lbl = document.getElementById('qs-api-cost-lbl');
-      if (lbl) lbl.textContent = partial ? 'Partial pricing' : `API Eq. (${winLabel})`;
+      if (lbl) lbl.textContent = partial ? 'Partial pricing' : 'API equivalent';
+      if (lbl) lbl.dataset.window = winLabel;
       const tip = document.getElementById('qs-api-cost-tip');
       if (tip) {
         tip.tabIndex = 0;
@@ -462,9 +499,9 @@
       }
       tbody.innerHTML = s.topModels.map(m =>
         `<tr>
-          <td class="model-name" title="${QB.esc(m.model)}">${QB.esc(QB.shortModelName(m.model))}</td>
-          <td>$${(m.costUSD).toFixed(2)}</td>
-          <td>${(m.pctOfTotal * 100).toFixed(0)}%</td>
+          <td class="model-name" tabindex="0" data-tip="${QB.esc(m.model)}"><span class="model-dot" style="background:${QB.providerColor(m.provider)}"></span>${QB.esc(QB.shortModelName(m.model, 'display'))}</td>
+          <td>$${m.costUSD.toFixed(2)}</td>
+          <td>${(m.pctOfTotal * 100).toFixed(1)}%</td>
         </tr>`
       ).join('');
     }
@@ -473,37 +510,69 @@
       const roi  = s.roiFactor?.combined ?? 0;
       const cost = s.apiCostUSD?.total ?? 0;
       const sub  = s.subscriptionCostUSD?.total ?? 0;
-      document.getElementById('ins-cost-roi').textContent = s.partialPricing?.all
+      const costRow = document.getElementById('ins-cost-roi');
+      costRow.textContent = s.partialPricing?.all
         ? 'Partial pricing · ROI unavailable'
-        : `$${cost.toFixed(0)} API eq.  vs $${sub.toFixed(0)} sub  ${roi.toFixed(1)}×`;
-      document.getElementById('ins-cost-roi').style.color = s.partialPricing?.all ? 'var(--t400)' : QB.roiColor(roi);
+        : sub ? `$${cost.toFixed(2)} · ${roi.toFixed(2)}× ROI` : `$${cost.toFixed(2)} API equivalent`;
+      costRow.dataset.tip = s.partialPricing?.all ? 'Only known costs are included.'
+        : `$${cost.toFixed(2)} API equivalent vs $${sub.toFixed(2)} subscription`;
       document.getElementById('ins-days-session').textContent =
-        `${s.activeDays ?? 0}/${s.windowDays ?? 30} days active · Avg ${s.avgSessionMinutes ?? 0} min/session`;
+        `${s.windowDays ?? 30} days · ${s.activeDays ?? 0} active · Avg ${s.avgSessionMinutes ?? 0}m`;
       renderSparkline(s.sparkline7d ?? []);
     }
 
     function renderSparkline(data) {
-      const container = document.getElementById('ins-sparkline');
-      if (!data.length) { container.innerHTML = ''; return; }
-      const maxVal = Math.max(...data.map(d => d.claudeUSD + d.codexUSD), 0.01);
-      container.innerHTML = data.map(d => {
-        const total = d.claudeUSD + d.codexUSD;
-        const totalPx = Math.round((total / maxVal) * 24);
-        const cPx = Math.round((d.claudeUSD / maxVal) * 24);
-        const dPx = Math.max(0, totalPx - cPx);
-        return `<div class="sparkline-bar-wrap" title="${d.date}: $${total.toFixed(2)}">
-          <div class="sparkline-bar" style="height:${cPx}px;background:var(--claude-col)"></div>
-          <div class="sparkline-bar" style="height:${dPx}px;background:var(--codex-col)"></div>
-        </div>`;
-      }).join('');
+      const small = document.getElementById('ins-sparkline');
+      const plot = document.getElementById('ins-plot');
+      const large = document.getElementById('qs-sparkline');
+      if (!data.length) { plot.innerHTML = ''; delete small.dataset.tip; large.innerHTML = ''; return; }
+      const dates = data.map(day => new Date(day.date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
+      const tooltip = data.map((day, i) =>
+        `${dates[i]} · Claude $${day.claudeUSD.toFixed(2)} · Codex $${day.codexUSD.toFixed(2)}`
+      ).join('\n');
+      function draw(series, compact = false) {
+        const max = Math.max(.01, ...series.flatMap(item => item.values));
+        const x = i => 2 + i * 396 / Math.max(data.length - 1, 1);
+        const lines = series.map(({ color, values }) => {
+          const points = values.map((value, i) => `${x(i)},${46 - value / max * 40}`).join(' ');
+          return `<polygon points="2,50 ${points} ${x(values.length - 1)},50" fill="${color}" opacity=".085"/>
+            <polyline points="${points}" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" fill="none" stroke-linejoin="round"/>`;
+        }).join('');
+        return `<svg viewBox="0 0 400 50" preserveAspectRatio="none" ${compact ? '' : `role="img" aria-label="Daily API cost for the last seven days" tabindex="0" data-tip="${QB.esc(tooltip)}"`}>${lines}</svg>`;
+      }
+      small.dataset.tip = tooltip;
+      plot.innerHTML = draw([{ color: 'var(--green)', values: data.map(day => day.claudeUSD + day.codexUSD) }], true);
+      large.innerHTML = draw([
+        { color: 'var(--claude-col)', values: data.map(day => day.claudeUSD) },
+        { color: 'var(--codex-col)', values: data.map(day => day.codexUSD) },
+      ]) + `<div class="qb-row muted"><span>${dates[0]}</span><div class="qs-legend">
+        <span><i class="model-dot" style="background:var(--claude-col)"></i>Claude</span>
+        <span><i class="model-dot" style="background:var(--codex-col)"></i>Codex</span>
+      </div><span>${dates[dates.length - 1]}</span></div>`;
     }
 
-    // Insights-Panel Toggle
+    document.getElementById('ins-sparkline').addEventListener('click', event => {
+      const shown = document.getElementById('right-panel').classList.toggle('compact-expanded');
+      event.currentTarget.setAttribute('aria-expanded', String(shown));
+      if (shown) document.getElementById('right-panel').scrollIntoView({ block: 'nearest' });
+    });
+
+    // Compact insights
     document.getElementById('insights-toggle').addEventListener('click', async () => {
       const panel = document.getElementById('insights-panel');
       const isOpen = panel.classList.toggle('open');
-      const s = await QB.ipc.invoke('settings:get');
-      await QB.ipc.invoke('settings:save', { ...s, insightsPanelOpen: isOpen });
+      const toggle = document.getElementById('insights-toggle');
+      if (!isOpen) {
+        document.getElementById('right-panel').classList.remove('compact-expanded');
+        document.getElementById('ins-sparkline').setAttribute('aria-expanded', 'false');
+      }
+      toggle.setAttribute('aria-expanded', String(isOpen));
+      try {
+        await QB.ipc.invoke('settings:save', { insightsPanelOpen: isOpen });
+      } catch {
+        panel.classList.toggle('open', !isOpen);
+        toggle.setAttribute('aria-expanded', String(!isOpen));
+      }
     });
 
     // Cost-Window-Pills im rechten Panel
@@ -528,11 +597,19 @@
     }
     function updateFooter() {
       const el = document.getElementById('footer-ts');
-      if (!lastRefreshedAt || !el) return;
-      const sec = Math.round((Date.now() - lastRefreshedAt.getTime()) / 1000);
-      if (sec < 10)  { el.textContent = 'Just updated'; return; }
-      if (sec < 60)  { el.textContent = `Updated ${sec}s ago`; return; }
-      el.textContent = `Updated ${Math.floor(sec / 60)}m ago`;
+      const snapshots = _lastSnapshots ?? [];
+      const stale = snapshots.filter(s => s.status === 'stale');
+      const failed = snapshots.filter(s => s.status === 'error' || s.status === 'not_authenticated');
+      const offline = !snapshots.length || failed.length === snapshots.length;
+      const label = offline ? 'Live data unavailable' : failed.length ? 'Some limits unavailable'
+        : stale.length > 1 ? 'Readings are stale' : stale.length ? `${stale[0].provider === 'codex' ? 'Codex' : 'Claude'} data is stale`
+        : 'All systems online';
+      document.body.style.setProperty('--health-color', offline ? 'var(--gray)' : stale.length || failed.length ? 'var(--yellow)' : 'var(--green)');
+      const sec = lastRefreshedAt ? Math.max(0, Math.round((Date.now() - lastRefreshedAt.getTime()) / 1000)) : null;
+      const time = sec === null ? 'Waiting for data' : sec < 10 ? 'Just now' :
+        (offline || stale.length ? 'Last check ' : 'Updated ') + (sec < 60 ? sec + 's ago' : Math.floor(sec / 60) + 'm ago');
+      document.getElementById('header-ts').textContent = time;
+      el.textContent = document.body.classList.contains('view-compact') && !stale.length && !failed.length ? time : label;
     }
 
     // ── Refresh-Fuse ──────────────────────────────────────────────

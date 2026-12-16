@@ -26,8 +26,17 @@ export function setUpdateManualCallback(cb: (version: string) => void): void {
   onUpdateManual = cb;
 }
 
-function apply(event: Parameters<typeof reduceUpdateState>[1]): void {
+function apply(event: Parameters<typeof reduceUpdateState>[1], notes?: string | { note: string | null }[] | null): void {
+  const previous = state;
   state = reduceUpdateState(state, event);
+  if (state.status !== "disabled" && ["available", "manual-available", "not-available", "downloaded"].includes(event.type)) {
+    const text = Array.isArray(notes) ? notes.map(item => item.note ?? "").join("\n") : notes;
+    state = {
+      ...state,
+      checkedAt: event.type === "downloaded" && previous.checkedAt ? previous.checkedAt : new Date().toISOString(),
+      releaseNotes: state.newVersion ? text?.slice(0, 4096) || (state.newVersion === previous.newVersion ? previous.releaseNotes : undefined) : undefined,
+    };
+  }
   notifyStateChange?.(state);
 }
 
@@ -89,12 +98,12 @@ export async function initializeUpdater(
   autoUpdater.on("checking-for-update", () => apply({ type: "checking" }));
   autoUpdater.on("update-available", (info) => {
     if (canAutoUpdate) {
-      apply({ type: "available", version: info.version });
+      apply({ type: "available", version: info.version }, info.releaseNotes);
       return;
     }
     // Manuelle Variante: Status auf "manual" setzen und – einmal pro Version –
     // eine Benachrichtigung mit Verweis auf GitHub auslösen.
-    apply({ type: "manual-available", version: info.version });
+    apply({ type: "manual-available", version: info.version }, info.releaseNotes);
     if (lastManualNotifiedVersion !== info.version) {
       lastManualNotifiedVersion = info.version;
       onUpdateManual?.(info.version);
@@ -104,7 +113,7 @@ export async function initializeUpdater(
   autoUpdater.on("download-progress", (p) => apply({ type: "progress", percent: p.percent }));
   autoUpdater.on("update-downloaded", (info) => {
     log.info(`Update ${info.version} heruntergeladen; installiert beim Beenden`);
-    apply({ type: "downloaded", version: info.version });
+    apply({ type: "downloaded", version: info.version }, info.releaseNotes);
     onUpdateReady?.(info.version);
   });
   autoUpdater.on("error", (err) => {

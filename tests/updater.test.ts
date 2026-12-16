@@ -33,13 +33,15 @@ describe("production updater orchestration", () => {
     updater.setUpdateReadyCallback(ready); await updater.initializeUpdater({ onStateChange: notify });
     updater.quitAndInstall(); expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled();
     mocks.events.get("checking-for-update")!();
-    mocks.events.get("update-available")!({ version: "2.5.0" });
+    mocks.events.get("update-available")!({ version: "2.5.0", releaseNotes: [{ note: "Details" }] });
     mocks.events.get("download-progress")!({ percent: 42.4 });
     expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ status: "downloading", downloadPercent: 42 }));
     mocks.events.get("update-downloaded")!({ version: "2.5.0" });
     expect(ready).toHaveBeenCalledWith("2.5.0");
     mocks.events.get("error")!(new Error("Synthetic background failure"));
-    expect(mocks.handlers.get("update:get-state")!()).toMatchObject({ status: "ready" });
+    expect(mocks.handlers.get("update:get-state")!()).toMatchObject({
+      status: "ready", releaseNotes: "Details", checkedAt: expect.any(String),
+    });
     updater.quitAndInstall(); expect(mocks.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
   });
 

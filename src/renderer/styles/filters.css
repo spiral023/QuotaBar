@@ -1,0 +1,49 @@
+/* Shared filter toolbar and modal surfaces */
+.filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.filter-provider { position: relative; }
+.filter-provider > summary { cursor: pointer; list-style: none; }
+.qb-chevron.down { width: 6px; height: 6px; margin-bottom: 5px; transform: rotate(135deg); }
+.filter-provider[open] .qb-chevron { transform: rotate(-45deg); margin: 4px 2px 0; }
+.provider-list {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 20;
+  width: max(130px, 100%); background: #1a1f28; box-shadow: 0 12px 32px #0007;
+  border: 1px solid var(--border-mid); border-radius: 9px; padding: 4px;
+}
+.provider-list button { display: block; width: 100%; padding: 8px; text-align: left; border-radius: 6px; font-size: 12px; }
+.provider-list button:hover { background: var(--border); }
+.provider-list .active, .preset-grid .active, .hr-tgl.active { color: var(--green); background: var(--green-bg); }
+.hr-reload { padding-inline: 8px; }
+.hr-reload.loading svg { animation: spin 800ms linear infinite; }
+.hr-tgl.active { border-color: #394d33; }
+.qb-dialog {
+  position: fixed; inset: 0; margin: auto; width: min(492px, calc(100vw - 28px)); max-height: calc(100vh - 28px);
+  border-radius: 16px; border: 1px solid #39414e; padding: 20px 22px 22px;
+  background: #1a1f28; color: var(--t100); box-shadow: 0 24px 70px #0009;
+}
+.qb-dialog::backdrop { background: #03060bad; backdrop-filter: blur(2px); }
+.dialog-close { font-size: 20px; width: 26px; height: 26px; border-radius: 6px; color: var(--t200); }
+.dialog-close:hover { background: var(--border); }
+.preset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 18px; }
+.preset-grid button { font-size: 12px; min-height: 32px; border: 1px solid var(--border-mid); background: var(--bg-card-hover); border-radius: 8px; }
+.preset-grid button:hover { border-color: var(--t400); }
+.filter-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.filter-dates label { display: grid; gap: 5px; font-size: 12px; }
+.filter-dates input { width: 100%; color: var(--t200); }
+.filter-option { min-height: 60px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.filter-error:not(:empty) { color: var(--red); margin-top: 8px; font-size: 12px; }
+.dialog-actions { justify-content: flex-end; padding-top: 12px; }
+.dialog-actions .muted { margin-right: auto; }
+@media (max-width: 680px) {
+  .filter-head h1 { width: 100%; }
+  .filter-actions { gap: 6px; }
+  .filter-actions > .qb-btn, .filter-provider > summary { padding-inline: 8px; gap: 6px; }
+  .filter-toolbar { gap: 10px; }
+  .filter-toolbar .qb-sections { width: 100%; justify-content: space-between; gap: 6px; }
+  .filter-toolbar .filter-actions { margin-left: auto; }
+  .qb-dialog { padding: 16px; }
+  .filter-option { min-height: 50px; }
+}
+@media (max-height: 550px) {
+  .filter-option { min-height: 46px; padding: 6px 0; }
+  .preset-grid { margin-bottom: 10px; }
+}

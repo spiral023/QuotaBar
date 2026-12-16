@@ -3,7 +3,7 @@ export const invokeChannels = [
   "settings:get", "settings:save", "settings:test-proxy", "app:meta",
   "reports:get", "reports:get-batch", "analytics:summary", "analytics:get",
   "plans:get", "plans:save", "fx:status", "dataSources:get", "models:get",
-  "windowBudget:get", "windowHistory:get", "system:get",
+  "windowBudget:get", "windowHistory:get", "system:get", "system:portable-status",
   "system:export-portable-data", "system:import-portable-data",
   "system:confirm-portable-import-restart", "system:codex-homes:suggest",
   "system:claude-roots:suggest", "shell:open-url", "system:open-path",
@@ -13,9 +13,11 @@ export const invokeChannels = [
 ] as const;
 export const sendChannels = [
   "quota:ready", "quota:refresh", "quota:recompute-cost", "window:close",
-  "window:toggle-pin", "onboarding:complete",
+  "window:toggle-pin", "onboarding:complete", "tray:command", "tray:ready",
 ] as const;
-export const eventChannels = ["quota:update", "quota:ready-ack", "window:pin-state", "ui:show-tab", "update:state"] as const;
+export const trayCommands = ["login", "dashboard", "refresh", "startup", "log", "rescan", "config", "install", "exit"] as const;
+export type TrayCommand = typeof trayCommands[number];
+export const eventChannels = ["tray:state", "quota:update", "quota:ready-ack", "window:pin-state", "ui:show-tab", "update:state"] as const;
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -41,6 +43,8 @@ const optionalObjectChannels = new Set(["analytics:get", "analytics:summary"]);
 /** Reject malformed or oversized input before any filesystem/network side effects. */
 export function validIpcArguments(channel: string, args: unknown[]): boolean {
   if (args.length > 1) return false;
+  if (channel === "tray:ready") return typeof args[0] === "number" && Number.isSafeInteger(args[0]) && args[0] > 0 && args[0] <= 4096;
+  if (channel === "tray:command") return typeof args[0] === "string" && (trayCommands as readonly string[]).includes(args[0]);
   if (objectChannels.has(channel)) {
     if (args.length === 0 || args[0] === undefined) return optionalObjectChannels.has(channel);
     if (!record(args[0]) || !boundedJson(args[0])) return false;
@@ -60,6 +64,10 @@ export function validIpcArguments(channel: string, args: unknown[]): boolean {
       }
     }
     return true;
+  }
+  if (channel === "system:import-portable-data") {
+    return args[0] === "choose" || args[0] === "discard"
+      || (typeof args[0] === "number" && Number.isSafeInteger(args[0]) && args[0] > 0);
   }
   if (channel === "plans:save") return Array.isArray(args[0]) && boundedJson(args[0]);
   if (channel === "system:delete-app-data") return Array.isArray(args[0]) && args[0].length <= 4 && args[0].every(group => ["cache", "logs", "state", "debug"].includes(group));

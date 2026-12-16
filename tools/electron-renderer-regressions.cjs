@@ -4,7 +4,10 @@ const path = require('node:path');
 /** Exercise request ordering and literal text through the real Chromium DOM. */
 module.exports = async function rendererRegressions(electron, page, output) {
   await page.click('#tab-history');
+  await page.click('#history-content [data-section=table]');
   await page.waitForSelector('.hr-day-link');
+  const date = page.locator('.hr-day-link').first();
+  assert.ok((await date.textContent()).includes((await date.getAttribute('data-date')).slice(0, 4)));
   const history = await page.evaluate(async () => {
     const ipc = QB.ipc;
     const pending = [];
@@ -54,7 +57,9 @@ module.exports = async function rendererRegressions(electron, page, output) {
   });
   try {
     await page.waitForFunction(() => window.__rendererAudit.pending.length === 1);
+    await page.click('#an-range');
     await page.fill('#an-from', '2026-01-01'); await page.dispatchEvent('#an-from', 'change');
+    await page.click('#an-apply');
     await page.waitForFunction(() => window.__rendererAudit.pending.length === 2);
     await page.evaluate(() => {
       const audit = window.__rendererAudit;
@@ -81,6 +86,7 @@ module.exports = async function rendererRegressions(electron, page, output) {
   }
 
   await page.click('#tab-system');
+  await page.click('#system-content [data-section=updates]');
   await electron.evaluate(() => global.smokeController.notifyUpdateState({
     status: 'error', currentVersion: '2.4.0', newVersion: null, downloadPercent: 0,
     error: '<strong id="injected-update-error">Synthetic update failure</strong>',

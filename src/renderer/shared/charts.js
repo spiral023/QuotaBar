@@ -3,7 +3,7 @@
 
 window.QB = window.QB || {};
 QB.charts = QB.charts || {};
-QB.charts.mutedTextColor = '#7e92a4';
+QB.charts.mutedTextColor = '#a4aebe';
 
 // Zeichnet vertikale Linien + Labels an Plan-Wechselpunkten.
 // changes: [{ label, _index }] — _index = Position auf der Kategorie-X-Achse.
@@ -42,10 +42,13 @@ QB.charts.mapChangesToIndex = function(changes, dayKeys) {
 };
 
 QB.charts.createLine = function(ctx, labels, datasets, opts) {
+  const stacked = !!opts?.stackedBars;
+  const isTokens = opts?.yFormat === 'tokens';
   const isRoi     = opts?.yFormat === 'roi';
   const isRate    = opts?.yFormat === 'rate';
   const isMinutes = opts?.yFormat === 'minutes';
-  const yFmt   = isRoi  ? (v) => Number(v).toFixed(1) + '×'
+  const yFmt   = isTokens ? v => QB.fmtTokens(v)
+               : isRoi  ? (v) => Number(v).toFixed(1) + '×'
                : isRate ? (v) => '$' + Number(v).toFixed(2)
                : isMinutes ? (v) => Number(v).toFixed(0) + ' min'
                :          (v, _index, ticks) => {
@@ -55,7 +58,9 @@ QB.charts.createLine = function(ctx, labels, datasets, opts) {
                    while (digits < 6 && Math.abs(step - Number(step.toFixed(digits))) > 1e-9 * Math.max(1, step)) digits++;
                    return '$' + Number(v).toFixed(digits);
                  };
-  const tipFmt = isRoi
+  const tipFmt = isTokens
+    ? item => ` ${item.dataset.label}: ${QB.fmtTokens(item.parsed.y)}`
+    : isRoi
     ? (item) => ` ${item.dataset.label}: ${item.parsed.y.toFixed(1)}×`
     : isRate
     ? (item) => ` ${item.dataset.label}: $${item.parsed.y.toFixed(2)} /MTok`
@@ -63,22 +68,22 @@ QB.charts.createLine = function(ctx, labels, datasets, opts) {
     ? (item) => ` ${item.dataset.label}: ${item.parsed.y.toFixed(0)} min`
     : (item) => ` ${item.dataset.label}: $${item.parsed.y.toFixed(2)}`;
   return new Chart(ctx, {
-    type: 'line',
+    type: stacked ? 'bar' : 'line',
     data: { labels, datasets },
     plugins: [QB.charts.planChangePlugin],
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      animation: { duration: 300 },
+      animation: { duration: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 240 },
       interaction: { mode: 'index', intersect: false },
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: '#0f1319',
+          backgroundColor: '#252b36',
           borderColor: 'rgba(255,255,255,0.1)',
           borderWidth: 1,
-          titleColor: '#b4c8d8',
-          bodyColor: '#8298aa',
+          titleColor: '#c5cfdf',
+          bodyColor: '#b4bdcb',
           padding: 8,
           callbacks: {
             label: tipFmt,
@@ -88,21 +93,23 @@ QB.charts.createLine = function(ctx, labels, datasets, opts) {
       },
       scales: {
         x: {
-          grid: { color: 'rgba(255,255,255,0.04)' },
+          stacked,
+          grid: { display: false },
           border: { color: 'rgba(255,255,255,0.07)' },
           ticks: {
             color: QB.charts.mutedTextColor,
-            font: { family: "'IBM Plex Mono', monospace", size: 9 },
+            font: { family: "'DM Sans', sans-serif", size: 11 },
             maxTicksLimit: 8,
             maxRotation: 0,
           },
         },
         y: {
-          grid: { color: 'rgba(255,255,255,0.04)' },
+          stacked,
+          grid: { color: '#303541' },
           border: { color: 'rgba(255,255,255,0.07)' },
           ticks: {
             color: QB.charts.mutedTextColor,
-            font: { family: "'IBM Plex Mono', monospace", size: 9 },
+            font: { family: "'DM Sans', sans-serif", size: 11 },
             callback: yFmt,
           },
           beginAtZero: true,
@@ -128,15 +135,15 @@ QB.charts.createStackedBar = function(ctx, labels, datasets, opts) {
       ...(opts?.onClick ? { onClick: opts.onClick } : {}),
       responsive: true,
       maintainAspectRatio: false,
-      animation: { duration: 300 },
+      animation: { duration: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 240 },
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: '#0f1319',
+          backgroundColor: '#252b36',
           borderColor: 'rgba(255,255,255,0.1)',
           borderWidth: 1,
-          titleColor: '#b4c8d8',
-          bodyColor: '#8298aa',
+          titleColor: '#c5cfdf',
+          bodyColor: '#b4bdcb',
           padding: 8,
           callbacks: { label: tipFmt },
         },
@@ -149,10 +156,16 @@ QB.charts.createStackedBar = function(ctx, labels, datasets, opts) {
           border: { display: false },
           ticks: {
             color: QB.charts.mutedTextColor,
-            font: { family: "'IBM Plex Mono', monospace", size: 9 },
-            maxRotation: 45,
+            font: { family: "'DM Sans', sans-serif", size: 11 },
             autoSkip: true,
-            maxTicksLimit: 14,
+            maxRotation: 0,
+            maxTicksLimit: 10,
+            callback(value) {
+              const label = this.getLabelForValue(value);
+              return /^\d{4}-\d{2}-\d{2}$/.test(label)
+                ? new Date(label + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+                : label;
+            },
           },
         },
         y: {
@@ -162,7 +175,7 @@ QB.charts.createStackedBar = function(ctx, labels, datasets, opts) {
           beginAtZero: true,
           ticks: {
             color: QB.charts.mutedTextColor,
-            font: { family: "'IBM Plex Mono', monospace", size: 9 },
+            font: { family: "'DM Sans', sans-serif", size: 11 },
             callback: yFmt,
           },
         },
@@ -182,15 +195,15 @@ QB.charts.createDoughnut = function(ctx, labels, data, colors, opts) {
       responsive: true,
       maintainAspectRatio: false,
       cutout: '72%',
-      animation: { duration: 300 },
+      animation: { duration: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 240 },
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: '#0f1319',
+          backgroundColor: '#252b36',
           borderColor: 'rgba(255,255,255,0.1)',
           borderWidth: 1,
-          titleColor: '#b4c8d8',
-          bodyColor: '#8298aa',
+          titleColor: '#c5cfdf',
+          bodyColor: '#b4bdcb',
           filter: () => !(opts && opts.empty),
           callbacks: {
             label: (item) => ` ${item.label}: $${item.parsed.toFixed(2)}`,
@@ -205,25 +218,26 @@ QB.charts.createDoughnut = function(ctx, labels, data, colors, opts) {
  * Weekly-Budget-Verlauf: kumulierte Weekly-% über das aktuelle Fenster,
  * gestrichelte Projektion bis zur Prognose, vertikale 5h-Reset-Marker.
  */
-QB.weeklyBudgetChart = function (ctx, series, forecast, windowEndIso) {
+QB.weeklyBudgetChart = function (ctx, series, forecast, windowEndIso, provider = 'claude') {
   const histData = series.points.map(p => ({ x: new Date(p.t).getTime(), y: p.weeklyPct }));
   const datasets = [{
     label: 'Weekly',
     data: histData,
-    borderColor: '#4a9eda',
-    backgroundColor: 'rgba(74,158,218,0.08)',
+    borderColor: QB.providerColor(provider),
+    backgroundColor: QB.providerColor(provider) + '18',
     borderWidth: 2,
     pointRadius: 0,
     fill: true,
     tension: 0.2,
     spanGaps: false, // null-Punkte (Lücke/Reset) unterbrechen Linie + Fläche
   }];
-  if (histData.length > 0 && forecast && forecast.primaryAt && !forecast.primaryLastsUntilReset) {
+  const projected = forecast?.projection?.map(p => ({ x: p.t, y: p.weeklyPct }));
+  if (histData.length && (projected?.length > 1 || (forecast?.primaryAt && !forecast.primaryLastsUntilReset))) {
     const last = histData[histData.length - 1];
     datasets.push({
-      label: 'Prognose',
-      data: [last, { x: new Date(forecast.primaryAt).getTime(), y: 100 }],
-      borderColor: '#d95757',
+      label: 'Weekly forecast',
+      data: projected?.length > 1 ? projected : [last, { x: Date.parse(forecast.primaryAt), y: 100 }],
+      borderColor: forecast.primaryLastsUntilReset ? '#a4ed70' : '#ff938e',
       borderWidth: 1.5,
       borderDash: [5, 4],
       pointRadius: 0,
@@ -281,8 +295,8 @@ QB.weeklyBudgetChart = function (ctx, series, forecast, windowEndIso) {
             scale.ticks = ticks;
           },
           ticks: {
-            color: '#8b90a0',
-            font: { size: 9 },
+            color: '#a4aebe',
+            font: { family: 'DM Sans', size: 11 },
             autoSkip: false, // kein automatisches Ausdünnen der Wochentags-Labels
             maxRotation: 0,
             minRotation: 0,
@@ -293,7 +307,7 @@ QB.weeklyBudgetChart = function (ctx, series, forecast, windowEndIso) {
           min: 0,
           max: 100,
           grid: { color: 'rgba(255,255,255,0.04)' },
-          ticks: { color: '#8b90a0', font: { size: 9 }, callback: (v) => `${v}%` },
+          ticks: { color: '#a4aebe', font: { family: 'DM Sans', size: 11 }, callback: (v) => `${v}%` },
         },
       },
       plugins: {
@@ -324,17 +338,17 @@ QB.charts.createStacked100 = function(ctx, labels, datasets, opts) {
       qbFormat: opts && opts.format === 'cost' ? 'cost' : 'tokens',
       responsive: true,
       maintainAspectRatio: false,
-      animation: { duration: 300 },
+      animation: { duration: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 240 },
       interaction: { mode: 'index', intersect: false },
       datasets: { bar: { categoryPercentage: 1.0, barPercentage: 0.96 } },
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: '#0f1319',
+          backgroundColor: '#252b36',
           borderColor: 'rgba(255,255,255,0.1)',
           borderWidth: 1,
-          titleColor: '#b4c8d8',
-          bodyColor: '#8298aa',
+          titleColor: '#c5cfdf',
+          bodyColor: '#b4bdcb',
           padding: 8,
           filter: (item) => item.parsed.y > 0,
           callbacks: {
@@ -351,8 +365,8 @@ QB.charts.createStacked100 = function(ctx, labels, datasets, opts) {
           grid: { display: false },
           border: { display: false },
           ticks: {
-            color: '#708090',
-            font: { family: "'IBM Plex Mono', monospace", size: 9 },
+            color: '#a4aebe',
+            font: { family: "'DM Sans', sans-serif", size: 11 },
             maxRotation: 0,
             autoSkip: true,
             maxTicksLimit: 10,
@@ -365,8 +379,8 @@ QB.charts.createStacked100 = function(ctx, labels, datasets, opts) {
           grid: { color: 'rgba(255,255,255,0.04)' },
           border: { display: false },
           ticks: {
-            color: '#708090',
-            font: { family: "'IBM Plex Mono', monospace", size: 9 },
+            color: '#a4aebe',
+            font: { family: "'DM Sans', sans-serif", size: 11 },
             stepSize: 25,
             callback: (v) => (v === 0 || v === 100 ? '' : v + '%'),
           },

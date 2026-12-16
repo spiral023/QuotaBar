@@ -17,6 +17,8 @@ let _minDate      = null;
 let _activePreset = null;
 let _showEmpty    = true;
 let _reportRequest = 0;
+const sections = QB.sections('History views', [['chart', 'Chart'], ['table', 'Table'], ['projects', 'Projects']]);
+let _filters;
 
 QB.renderHistory = async function renderHistory() {
   const container = document.getElementById('history-content');
@@ -58,61 +60,27 @@ function _presetDates(preset) {
 }
 
 function _buildControls(container) {
-  const today = QB.localDayKey(new Date());
-
   if (_activePreset === null) _activePreset = '30d';
-  const { from: fromDate } = _presetDates(_activePreset);
-
-  const fb = QB.filterBar;
-  container.innerHTML = `
-    <div class="hr-controls">
-      ${fb.periodRowHtml({ prefix: 'hr', preset: _activePreset, from: fromDate, to: today, reload: true })}
-      <div class="hr-ctrl-row2">
-        ${fb.resolutionSegHtml({ id: 'hr-agg-pills', active: 'daily' })}
-        ${fb.providerSegHtml({ id: 'hr-prov-pills', active: 'all' })}
-        <button class="hr-tgl${_showEmpty ? ' active' : ''}" id="hr-empty-toggle"
-                title="Show empty time units" aria-pressed="${_showEmpty}">
-          <svg width="11" height="11" viewBox="0 0 11 11" fill="none"
-               stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
-            <path d="M1.5 9.5V5"/><path d="M5.5 9.5V7" stroke-dasharray="1.5 1.5"/><path d="M9.5 9.5V2.5"/>
-          </svg>
-          <span class="hr-tgl-label">Gaps</span>
-        </button>
-      </div>
-    </div>
-    <div id="hr-results"></div>
-  `;
-
-  fb.bindPeriod({
-    prefix: 'hr',
-    minDate: () => _minDate,
-    onChange: ({ preset }) => {
-      _activePreset = preset;
+  _filters = { ..._presetDates(_activePreset), preset: _activePreset, agg: 'daily', provider: 'all', showEmpty: _showEmpty };
+  container.innerHTML = QB.filterBar.html({ prefix: 'hr', title: 'Usage history', sections, reload: true, ..._filters })
+    + '<div id="hr-results"></div>';
+  sections.bind(container, () => {
+    container.scrollTop = 0;
+    if (sections.current === 'projects') openFirstDay();
+    else {
+      QB.closeHistoryDay();
+      if (sections.current === 'chart') _barChart?.resize?.();
+    }
+  });
+  QB.filterBar.bind({
+    prefix: 'hr', initial: _filters, minDate: () => _minDate,
+    onChange(filters) {
+      _filters = filters;
+      _activePreset = filters.preset;
+      _showEmpty = filters.showEmpty;
       _loadAndRender();
     },
   });
-
-  ['hr-agg-pills', 'hr-prov-pills'].forEach(groupId => {
-    container.querySelectorAll(`#${groupId} .hr-seg-btn`).forEach(btn => {
-      btn.addEventListener('click', () => {
-        if (btn.classList.contains('active')) return;
-        container.querySelectorAll(`#${groupId} .hr-seg-btn`).forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        _loadAndRender();
-      });
-    });
-  });
-
-  document.getElementById('hr-empty-toggle')?.addEventListener('click', () => {
-    _showEmpty = !_showEmpty;
-    const btn = document.getElementById('hr-empty-toggle');
-    if (btn) {
-      btn.classList.toggle('active', _showEmpty);
-      btn.setAttribute('aria-pressed', String(_showEmpty));
-    }
-    _loadAndRender();
-  });
-
   document.getElementById('hr-load-btn').addEventListener('click', _loadAndRender);
 }
 
@@ -124,10 +92,7 @@ async function _loadAndRender() {
   QB.closeHistoryDay();
   if (_barChart) { _barChart.destroy(); _barChart = null; }
 
-  const from = document.getElementById('hr-from')?.value;
-  const to   = document.getElementById('hr-to')?.value;
-  const agg  = container.querySelector('#hr-agg-pills .hr-seg-btn.active')?.dataset.agg  ?? 'daily';
-  const prov = container.querySelector('#hr-prov-pills .hr-seg-btn.active')?.dataset.prov ?? 'all';
+  const { from, to, agg, provider: prov } = _filters;
 
   const loadBtn = document.getElementById('hr-load-btn');
   if (loadBtn) { loadBtn.disabled = true; loadBtn.classList.add('loading'); }
@@ -190,14 +155,14 @@ function _renderChart() {
   const claudeData = labels.map(b => bucketMap[b].claude ?? 0);
   const codexData  = labels.map(b => bucketMap[b].codex  ?? 0);
 
-  const titleMap = { total: 'TOTAL TOKENS', input: 'INPUT TOKENS', output: 'OUTPUT TOKENS', cache: 'CACHE TOKENS' };
-  const titleEl = document.getElementById('hr-chart-title');
-  if (titleEl) titleEl.textContent = _chartMode === 'cost' ? 'COST PER PERIOD' : `${titleMap[_tokenMode]} PER PERIOD`;
+  const unit = { daily: 'day', hourly: 'hour', weekly: 'week', monthly: 'month' }[_filters.agg];
+  const metric = _chartMode === 'cost' ? 'Cost' : { total: 'Total tokens', input: 'Input tokens', output: 'Output tokens', cache: 'Cache tokens' }[_tokenMode];
+  document.getElementById('hr-chart-title').textContent = `${metric} per ${unit}`;
 
   const changes = QB.charts.mapChangesToIndex(_lastReport?.planChanges || [], labels);
   _barChart = QB.charts.createStackedBar(ctx, labels, [
-    { label: 'Claude', data: claudeData, backgroundColor: 'rgba(218,120,91,0.85)',  borderRadius: 2 },
-    { label: 'Codex',  data: codexData,  backgroundColor: 'rgba(75,85,200,0.85)',   borderRadius: 2 },
+    { label: 'Claude', data: claudeData, backgroundColor: QB.providerColor('claude'),  borderRadius: 2 },
+    { label: 'Codex',  data: codexData,  backgroundColor: QB.providerColor('codex'),   borderRadius: 2 },
   ], {
     yFormat: _chartMode === 'tokens' ? 'tokens' : 'cost', planChanges: changes,
     onClick: _lastReport?.request?.type === 'daily' ? (_event, hits) => {
@@ -249,7 +214,7 @@ function _sumRows(rs) {
 }
 
 function _footRow(label, color, t, cls) {
-  const pip = color ? `<span class="hr-prov-pip" style="background:${color}"></span>` : '';
+  const pip = color ? `<span class="model-dot" style="background:${color}"></span>` : '';
   return `
     <tr class="${cls}">
       <td colspan="2">${pip}${label}</td>
@@ -269,9 +234,10 @@ QB.closeHistoryDay = function closeHistoryDay() {
   const panel = document.getElementById('hr-day');
   if (panel) {
     panel.hidden = true;
-    panel.replaceChildren();
+    panel.innerHTML = '';
   }
   _dayTrigger = null;
+  _currentDay = null;
 };
 
 function dayProjectRows(rows) {
@@ -290,7 +256,7 @@ function dayProjectRows(rows) {
   const cells = row => {
     const cache = row.cacheTokens ?? cacheTokens(row);
     const share = row.totalTokens ? (cache * 100 / row.totalTokens).toFixed(0) + '%' : '—';
-    return `<span>${QB.fmtTokens(row.totalTokens)}</span><span>${share}</span>
+    return `<span>${QB.fmtTokens(row.totalTokens)}</span><span>${QB.fmtTokens(cache)}<small> ${share}</small></span>
       <span>${displayCost(row.costUSD, row.partialPricing, 3)}</span>`;
   };
   return projects.sort(byCost).map((project, index) => {
@@ -299,9 +265,14 @@ function dayProjectRows(rows) {
       const provider = row.provider === 'claude' ? 'Claude' : 'Codex';
       const last = Date.parse(row.lastActivity);
       const time = Number.isFinite(last) ? ` <small>· Last ${clock.format(last)}</small>` : '';
-      const models = (row.modelBreakdowns || []).slice().sort(byCost).map(model =>
-        `<div class="hr-day-grid hr-day-model"><span>${QB.esc(model.model || 'Unknown model')}</span>${cells(model)}</div>`
-      ).join('');
+      const logo = row.provider === 'claude' ? 'claude' : 'codex';
+      const models = (row.modelBreakdowns || []).slice().sort(byCost).map(model => {
+        const name = model.model || 'Unknown model';
+        return `<div class="hr-day-grid hr-day-model">
+          <span tabindex="0" data-tip="${QB.esc(name)}">
+            <img src="../../logos/${logo}.png" width="15" height="15" alt="">${QB.esc(QB.shortModelName(name, 'display'))}
+          </span>${cells(model)}</div>`;
+      }).join('');
       return `<details class="hr-session">
         <summary class="hr-day-grid"><span>${provider} · Session ${i + 1}${time}</span>${cells(row)}</summary>
         ${models}
@@ -318,24 +289,43 @@ async function openHistoryDay(day, trigger) {
   const panel = document.getElementById('hr-day');
   if (!panel || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
   const requestId = ++_dayRequest;
-  _dayTrigger = trigger;
+  if (sections.current !== 'projects' || !_currentDay) {
+    _returnSection = sections.current === 'projects' ? 'chart' : sections.current;
+    _dayTrigger = sections.current === 'projects' ? null : trigger;
+  }
+  _currentDay = day;
+  sections.select('projects');
+  const index = _days.findIndex(d => d.day === day);
+  if (index >= 0 && _datePage !== Math.floor(index / 7)) {
+    _datePage = Math.floor(index / 7);
+    renderDays();
+  } else {
+    document.querySelectorAll('.hr-date-choice').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.date === day)));
+  }
   const provider = _lastReport?.request?.provider ?? 'all';
   const scope = provider === 'all' ? 'All providers' : provider === 'claude' ? 'Claude' : 'Codex';
   panel.hidden = false;
   panel.innerHTML = `
-    <div class="hr-section-head">
-      <span class="hr-section-title">Projects · ${day} · ${scope}</span>
-      <button class="hr-day-close" type="button">Close</button>
+    <div class="qb-row hr-section-head">
+      <h2 class="hr-section-title">${new Date(day + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' })}<span class="sr-only"> · ${day} · ${scope}</span></h2>
+      <button class="hr-day-close" type="button" aria-label="Close">×</button>
     </div>
     <div class="hr-day-body" aria-live="polite">Loading sessions…</div>`;
   const close = panel.querySelector('.hr-day-close');
   close.addEventListener('click', () => {
     const previous = _dayTrigger;
     QB.closeHistoryDay();
-    previous?.focus();
+    sections.select(_returnSection);
+    (previous || document.querySelector('#history-content [data-section="chart"]')).focus();
   });
+  panel.onkeydown = event => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      close.click();
+    }
+  };
   const body = panel.querySelector('.hr-day-body');
-  close.focus({ preventScroll: true });
+  if (_dayTrigger === trigger || trigger === document.activeElement) close.focus({ preventScroll: true });
   panel.scrollIntoView({ block: 'nearest' });
   try {
     const report = await QB.ipc.invoke('reports:get', {
@@ -352,11 +342,14 @@ async function openHistoryDay(day, trigger) {
       body.textContent = 'No sessions for this day.';
       return;
     }
-    const partial = rows.some(row => row.partialPricing);
+    const totals = _sumRows(rows);
+    const count = new Set(rows.map(row => row.project || row.directory || '.')).size;
     body.innerHTML = `
-      <div class="hr-day-note">Same folder names are grouped. Cache includes reads and writes.${partial ? ' * Partial pricing.' : ''}</div>
+      <div class="qb-row hr-day-stats"><span>${count} ${count === 1 ? 'project' : 'projects'} · ${QB.fmtTokens(totals.totalTokens)} tokens</span><strong>${displayCost(totals.costUSD, totals.partialPricing, 2)}</strong></div>
       <div class="hr-day-grid hr-day-head"><span>Project / session / model</span><span>Tokens</span><span>Cache</span><span>API cost</span></div>
-      <div class="hr-day-list">${dayProjectRows(rows)}</div>`;
+      <div class="hr-day-list">${dayProjectRows(rows)}</div>
+      <div class="hr-day-note">Matching folder names are grouped. Cache includes reads and writes.${totals.partialPricing ? ' * Partial pricing.' : ''}</div>`;
+    QB.portalTip?.bindDataTips(panel, '.hr-day-model [data-tip]');
     panel.scrollIntoView({ block: 'nearest' });
   } catch {
     if (requestId === _dayRequest) body.textContent = 'Could not load sessions. Select the day again to retry.';
@@ -401,119 +394,192 @@ function _renderResults(report, agg) {
   const codexCost   = codexSums?.costUSD   ?? 0;
   const partial = grandSums.partialPricing;
 
-  const titleMap = { total: 'TOTAL TOKENS', input: 'INPUT TOKENS', output: 'OUTPUT TOKENS', cache: 'CACHE TOKENS' };
-  const chartTitle = _chartMode === 'cost' ? 'COST PER PERIOD' : `${titleMap[_tokenMode]} PER PERIOD`;
-
+  const days = new Map();
+  for (const row of rows) {
+    if (!days.has(row.bucket)) days.set(row.bucket, []);
+    days.get(row.bucket).push(row);
+  }
+  _days = agg === 'daily' ? Array.from(days, ([day, group]) => ({ day, ..._sumRows(group) }))
+    .sort((a, b) => b.day.localeCompare(a.day)) : [];
+  _datePage = 0;
+  _tablePage = 0;
+  const daily = agg === 'daily';
+  const unit = { daily: 'day', hourly: 'hour', weekly: 'week', monthly: 'month' }[agg] || 'period';
   results.innerHTML = `
-    <div class="hr-summary-row">
-      <div class="hr-kpi">
-        <div class="hr-kpi-lbl">${partial ? '* Partial pricing' : 'Total API cost'}</div>
-        <div class="hr-kpi-val">${displayCost(totals.costUSD ?? 0, partial, 2)}</div>
-      </div>
-      <div class="hr-kpi hr-kpi-provider" style="--prov-col:var(--claude-col)">
-        <div class="hr-kpi-lbl">Claude</div>
-        <div class="hr-kpi-val">${displayCost(claudeCost, claudeSums?.partialPricing, 2)}</div>
-      </div>
-      <div class="hr-kpi hr-kpi-provider" style="--prov-col:var(--codex-col)">
-        <div class="hr-kpi-lbl">Codex</div>
-        <div class="hr-kpi-val">${displayCost(codexCost, codexSums?.partialPricing, 2)}</div>
-      </div>
-      <div class="hr-kpi" id="hr-kpi-tokens" tabindex="0"
-           data-inp="${totals.inputTokens ?? 0}"
-           data-out="${totals.outputTokens ?? 0}"
-           data-cread="${totals.cacheReadTokens ?? 0}"
-           data-ccreate="${totals.cacheCreationTokens ?? 0}"
-           style="cursor:default">
-        <div class="hr-kpi-lbl">Tokens</div>
-        <div class="hr-kpi-val">${QB.fmtTokens(totals.totalTokens ?? 0)}</div>
-      </div>
-    </div>
-
-    <div class="hr-chart-section">
-      <div class="hr-chart-head">
-        <span class="hr-section-title" id="hr-chart-title">${chartTitle}</span>
-        <div class="hr-chart-head-right">
-          <div class="mod-seg" id="hr-chart-type-pills">
-            <button ${_chartMode === 'cost'   ? 'class="active"' : ''} data-ctype="cost">$</button>
-            <button ${_chartMode === 'tokens' ? 'class="active"' : ''} data-ctype="tokens">Token</button>
-          </div>
-          <div class="hr-chart-legend">
-            <span class="hr-legend-dot" style="background:var(--claude-col)"></span>
-            <span class="hr-legend-dot" style="background:var(--codex-col)"></span>
+    <div class="qb-stack" data-pane="chart">
+      <section class="hr-summary-row qb-panel">
+        <div class="hr-kpi"><div class="hr-kpi-lbl">${partial ? '* Partial pricing' : 'API cost'}</div>
+          <div class="hr-kpi-val">${displayCost(totals.costUSD ?? 0, partial, 2)}</div></div>
+        <div class="hr-kpi"><div class="hr-kpi-lbl">Claude</div>
+          <div class="hr-kpi-val">${displayCost(claudeCost, claudeSums?.partialPricing, 2)}</div></div>
+        <div class="hr-kpi"><div class="hr-kpi-lbl">Codex</div>
+          <div class="hr-kpi-val">${displayCost(codexCost, codexSums?.partialPricing, 2)}</div></div>
+        <div class="hr-kpi" id="hr-kpi-tokens" tabindex="0"
+             data-inp="${totals.inputTokens ?? 0}" data-out="${totals.outputTokens ?? 0}"
+             data-cread="${totals.cacheReadTokens ?? 0}" data-ccreate="${totals.cacheCreationTokens ?? 0}">
+          <div class="hr-kpi-lbl">Tokens</div><div class="hr-kpi-val">${QB.fmtTokens(totals.totalTokens ?? 0)}</div>
+        </div>
+      </section>
+      <section class="qb-panel">
+        <div class="qb-row hr-chart-head">
+          <h2 id="hr-chart-title"></h2>
+          <div class="qb-segment" id="hr-chart-type-pills">
+            <button class="${_chartMode === 'cost' ? 'active' : ''}" data-ctype="cost">Cost</button>
+            <button class="${_chartMode === 'tokens' ? 'active' : ''}" data-ctype="tokens">Tokens</button>
           </div>
         </div>
-      </div>
-      <div class="mod-seg mod-metric-seg" id="hr-token-type-row"
-           style="display:${_chartMode === 'tokens' ? 'flex' : 'none'};margin-bottom:6px">
-        <button ${_tokenMode === 'total'  ? 'class="active"' : ''} data-ttype="total">Total</button>
-        <button ${_tokenMode === 'input'  ? 'class="active"' : ''} data-ttype="input">In</button>
-        <button ${_tokenMode === 'output' ? 'class="active"' : ''} data-ttype="output">Out</button>
-        <button ${_tokenMode === 'cache'  ? 'class="active"' : ''} data-ttype="cache">Cache</button>
-      </div>
-      <div class="hr-chart-wrap">
-        <canvas id="hr-bar-canvas" ${agg === 'daily' ? 'class="hr-interactive-chart" tabindex="-1"' : ''}></canvas>
-      </div>
+        <div class="qb-row hr-chart-head">
+          <div class="hr-chart-legend">
+            ${_filters.provider !== 'codex' ? '<span><i class="model-dot" style="background:var(--claude-col)"></i>Claude</span>' : ''}
+            ${_filters.provider !== 'claude' ? '<span><i class="model-dot" style="background:var(--codex-col)"></i>Codex</span>' : ''}
+          </div>
+          <div class="qb-segment" id="hr-token-type-row" style="display:${_chartMode === 'tokens' ? 'flex' : 'none'}">
+            ${['total','input','output','cache'].map(mode =>
+              `<button class="${_tokenMode === mode ? 'active' : ''}" data-ttype="${mode}">${mode[0].toUpperCase()+mode.slice(1)}</button>`).join('')}
+          </div>
+        </div>
+        <div class="hr-chart-wrap"><canvas id="hr-bar-canvas" ${daily ? 'class="hr-interactive-chart" tabindex="-1"' : ''}></canvas></div>
+        <div class="qb-row muted hr-chart-foot">
+          ${daily ? 'Select a bar to see projects, sessions and models.' : `Grouped by ${unit}. Switch to Day for projects.`}
+          <button id="hr-detail-link" class="qb-link">Detail table<i class="qb-chevron"></i></button>
+        </div>
+      </section>
     </div>
-
-    <section class="hr-table-section" id="hr-day" aria-label="Daily project details" hidden></section>
-    <div class="hr-table-section">
-      <div class="hr-section-head">
-        <span class="hr-section-title">DETAIL VIEW</span>
-        <span class="hr-row-count">${agg === 'daily' ? 'Select a bar or date for projects · ' : ''}${rows.length} rows</span>
+    <section class="qb-panel hr-table-section" data-pane="table" hidden>
+      <div class="hr-table-scroll"><table class="hr-table">
+        <thead><tr>
+          <th><button id="hr-direction">Period ↓</button></th><th>Provider</th>
+          <th>API cost</th><th>Tokens</th><th>Input</th><th>Output</th><th>Cache</th>
+        </tr></thead>
+        <tbody id="hr-page-rows"></tbody>
+        <tfoot>
+          ${claudeSums ? _footRow('Claude', 'var(--claude-col)', claudeSums, 'hr-foot-sub') : ''}
+          ${codexSums ? _footRow('Codex', 'var(--codex-col)', codexSums, 'hr-foot-sub') : ''}
+          ${_footRow('Total', '', grandSums, 'hr-foot-total')}
+        </tfoot>
+      </table></div>
+      <div class="qb-row hr-pager">
+        <span class="muted" id="hr-page-info"></span>
+        <select class="qb-field" id="hr-size" aria-label="Rows per page">
+          ${[8,25,0].map(n => `<option value="${n}" ${_pageSize === n ? 'selected' : ''}>${n || 'All rows'}</option>`).join('')}
+        </select>
+        <button id="hr-prev" aria-label="Previous page"><i class="qb-chevron back"></i></button>
+        <span id="hr-page-number"></span>
+        <button id="hr-next" aria-label="Next page"><i class="qb-chevron"></i></button>
       </div>
-      <div class="hr-table-scroll">
-        <table class="hr-table">
-          <thead>
-            <tr>
-              <th>Period</th>
-              <th>Provider</th>
-              <th class="num">API cost</th>
-              <th class="num">Tokens</th>
-              <th class="num">Input</th>
-              <th class="num">Output</th>
-              <th class="num">Cache</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rows.map(r => {
-              const isC = r.provider === 'claude';
-              const col = isC ? 'var(--claude-col)' : 'var(--codex-col)';
-              return `
-                <tr>
-                  <td class="bucket-cell">${agg === 'daily'
-                    ? `<button type="button" class="hr-day-link" aria-controls="hr-day">${QB.esc(r.bucket)}</button>`
-                    : QB.esc(r.bucket)}</td>
-                  <td>
-                    <span class="hr-prov-pip" style="background:${col}"></span>
-                    ${QB.esc(isC ? 'Claude' : 'Codex')}
-                  </td>
-                  <td class="num cost-cell">${displayCost(r.costUSD, r.partialPricing, 3)}</td>
-                  <td class="num">${QB.fmtTokens(r.totalTokens)}</td>
-                  <td class="num dim">${QB.fmtTokens(r.inputTokens)}</td>
-                  <td class="num dim">${QB.fmtTokens(r.outputTokens)}</td>
-                  <td class="num dim">${QB.fmtTokens(cacheTokens(r))}</td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-          <tfoot>
-            ${claudeSums ? _footRow('Claude', 'var(--claude-col)', claudeSums, 'hr-foot-sub') : ''}
-            ${codexSums  ? _footRow('Codex',  'var(--codex-col)',  codexSums,  'hr-foot-sub') : ''}
-            ${_footRow('Total', '', grandSums, 'hr-foot-total')}
-          </tfoot>
-        </table>
-      </div>
-    </div>
+      ${partial ? '<div class="hr-day-note">* Partial pricing. Only known costs are included.</div>' : ''}
+    </section>
+    <div class="hr-projects qb-pair" data-pane="projects" hidden>
+      ${daily ? `<section class="qb-panel hr-dates">
+        <h2>Daily usage</h2><div id="hr-day-options"></div>
+        <div class="qb-row hr-pager">
+          <span class="muted" id="hr-date-info"></span>
+          <button id="hr-date-prev" aria-label="More recent days"><i class="qb-chevron back"></i></button>
+          <button id="hr-date-next" aria-label="Earlier days"><i class="qb-chevron"></i></button>
+        </div>
+      </section>
+      <section class="qb-panel" id="hr-day" aria-label="Daily project details" hidden></section>
+      <div class="qb-notice" id="hr-day-help">Select a day to see projects and sessions.</div>`
+      : '<div class="qb-panel"><h2>Daily usage</h2><p>Project details are available for individual days.</p><button class="qb-btn" id="hr-daily">Switch to Day</button></div>'}
+    </div>`;
 
-  `;
-
+  sections.sync();
   _renderChart();
-  results.querySelectorAll('.hr-day-link').forEach(button => {
-    button.addEventListener('click', () => void openHistoryDay(button.textContent, button));
-  });
   _bindChartToggles();
   _bindTokenKpiTooltip();
+  document.getElementById('hr-detail-link').addEventListener('click', () => {
+    sections.select('table');
+    document.getElementById('hr-direction').focus();
+  });
+  document.getElementById('hr-direction').addEventListener('click', () => {
+    _descending = !_descending;
+    _tablePage = 0;
+    renderRows();
+  });
+  document.getElementById('hr-size').addEventListener('change', event => {
+    _pageSize = Number(event.target.value);
+    _tablePage = 0;
+    renderRows();
+  });
+  document.getElementById('hr-prev').addEventListener('click', () => { _tablePage--; renderRows(); });
+  document.getElementById('hr-next').addEventListener('click', () => { _tablePage++; renderRows(); });
+  renderRows();
+  if (daily) {
+    document.getElementById('hr-date-prev').addEventListener('click', () => { _datePage--; renderDays(); });
+    document.getElementById('hr-date-next').addEventListener('click', () => { _datePage++; renderDays(); });
+    renderDays();
+    if (sections.current === 'projects') openFirstDay();
+  } else {
+    document.getElementById('hr-daily').addEventListener('click', () =>
+      document.querySelector('#hr-agg-pills [data-agg="daily"]').click());
+  }
 }
+
+let _days = [];
+let _datePage = 0;
+let _tablePage = 0;
+let _pageSize = 8;
+let _descending = true;
+let _currentDay = null;
+let _returnSection = 'chart';
+
+function dateName(day) {
+  return new Date(day + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function renderRows() {
+  const size = _pageSize || _lastReport.rows.length;
+  const start = _tablePage * size;
+  const rows = [..._lastReport.rows].sort((a,b) => (_descending ? -1 : 1) * a.bucket.localeCompare(b.bucket));
+  const body = document.getElementById('hr-page-rows');
+  const end = Math.min(start + size, rows.length);
+  const daily = _filters.agg === 'daily';
+  body.innerHTML = rows.slice(start, end).map((r, i) => {
+    const name = r.provider === 'claude' ? 'Claude' : 'Codex';
+    return `<tr>
+      <td class="bucket-cell">${daily ? `<button type="button" class="hr-day-link" data-date="${QB.esc(r.bucket)}" data-tip="${QB.esc(r.bucket)}" aria-controls="hr-day">${dateName(r.bucket)}<i class="qb-chevron"></i></button>` : QB.esc(r.bucket)}</td>
+      <td><i class="model-dot" style="background:${QB.providerColor(r.provider)}"></i>${name}</td>
+      <td class="cost-cell">${displayCost(r.costUSD, r.partialPricing, 3)}</td>
+      <td tabindex="0" data-token-row="${i}">${QB.fmtTokens(r.totalTokens)}</td>
+      <td>${QB.fmtTokens(r.inputTokens)}</td><td>${QB.fmtTokens(r.outputTokens)}</td><td>${QB.fmtTokens(cacheTokens(r))}</td>
+    </tr>`;
+  }).join('');
+  QB.portalTip?.bindDataTips(body, '.hr-day-link[data-tip]');
+  body.querySelectorAll('.hr-day-link').forEach(button => {
+    button.addEventListener('click', () => void openHistoryDay(button.dataset.date, button));
+  });
+  for (const cell of body.querySelectorAll('[data-token-row]')) {
+    const row = rows[start + Number(cell.dataset.tokenRow)];
+    const name = row.provider === 'claude' ? 'Claude' : 'Codex';
+    bindTokenBreakdown(cell, row, `${row.bucket} · ${name}`);
+  }
+  document.getElementById('hr-direction').textContent = _descending ? 'Period ↓' : 'Period ↑';
+  document.getElementById('hr-page-info').textContent = `${start + 1} – ${end} of ${rows.length}`;
+  document.getElementById('hr-page-number').textContent = `${_tablePage + 1} / ${Math.ceil(rows.length / size)}`;
+  document.getElementById('hr-prev').disabled = start === 0;
+  document.getElementById('hr-next').disabled = end === rows.length;
+}
+
+function renderDays() {
+  const list = document.getElementById('hr-day-options');
+  const start = _datePage * 7;
+  const peak = Math.max(.001, ..._days.map(d => d.costUSD));
+  list.innerHTML = _days.slice(start, start + 7).map(d =>
+    `<button class="hr-date-choice" data-date="${QB.esc(d.day)}" aria-pressed="${d.day === _currentDay}">
+      <span>${dateName(d.day)}</span><span class="an-track"><i style="width:${d.costUSD / peak * 100}%"></i></span>
+      <span>${displayCost(d.costUSD, d.partialPricing, 2)}</span>
+    </button>`).join('');
+  list.querySelectorAll('button').forEach(button => button.addEventListener('click', () => void openHistoryDay(button.dataset.date, button)));
+  document.getElementById('hr-date-info').textContent = `${start+1} – ${Math.min(start+7,_days.length)} of ${_days.length}`;
+  document.getElementById('hr-date-prev').disabled = start === 0;
+  document.getElementById('hr-date-next').disabled = start + 7 >= _days.length;
+}
+
+function openFirstDay() {
+  const button = document.querySelector('#hr-day-options button');
+  if (button && !_currentDay) void openHistoryDay(button.dataset.date, button);
+}
+
 
 // ── Gap filling ───────────────────────────────────────────────────────────────
 
@@ -546,24 +612,19 @@ function _fillEmptyBuckets(rows, agg) {
 
 function _bindTokenKpiTooltip() {
   const card = document.getElementById('hr-kpi-tokens');
-  if (!card) return;
+  if (card) bindTokenBreakdown(card, _lastReport.totals ?? {}, 'All tokens');
+}
 
-  const row = (label, value, extraClass = '') => `<div class="hr-tok-tip-row${extraClass}"><span class="hr-tok-tip-lbl">${label}</span><span class="hr-tok-tip-val">${QB.fmtTokens(value)}</span></div>`;
-
+function bindTokenBreakdown(card, tokens, label) {
   function show() {
-    const inp     = parseInt(card.dataset.inp,     10) || 0;
-    const out     = parseInt(card.dataset.out,     10) || 0;
-    const cread   = parseInt(card.dataset.cread,   10) || 0;
-    const ccreate = parseInt(card.dataset.ccreate, 10) || 0;
-    const total   = inp + out + cread + ccreate;
-
-    // Values are parsed integers formatted by QB.fmtTokens; labels are constants.
-    const html = row('Input', inp)
-      + row('Output', out)
-      + row('Cache Read', cread)
-      + (ccreate > 0 ? row('Cache Create', ccreate) : '')
+    const row = (name, value) => `<div class="hr-tok-tip-row"><span>${name}</span><b>${QB.fmtTokens(value ?? 0)}</b></div>`;
+    const html = `<b>${QB.esc(label)}</b>`
+      + row('Input', tokens.inputTokens)
+      + row('Output', tokens.outputTokens)
+      + row('Cache Read', tokens.cacheReadTokens)
+      + row('Cache Create', tokens.cacheCreationTokens)
       + '<hr class="hr-tok-tip-divider">'
-      + row('Total', total, ' hr-tok-tip-total');
+      + row('Total', tokens.totalTokens);
     QB.portalTip?.show(card, null, { variant: 'rows', html });
   }
 

@@ -6,445 +6,64 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
   <link rel="stylesheet" href="fonts.css">
   <title>Welcome to QuotaBar</title>
-  <style>
-    :root {
-      --bg-base:       #07090d;
-      --bg-surface:    #0b0e14;
-      --bg-card:       #0f1319;
-      --bg-card-hover: #121720;
-
-      --border:        rgba(255,255,255,0.07);
-      --border-mid:    rgba(255,255,255,0.13);
-
-      --t100: #e6eff6;
-      --t200: #b4c8d8;
-      --t300: #8298aa;
-      --t400: #7e92a4;
-
-      --green:  #52d017;
-      --yellow: #ffd700;
-      --gray:   #7a8999;
-
-      --claude-col: #DA785B;
-      --codex-col:  #4B55C8;
-
-      --r-card: 11px;
-      --r-icon: 9px;
-      --r-btn:  7px;
-      --r-badge: 5px;
-    }
-
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    html { height: 100%; overflow: hidden; }
-
-    body {
-      height: 100vh;
-      display: flex;
-      flex-direction: column;
-      background: var(--bg-base);
-      color: var(--t100);
-      font-family: 'DM Sans', system-ui, sans-serif;
-      -webkit-font-smoothing: antialiased;
-      overflow: hidden;
-      user-select: none;
-    }
-
-    /* ── Title bar (nur Drag + Close) ─────────────────────── */
-    .titlebar {
-      height: 40px;
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      padding: 0 8px;
-      flex-shrink: 0;
-      -webkit-app-region: drag;
-    }
-    .tbtn {
-      width: 32px; height: 32px;
-      display: flex; align-items: center; justify-content: center;
-      background: none; border: none; border-radius: var(--r-btn);
-      color: var(--t400); cursor: pointer; outline: none;
-      -webkit-app-region: no-drag;
-      transition-property: background, color, scale;
-      transition-duration: 120ms;
-    }
-    .tbtn:hover { background: rgba(255,255,255,0.055); color: var(--t200); }
-    .tbtn:active { scale: 0.96; }
-
-    /* ── Content ──────────────────────────────────────────── */
-    .content {
-      flex: 1;
-      min-height: 0;
-      overflow-y: auto;
-      padding: 0 28px 16px;
-    }
-    .content::-webkit-scrollbar { width: 3px; }
-    .content::-webkit-scrollbar-track { background: transparent; }
-    .content::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 2px; }
-
-    /* ── Hero ─────────────────────────────────────────────── */
-    .hero { text-align: center; padding: 4px 0 22px; }
-    .hero-logo {
-      width: 52px; height: 52px; margin: 0 auto 14px;
-      display: flex; align-items: center; justify-content: center;
-      border-radius: 14px;
-      background: rgba(82,208,23,0.08);
-      border: 1px solid rgba(82,208,23,0.22);
-      box-shadow: 0 4px 24px rgba(82,208,23,0.14);
-    }
-    .hero-title {
-      font-family: 'Syne', system-ui, sans-serif;
-      font-size: 19px; font-weight: 700;
-      letter-spacing: 0.06em;
-      margin-bottom: 8px;
-    }
-    .hero-title .accent { color: var(--green); }
-    .hero-sub {
-      font-size: 12.5px; line-height: 1.6; color: var(--t200);
-      max-width: 400px; margin: 0 auto;
-      text-wrap: pretty;
-    }
-
-    /* ── Sections ─────────────────────────────────────────── */
-    .section { margin-bottom: 18px; }
-    .section-title {
-      font-size: 9px; font-weight: 600; letter-spacing: 0.15em;
-      text-transform: uppercase; color: var(--t400);
-      padding-bottom: 6px; border-bottom: 1px solid var(--border);
-      margin-bottom: 9px;
-    }
-
-    /* ── Agent cards ──────────────────────────────────────── */
-    .agent-card {
-      display: flex; align-items: center; gap: 11px;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--r-card);
-      padding: 10px 12px;
-      margin-bottom: 5px;
-    }
-    .agent-icon {
-      width: 38px; height: 38px;
-      border-radius: var(--r-icon);
-      display: flex; align-items: center; justify-content: center;
-      flex-shrink: 0;
-    }
-    .agent-icon img {
-      width: 24px; height: 24px; object-fit: contain; display: block;
-      filter: drop-shadow(0 2px 5px rgba(0,0,0,0.35));
-    }
-    .agent-icon.icon-claude {
-      background: linear-gradient(145deg, rgba(255,255,255,0.095) 0%, rgba(255,255,255,0.035) 100%);
-      border: 1px solid rgba(245,152,48,0.28);
-      box-shadow: 0 2px 12px rgba(245,152,48,0.16);
-    }
-    .agent-icon.icon-codex {
-      background: linear-gradient(145deg, #0c1e13 0%, #172d1e 100%);
-      border: 1px solid rgba(82,208,23,0.22);
-      box-shadow: 0 2px 12px rgba(82,208,23,0.12);
-    }
-    .agent-card.is-muted .agent-icon { filter: grayscale(1); opacity: 0.55; }
-    .agent-info { flex: 1; min-width: 0; }
-    .agent-name { font-size: 12.5px; font-weight: 600; color: var(--t100); }
-    .agent-vendor { font-size: 10px; color: var(--t400); margin-top: 1px; }
-
-    .badge {
-      display: inline-flex; align-items: center; gap: 5px;
-      font-size: 9.5px; font-weight: 500;
-      padding: 3px 8px; border-radius: var(--r-badge);
-      line-height: 1.45; white-space: nowrap; flex-shrink: 0;
-    }
-    .badge-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-    .b-connected { background: rgba(82,208,23,0.1);   color: #72e832; border: 1px solid rgba(82,208,23,0.22); }
-    .b-detected  { background: rgba(255,215,0,0.1);   color: #ffd700; border: 1px solid rgba(255,215,0,0.24); }
-    .b-missing   { background: rgba(130,152,170,0.1); color: #96aebb; border: 1px solid rgba(130,152,170,0.2); }
-
-    .agents-loading {
-      display: flex; align-items: center; gap: 8px;
-      padding: 14px 2px; color: var(--t400); font-size: 11px;
-    }
-    .spinner {
-      width: 14px; height: 14px;
-      border: 1.5px solid rgba(255,255,255,0.06);
-      border-top-color: var(--t300);
-      border-radius: 50%;
-      animation: spin 700ms linear infinite;
-    }
-    @keyframes spin { to { transform: rotate(360deg); } }
-
-    /* ── Feature list ─────────────────────────────────────── */
-    .feature {
-      display: flex; align-items: flex-start; gap: 11px;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--r-card);
-      padding: 10px 12px;
-      margin-bottom: 5px;
-    }
-    .feature-icon {
-      width: 32px; height: 32px;
-      border-radius: 9px;
-      display: flex; align-items: center; justify-content: center;
-      flex-shrink: 0;
-      background: rgba(82,208,23,0.1);
-      border: 1px solid rgba(82,208,23,0.18);
-      color: var(--green);
-    }
-    .feature-body { flex: 1; min-width: 0; }
-    .feature-cat {
-      font-size: 8.5px; font-weight: 700; letter-spacing: 0.12em;
-      text-transform: uppercase; color: var(--green);
-      margin-bottom: 2px;
-    }
-    .feature-text {
-      font-size: 11.5px; color: var(--t200); line-height: 1.5;
-      text-wrap: pretty;
-    }
-
-    /* ── Hinweis-Box ──────────────────────────────────────── */
-    .notice {
-      display: flex; align-items: flex-start; gap: 11px;
-      background: rgba(255,215,0,0.06);
-      border: 1px solid rgba(255,215,0,0.22);
-      border-radius: var(--r-card);
-      padding: 11px 13px;
-    }
-    .notice-icon {
-      width: 28px; height: 28px; flex-shrink: 0;
-      border-radius: 8px;
-      display: flex; align-items: center; justify-content: center;
-      background: rgba(255,215,0,0.1);
-      border: 1px solid rgba(255,215,0,0.2);
-      color: var(--yellow);
-    }
-    .notice-body { flex: 1; min-width: 0; }
-    .notice-cat {
-      font-size: 8.5px; font-weight: 700; letter-spacing: 0.12em;
-      text-transform: uppercase; color: var(--yellow);
-      margin-bottom: 2px;
-    }
-    .notice-text {
-      font-size: 11.5px; color: var(--t200); line-height: 1.5;
-      text-wrap: pretty;
-    }
-    .notice-text code {
-      font-family: 'IBM Plex Mono', monospace; font-size: 10.5px;
-      background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 4px;
-      color: var(--t100);
-    }
-
-    /* ── Stagger-Einblendung ──────────────────────────────── */
-    @keyframes enter { from { opacity: 0; translate: 0 6px; } to { opacity: 1; translate: 0 0; } }
-    .stagger > * { animation: enter 360ms cubic-bezier(0.2, 0, 0, 1) both; }
-    .stagger > *:nth-child(1) { animation-delay: 40ms; }
-    .stagger > *:nth-child(2) { animation-delay: 110ms; }
-    .stagger > *:nth-child(3) { animation-delay: 180ms; }
-    .stagger > *:nth-child(4) { animation-delay: 250ms; }
-    .stagger > *:nth-child(5) { animation-delay: 320ms; }
-    .stagger > *:nth-child(6) { animation-delay: 390ms; }
-
-    /* ── Footer ───────────────────────────────────────────── */
-    .footer {
-      flex-shrink: 0;
-      padding: 12px 28px 18px;
-      border-top: 1px solid var(--border);
-      background: var(--bg-surface);
-    }
-    .autostart-row {
-      display: flex; align-items: center; justify-content: space-between;
-      margin-bottom: 11px;
-    }
-    .autostart-label { font-size: 12px; color: var(--t200); font-weight: 500; }
-
-    .tgl { position: relative; width: 34px; height: 19px; flex-shrink: 0; }
-    .tgl input { opacity: 0; width: 0; height: 0; }
-    .tgl-track {
-      position: absolute; inset: 0; border-radius: 10px;
-      background: rgba(255,255,255,0.06); border: 1px solid var(--border);
-      cursor: pointer; transition-property: background, border-color; transition-duration: 150ms;
-    }
-    .tgl-track::after {
-      content: ''; position: absolute; left: 2px; top: 50%; transform: translateY(-50%);
-      width: 13px; height: 13px; border-radius: 50%; background: var(--t400);
-      transition-property: transform, background; transition-duration: 150ms;
-    }
-    .tgl input:checked + .tgl-track { background: rgba(82,208,23,0.18); border-color: rgba(82,208,23,0.36); }
-    .tgl input:checked + .tgl-track::after { transform: translateX(15px) translateY(-50%); background: var(--green); }
-
-    .start-btn {
-      width: 100%; padding: 11px 0;
-      background: rgba(82,208,23,0.1); border: 1px solid rgba(82,208,23,0.28);
-      border-radius: var(--r-card); color: var(--green);
-      font-family: 'DM Sans', system-ui, sans-serif; font-size: 13px; font-weight: 600;
-      cursor: pointer; outline: none;
-      transition-property: background, scale; transition-duration: 120ms;
-    }
-    .start-btn:hover { background: rgba(82,208,23,0.17); }
-    .start-btn:active { scale: 0.98; }
-    .footer-note {
-      font-size: 9.5px; color: var(--t400); text-align: center;
-      margin-top: 7px; line-height: 1.4;
-    }
-  </style>
+  <link rel="stylesheet" href="styles/base.css">
+  <link rel="stylesheet" href="styles/shell.css">
+  <link rel="stylesheet" href="styles/onboarding.css">
   <script src="shared/ipc.js"></script>
 </head>
 <body>
-
   <div class="titlebar">
-    <button class="tbtn" id="btn-close" title="Close">
-      <svg width="11" height="11" viewBox="0 0 11 11" fill="none"
-           stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-        <line x1="1" y1="1" x2="10" y2="10"/>
-        <line x1="10" y1="1" x2="1"  y2="10"/>
+    <div class="titlebar-logo">
+      <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+        <path d="M11 2L20 11L11 20L2 11Z" stroke="currentColor" stroke-width="3"/>
+        <path d="M11 8L14 11L11 14L8 11Z" fill="currentColor"/>
       </svg>
-    </button>
-  </div>
-
-  <div class="content">
-
-    <!-- ── Begrüßung ─────────────────────────────────────── -->
-    <div class="hero">
-      <div class="hero-logo">
-        <svg width="30" height="30" viewBox="0 0 18 18" fill="none">
-          <path d="M9 1L17 9L9 17L1 9Z" fill="#52d017" opacity="0.85"/>
-          <path d="M9 4.5L13.5 9L9 13.5L4.5 9Z" fill="#07090d"/>
-          <path d="M9 7L11 9L9 11L7 9Z" fill="#52d017" opacity="0.65"/>
-        </svg>
-      </div>
-      <div class="hero-title">Welcome to <span class="accent">QuotaBar</span></div>
-      <div class="hero-sub">
-        QuotaBar keeps track of your AI&nbsp;Coding&nbsp;Agent quotas —
-        right from the Windows taskbar. See at a glance how much quota you have
-        left, what your usage would cost via API, and whether your subscription pays off.
-      </div>
+      <span class="logo-name">QuotaBar</span>
     </div>
-
-    <!-- ── Erkannte Agents ───────────────────────────────── -->
-    <div class="section">
-      <div class="section-title">Automatically detected coding agents</div>
-      <div id="agents-list">
-        <div class="agents-loading"><div class="spinner"></div>Searching for installed agents…</div>
-      </div>
-    </div>
-
-    <!-- ── Funktionen ────────────────────────────────────── -->
-    <div class="section">
-      <div class="section-title">What you can do with QuotaBar</div>
-      <div class="stagger">
-
-        <div class="feature">
-          <div class="feature-icon">
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M1.5 8.5 L4.5 8.5 L6 4 L8.5 12 L10 8.5 L13.5 8.5"/>
-            </svg>
-          </div>
-          <div class="feature-body">
-            <div class="feature-cat">Live Monitoring</div>
-            <div class="feature-text">Track session, 5-hour, and weekly limits in real time — the tray icon uses traffic-light colors to show how full your quota is.</div>
-          </div>
-        </div>
-
-        <div class="feature">
-          <div class="feature-icon">
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="7.5" cy="7.5" r="6"/>
-              <path d="M7.5 4.5v3l2 2"/>
-            </svg>
-          </div>
-          <div class="feature-body">
-            <div class="feature-cat">Pace &amp; Burn-Rate</div>
-            <div class="feature-text">See whether you're burning quota faster than the window allows — including a forecast of when your quota is likely to run out.</div>
-          </div>
-        </div>
-
-        <div class="feature">
-          <div class="feature-icon">
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M7.5 1.5v12M10.5 3.5h-4.2a1.8 1.8 0 0 0 0 3.6h2.4a1.8 1.8 0 0 1 0 3.6H4.5"/>
-            </svg>
-          </div>
-          <div class="feature-body">
-            <div class="feature-cat">Cost &amp; ROI</div>
-            <div class="feature-text">See what your usage would cost via the API and compare it against your subscription price — the ROI factor shows how much value you're getting.</div>
-          </div>
-        </div>
-
-        <div class="feature">
-          <div class="feature-icon">
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M2 13V8M7.5 13V2M13 13V5.5"/>
-            </svg>
-          </div>
-          <div class="feature-body">
-            <div class="feature-cat">Analytics &amp; Models</div>
-            <div class="feature-text">Analyze usage trends, activity patterns, and model statistics: which models cost the most, how effective is the cache?</div>
-          </div>
-        </div>
-
-        <div class="feature">
-          <div class="feature-icon">
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M7.5 1.5a4 4 0 0 1 4 4c0 3 1 4 1.5 4.5H2c.5-.5 1.5-1.5 1.5-4.5a4 4 0 0 1 4-4Z"/>
-              <path d="M6 12.5a1.6 1.6 0 0 0 3 0"/>
-            </svg>
-          </div>
-          <div class="feature-body">
-            <div class="feature-cat">Notifications</div>
-            <div class="feature-text">Get alerts before things get tight: high utilization, quota resets, burn-rate spikes, or fresh quotas — all configurable.</div>
-          </div>
-        </div>
-
-        <div class="feature">
-          <div class="feature-icon">
-            <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 1.5h7l2.5 2.5v9.5h-9.5Z"/>
-              <path d="M5.5 8h4M5.5 10.5h4M5.5 5.5h2"/>
-            </svg>
-          </div>
-          <div class="feature-body">
-            <div class="feature-cat">History &amp; Reports</div>
-            <div class="feature-text">Analyze historical usage over custom time ranges as tables and charts — and export reports as JSON.</div>
-          </div>
-        </div>
-
-      </div>
-    </div>
-
-    <!-- ── Hinweis: Claude Log-Aufbewahrung ──────────────── -->
-    <div class="section">
-      <div class="section-title">Important for your history</div>
-      <div class="notice">
-        <div class="notice-icon">
-          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M7.5 1.5 14 13H1Z"/>
-            <path d="M7.5 6v3.2"/>
-            <circle cx="7.5" cy="11" r="0.4" fill="currentColor"/>
-          </svg>
-        </div>
-        <div class="notice-body">
-          <div class="notice-cat">Providers delete old logs over time</div>
-          <div class="notice-text">
-            On first launch you only see what each provider still has stored locally — for <strong>Claude</strong> that's the last <strong>30&nbsp;days</strong> by default (setting <code>cleanupPeriodDays</code>; set e.g. <code>"cleanupPeriodDays": 1095</code> in <code>~/.claude/settings.json</code> for ~3&nbsp;years). <strong>Codex</strong> currently retains all sessions.
-            QuotaBar permanently stores every captured day and automatically backfills missed days on next start — as long as you run it regularly, your history grows without gaps even if a provider cleans up.
-          </div>
-        </div>
-      </div>
+    <div class="titlebar-btns">
+      <button class="tbtn" id="btn-close" aria-label="Close">
+        <svg viewBox="0 0 12 12" stroke="currentColor"><path d="M1 1l10 10M1 11L11 1"/></svg>
+      </button>
     </div>
   </div>
-
-  <!-- ── Footer ──────────────────────────────────────────── -->
-  <div class="footer">
-    <div class="autostart-row">
-      <span class="autostart-label">Start QuotaBar automatically with Windows</span>
-      <label class="tgl">
-        <input type="checkbox" id="tog-autostart" checked>
-        <span class="tgl-track"></span>
-      </label>
+  <main>
+    <div class="welcome qb-stack">
+      <header>
+        <h1>Welcome to <span>QuotaBar</span></h1>
+        <p>Keep track of AI limits, costs and resets from the Windows tray.</p>
+      </header>
+      <div class="qb-pair" id="agents-list" aria-live="polite">
+        <div class="muted">Detecting local agents…</div>
+      </div>
+      <section class="qb-panel">
+        <h2>What you can do</h2>
+        <div class="qb-row feature">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M1 8h3l2-6 3 12 2-6h4"/></svg>
+          <b>Live usage</b><span>See remaining limits, pace and reset times.</span>
+        </div>
+        <div class="qb-row feature">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M3 9V7a5 5 0 0 1 10 0v2l1 3H2zM6 14q2 2 4 0"/></svg>
+          <b>Alerts</b><span>Choose thresholds and quiet hours.</span>
+        </div>
+        <div class="qb-row feature">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M2 7a6 6 0 1 1 1 5M1 3v4h4M8 4v4l3 2"/></svg>
+          <b>History &amp; reports</b><span>Compare API costs, subscription ROI and daily projects.</span>
+        </div>
+      </section>
+      <details class="qb-notice">
+        <summary><span class="info-icon">i</span><span>History starts with the logs still available on this PC. Claude normally keeps 30 days. Run QuotaBar regularly to preserve captured usage. <span class="qb-link">Details</span></span></summary>
+        <p>QuotaBar backfills missed days from available logs, including archived Codex sessions. To keep Claude logs for about three years, set <code>cleanupPeriodDays</code> to <code>1095</code> in <code>~/.claude/settings.json</code>.</p>
+      </details>
+      <div class="qb-row welcome-actions">
+        <label class="tgl">
+          <input type="checkbox" id="tog-autostart" checked>
+          <span class="tgl-track"></span>Start QuotaBar with Windows
+        </label>
+        <button class="qb-btn primary" id="btn-start">Get started <span aria-hidden="true">→</span></button>
+      </div>
     </div>
-    <button class="start-btn" id="btn-start">Get started</button>
-    <div class="footer-note">QuotaBar will then run quietly in the taskbar — click the icon to open the dashboard.</div>
-  </div>
-
+  </main>
+  <footer class="footer"><div class="footer-status"><span class="status-dot"></span><span id="agent-status">Checking agents…</span></div><span id="version">QuotaBar</span></footer>
   <script src="onboarding.js"></script>
 </body>
 </html>

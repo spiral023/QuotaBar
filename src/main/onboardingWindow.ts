@@ -15,8 +15,8 @@ export function openOnboardingWindow(providers: UsageProvider[]): void {
   registerIpcHandlers(providers);
 
   const win = new BrowserWindow({
-    width: 560,
-    height: 720,
+    width: 900,
+    height: 660,
     minWidth: 480,
     minHeight: 560,
     frame: false,
@@ -24,7 +24,7 @@ export function openOnboardingWindow(providers: UsageProvider[]): void {
     skipTaskbar: false,
     alwaysOnTop: false,
     center: true,
-    backgroundColor: "#07090d",
+    backgroundColor: "#0d1015",
     show: false,
     webPreferences: {
       nodeIntegration: false,
@@ -56,7 +56,7 @@ function registerIpcHandlers(providers: UsageProvider[]): void {
   ipcRegistered = true;
 
   rendererIpc.handle("onboarding:agents", async () => {
-    return detectAgents(defaultAgentProbes(providers));
+    return { agents: await detectAgents(defaultAgentProbes(providers)), version: app.getVersion() };
   });
 
   rendererIpc.on("onboarding:complete", (event, payload: { autostart?: boolean }) => {

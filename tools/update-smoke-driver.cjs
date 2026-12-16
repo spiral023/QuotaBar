@@ -116,6 +116,7 @@ async function startFeed(requests, corrupt) {
   try {
     await cdp.evaluate("document.querySelector('#tab-system').click()");
     await until(() => cdp.evaluate("Boolean(document.querySelector('#sys-update-check'))"));
+    await cdp.evaluate("document.querySelector('#system-content [data-section=updates]')?.click()");
     if (process.argv.includes('--verify')) {
       assert.equal((await state()).currentVersion, '2.3.2');
       await until(() => cdp.evaluate("window.QB.ipc.invoke('system:get').then(report => report.app.portableDataReady)"));

@@ -2,16 +2,14 @@
 'use strict';
 window.QB = window.QB || {};
 
-// IIFE-gekapselt, damit top-level let/const/function (_plans, _editing,
-// PROVIDERS, _renderUI, …) nicht mit gleichnamigen Symbolen anderer Tab-Skripte
-// im gemeinsamen globalen Scope kollidieren (sonst SyntaxError → das
-// nachfolgende Skript würde verworfen).
 (function () {
 
 let _plans = [];
 let _fxEstimated = false;
 let _editing = null; // transient editor draft (carries _mode/_fromId) or null
-let _escHandler = null;
+let _rate = null;
+let _saving = false;
+let _loadId = 0;
 
 const PROVIDERS = [
   { id: 'claude', label: 'Claude' },
@@ -21,25 +19,27 @@ const NAME_SUGGESTIONS = ['Pro', 'Max', 'Max 20×', 'Team'];
 
 QB.renderPlans = async function renderPlans() {
   const c = document.getElementById('plans-content');
-  if (!c) return;
+  if (!c || _editing || _saving) return;
+  const id = ++_loadId;
   try {
     const [plans, fx] = await Promise.all([
       QB.ipc.invoke('plans:get'),
       QB.ipc.invoke('fx:status').catch(() => ({ estimated: false })),
     ]);
+    if (id !== _loadId || _editing || _saving) return;
+    _rate = fx?.rate;
     _plans = Array.isArray(plans) ? plans : [];
     _fxEstimated = !!(fx && fx.estimated);
     _renderUI();
   } catch (e) {
-    console.error('plans:get failed', e);
+    if (id !== _loadId || _editing || _saving) return;
     c.innerHTML = '<div class="empty"><span>Failed to load</span></div>';
   }
 };
 
 function _uid() { return 'p_' + Math.random().toString(36).slice(2, 10); }
 
-// Erster erfasster Nutzungstag (YYYY-MM-DD) des Anbieters aus den Backfill-
-// Reports; null, wenn (noch) keine Nutzungsdaten vorliegen.
+// First day of local provider usage, independent of the selected report filters.
 async function _firstUsageDate(provider) {
   try {
     const report = await QB.ipc.invoke('reports:get', {
@@ -52,9 +52,10 @@ async function _firstUsageDate(provider) {
   }
 }
 
-async function _save() {
+async function _save(plans) {
+  _loadId++;
   // Strip any transient editor fields — only the 7 PlanPeriod fields persist.
-  const clean = _plans.map((p) => ({
+  const clean = plans.map((p) => ({
     id: p.id,
     provider: p.provider,
     name: p.name,
@@ -64,7 +65,9 @@ async function _save() {
     endsAt: p.endsAt,
   }));
   await QB.ipc.invoke('plans:save', clean);
-  if (QB.clearAnalyticsCache) QB.clearAnalyticsCache();
+  _plans = clean;
+  QB.clearAnalyticsCache?.();
+  QB.refreshPlanCosts?.();
 }
 
 function _isActive(p) {
@@ -75,12 +78,12 @@ function _isActive(p) {
 
 function _fmtAmount(p) {
   const sym = p.currency === 'EUR' ? '€' : '$';
-  return `${sym}${Number(p.amount).toFixed(0)}`;
+  return `${sym}${Number(p.amount).toFixed(2)}`;
 }
 
 function _fmtDate(s) {
   if (!s) return '';
-  return new Date(s).toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: '2-digit' });
+  return new Date(s).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 // `datetime-local` inputs show and return local wall-clock time without a zone.
@@ -102,84 +105,71 @@ function _nowLocalIso() {
 
 function _rowHtml(p) {
   const active = _isActive(p);
-  const end = p.endsAt
-    ? _fmtDate(p.endsAt)
-    : '<span class="pl-row-open">ongoing</span>';
+  const id = QB.esc(p.id);
   return `
     <div class="pl-row${active ? ' is-active' : ''}">
-      <div class="pl-row-info">
-        <div class="pl-row-top">
-          <span class="pl-row-name">${QB.esc(p.name)}</span>
-          ${active ? '<span class="pl-badge">active</span>' : ''}
-        </div>
-        <div class="pl-row-range">${_fmtDate(p.startsAt)} <span class="pl-row-dash">–</span> ${end}</div>
+      <div class="qb-row">
+        <h3>${QB.esc(p.name)}</h3>
+        ${active ? '<span class="qb-tag good">Active</span>' : ''}
+        <strong class="pl-row-amt">${_fmtAmount(p)}</strong>
       </div>
-      <div class="pl-row-amt">${_fmtAmount(p)}<span class="pl-row-cyc">/mo</span></div>
-      <div class="pl-row-actions">
-        <button class="pl-mini" data-act="edit" data-id="${p.id}" title="Edit">Edit</button>
-        ${active ? `<button class="pl-mini" data-act="change" data-id="${p.id}" title="New price/tier from today">Change price from…</button>` : ''}
-        <button class="pl-mini pl-danger" data-act="del" data-id="${p.id}" title="Delete" aria-label="Delete">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
-        </button>
+      <div class="muted pl-row-range">${_fmtDate(p.startsAt)} – ${p.endsAt ? _fmtDate(p.endsAt) : 'ongoing'}</div>
+      <div class="qb-row pl-row-actions">
+        <button class="qb-btn" data-act="edit" data-id="${id}">Edit</button>
+        ${active ? `<button class="qb-btn" data-act="change" data-id="${id}">Change price from…</button>` : ''}
+        <button class="pl-danger" data-act="del" data-id="${id}">Delete</button>
       </div>
     </div>`;
 }
 
 function _cardHtml(prov) {
-  const list = _plans
-    .filter((p) => p.provider === prov.id)
-    .sort((a, b) => b.startsAt.localeCompare(a.startsAt));
-  const hasActive = list.some(_isActive);
-
-  const body = list.length
-    ? `<div class="pl-list">${list.map(_rowHtml).join('')}</div>`
-    : `<div class="pl-empty">
-         <div class="pl-empty-text">No subscription added for ${prov.label} yet</div>
-         <button class="pl-add-cta" data-act="add" data-prov="${prov.id}">
-           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-           Add subscription
-         </button>
-       </div>`;
-
+  const list = _plans.filter(p => p.provider === prov.id).sort((a,b) => b.startsAt.localeCompare(a.startsAt));
+  const active = list.filter(_isActive);
+  const scheduled = list.filter(p => Date.parse(p.startsAt) > Date.now());
+  const previous = list.filter(p => !active.includes(p) && !scheduled.includes(p));
   return `
-    <section class="pl-card pl-card-${prov.id}">
-      <header class="pl-card-head">
-        <div class="pl-card-titlewrap">
-          <span class="pl-card-dot"></span>
-          <span class="pl-card-title">${prov.label}</span>
-          ${hasActive ? '' : (list.length ? '<span class="pl-card-sub">no active subscription</span>' : '')}
-        </div>
-        ${list.length ? `<button class="pl-mini pl-add-inline" data-act="add" data-prov="${prov.id}" title="Add another subscription">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add
-        </button>` : ''}
+    <section class="qb-panel pl-card">
+      <header class="qb-row">
+        ${QB.providerIconHtml(prov.id)}
+        <h2>${prov.label}</h2>
+        <button class="qb-btn" data-act="add" data-prov="${prov.id}">+ Add plan</button>
       </header>
-      ${body}
+      ${active.length ? active.map(_rowHtml).join('') :
+        `<div class="pl-empty muted">No active subscription for ${prov.label}.</div>`}
+      ${scheduled.length ? `<h2>Scheduled plans</h2>${scheduled.map(_rowHtml).join('')}` : ''}
+      ${previous.length ? `<div class="qb-row"><h2>Previous plans</h2><span class="muted">${previous.length} ended</span></div>
+        ${previous.map(_rowHtml).join('')}` : ''}
     </section>`;
 }
 
 function _renderUI() {
   const c = document.getElementById('plans-content');
   if (!c) return;
+  const hasEur = _plans.some(p => p.currency === 'EUR');
+  const estimated = hasEur && (_fxEstimated || _rate?.estimated);
   c.innerHTML = `
-    <div class="pl-stack">
-      ${PROVIDERS.map(_cardHtml).join('')}
-      ${_fxEstimated
-    ? `<div class="pl-fx-note">
-           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg>
-           Exchange rates partially estimated (offline / no rate available).
-         </div>`
-    : ''}
-    </div>`;
-
-  c.querySelectorAll('[data-act]').forEach((btn) =>
+    <div class="view-head">
+      <h1>Subscriptions</h1>
+      <span class="qb-row muted" data-tip="Plan prices are monthly. ROI and API costs are shown in USD." tabindex="0">
+        <span class="info-icon">i</span>Monthly prices · ${hasEur ? 'USD / EUR' : 'USD'}
+      </span>
+    </div>
+    <div class="qb-pair">${PROVIDERS.map(_cardHtml).join('')}</div>
+    <div class="qb-notice pl-fx-note${estimated ? ' warn' : ''}">
+      ROI uses the price in effect on each day.${estimated
+        ? ' Some EUR amounts use estimated exchange rates.'
+        : hasEur ? ' EUR prices are converted to USD using daily exchange rates.' : ''}
+    </div>
+    <div id="pl-error" class="qb-notice error" role="alert" hidden></div>`;
+  QB.portalTip.bindDataTips(c, '[data-tip]');
+  c.querySelectorAll('[data-act]').forEach(btn =>
     btn.addEventListener('click', () => _onAction(btn.dataset)));
-
-  if (_editing) _renderEditor();
 }
 
 /* ── Actions ───────────────────────────────────────────────── */
 
-function _onAction(ds) {
+async function _onAction(ds) {
+  if (_saving) return;
   if (ds.act === 'add') {
     _editing = {
       id: _uid(), provider: ds.prov, name: '', amount: '',
@@ -194,153 +184,152 @@ function _onAction(ds) {
     if (!o) return;
     _editing = {
       id: _uid(), provider: o.provider, name: o.name, amount: o.amount,
-      currency: o.currency, startsAt: _nowLocalIso(), endsAt: null,
+      currency: o.currency, startsAt: _nowLocalIso(), endsAt: o.endsAt,
       _mode: 'change', _fromId: o.id,
     };
   } else if (ds.act === 'del') {
-    if (confirm('Delete this subscription?')) {
-      _plans = _plans.filter((p) => p.id !== ds.id);
-      _save().then(_renderUI).catch((e) => console.error('plans:save failed', e));
-    }
+    if (!confirm('Delete this subscription?')) return;
+    _saving = true;
+    try {
+      await _save(_plans.filter(p => p.id !== ds.id));
+      _renderUI();
+    } catch {
+      const error = document.getElementById('pl-error');
+      error.textContent = 'Could not delete the plan. Try again.';
+      error.hidden = false;
+    } finally { _saving = false; }
     return;
   }
-  _renderUI();
+  _renderEditor();
 }
 
 /* ── Editor modal ──────────────────────────────────────────── */
 
 function _closeEditor() {
+  if (_saving) return;
   _editing = null;
-  if (_escHandler) { document.removeEventListener('keydown', _escHandler); _escHandler = null; }
-  _renderUI();
+  const dialog = document.querySelector('#plans-content dialog');
+  dialog?.close();
+  dialog?.remove();
 }
 
 function _renderEditor() {
   const e = _editing;
-  const prov = PROVIDERS.find((p) => p.id === e.provider) || PROVIDERS[0];
-  const title = e._mode === 'edit' ? 'Edit subscription'
-    : e._mode === 'change' ? 'Change price / tier' : 'Add subscription';
-
-  const wrap = document.createElement('div');
-  wrap.className = `pl-modal pl-modal-${prov.id}`;
+  const prov = PROVIDERS.find(p => p.id === e.provider);
+  const title = `${{ edit: 'Edit', change: 'Change', add: 'Add' }[e._mode]} ${prov.label} plan`;
+  const names = prov.id === 'codex' ? ['Plus', ...NAME_SUGGESTIONS] : NAME_SUGGESTIONS;
+  const wrap = document.createElement('dialog');
+  wrap.className = 'qb-dialog pl-dialog';
+  wrap.setAttribute('aria-labelledby', 'pl-title');
   wrap.innerHTML = `
-    <div class="pl-dialog" role="dialog" aria-modal="true" aria-label="${title}">
-      <div class="pl-dialog-head">
-        <span class="pl-card-dot"></span>
-        <span class="pl-dialog-title">${title}</span>
-        <span class="pl-dialog-prov">${prov.label}</span>
+    <header class="qb-row">
+      ${QB.providerIconHtml(prov.id)}<h2 id="pl-title">${title}</h2>
+      <button class="dialog-close" id="pl-close" aria-label="Close">×</button>
+    </header>
+    <div class="qb-notice">${e._mode === 'change'
+      ? `The current ${QB.esc(e.name)} plan ends when the new price takes effect.`
+      : `Select a start date or use the first recorded day of ${prov.label} activity.`}</div>
+    <label class="pl-f">Plan name
+      <input id="pl-name" class="qb-field" list="pl-name-sugg" autocomplete="off" autofocus
+             value="${QB.esc(e.name)}" placeholder="e.g. ${names[0]}">
+      <datalist id="pl-name-sugg">${names.map(s => `<option value="${s}"></option>`).join('')}</datalist>
+    </label>
+    <div class="pl-chips">${names.map(s =>
+      `<button class="qb-tag pl-chip" data-name="${s}">${s}</button>`).join('')}</div>
+
+    <div class="pl-f">
+      <label for="pl-amount">Monthly price</label>
+      <div class="qb-row">
+        <input id="pl-amount" class="qb-field" type="number" min="0" step="0.01"
+          inputmode="decimal" value="${QB.esc(e.amount)}" placeholder="0.00">
+        <div class="qb-segment" role="group" aria-label="Currency">
+          ${['USD','EUR'].map(unit => `<button class="pl-cur-btn" data-cur="${unit}">${unit}</button>`).join('')}
+        </div>
       </div>
-
-      <label class="pl-f">
-        <span class="pl-f-lbl">Name</span>
-        <input id="pl-name" class="pl-input" list="pl-name-sugg" autocomplete="off"
-               value="${QB.esc(e.name)}" placeholder="e.g. Pro">
-        <datalist id="pl-name-sugg">${NAME_SUGGESTIONS.map((s) => `<option value="${QB.esc(s)}"></option>`).join('')}</datalist>
+      <span class="muted" id="pl-fx-preview"></span>
+    </div>
+    <div class="pl-f-grid">
+      <label class="pl-f">Start · Local time
+        <input id="pl-start" class="qb-field" type="datetime-local" value="${_toLocalInputValue(e.startsAt)}">
       </label>
-      <div class="pl-chips">${NAME_SUGGESTIONS.map((s) => `<button type="button" class="pl-chip" data-name="${QB.esc(s)}">${QB.esc(s)}</button>`).join('')}</div>
-
-      <label class="pl-f">
-        <span class="pl-f-lbl">Amount / month</span>
-        <span class="pl-amt-wrap">
-          <input id="pl-amount" class="pl-input pl-input-num" type="number" min="0" step="1"
-                 inputmode="decimal" value="${e.amount}" placeholder="0">
-          <span class="pl-cur-toggle" role="group" aria-label="Currency">
-            <button type="button" class="pl-cur-btn${e.currency === 'USD' ? ' active' : ''}" data-cur="USD">$</button>
-            <button type="button" class="pl-cur-btn${e.currency === 'EUR' ? ' active' : ''}" data-cur="EUR">€</button>
-          </span>
+      <label class="pl-f">End · Optional
+        <span class="pl-end-wrap">
+          <input id="pl-end" class="qb-field" type="datetime-local" value="${_toLocalInputValue(e.endsAt)}">
+          <span class="pl-ongoing" aria-hidden="true">Ongoing</span>
         </span>
       </label>
-      <div class="pl-fx-preview" id="pl-fx-preview"></div>
-
-      <div class="pl-f-grid">
-        <label class="pl-f">
-          <span class="pl-f-lbl">Start
-            <button type="button" class="pl-f-link" id="pl-start-begin" title="Set first recorded usage day for ${prov.label}">since start</button>
-          </span>
-          <input id="pl-start" class="pl-input" type="datetime-local" value="${_toLocalInputValue(e.startsAt)}">
-        </label>
-        <label class="pl-f">
-          <span class="pl-f-lbl">End <span class="pl-f-hint">empty = ongoing</span></span>
-          <input id="pl-end" class="pl-input" type="datetime-local" value="${_toLocalInputValue(e.endsAt)}">
-        </label>
-      </div>
-
-      <div class="pl-err" id="pl-err" hidden></div>
-
-      <div class="pl-dialog-actions">
-        <button type="button" class="pl-mini" id="pl-cancel">Cancel</button>
-        <button type="button" class="pl-add-cta pl-save" id="pl-ok">Save</button>
-      </div>
+    </div>
+    <button class="qb-link" id="pl-start-begin" aria-label="Use first recorded day for ${prov.label}">Since start</button>
+    <div id="pl-err" class="qb-notice error" role="alert" hidden></div>
+    <div class="qb-row dialog-actions">
+      <button class="qb-btn" id="pl-cancel">Cancel</button>
+      <button class="qb-btn primary" id="pl-ok">Save plan</button>
     </div>`;
-
-  const content = document.getElementById('plans-content');
-  content.appendChild(wrap);
-
-  // animate in on next frame
-  requestAnimationFrame(() => wrap.classList.add('is-open'));
-
-  const $ = (id) => document.getElementById(id);
+  document.getElementById('plans-content').appendChild(wrap);
+  const $ = id => wrap.querySelector('#' + id);
   let currency = e.currency;
 
-  const updatePreview = () => {
-    const amt = parseFloat($('pl-amount').value) || 0;
+  function updatePreview() {
+    const amt = parseFloat($('pl-amount').value);
     const prev = $('pl-fx-preview');
-    if (currency === 'EUR' && amt > 0) {
-      prev.textContent = '≈ will be converted to USD at current daily rate';
-      prev.hidden = false;
-    } else {
-      prev.textContent = '';
-      prev.hidden = true;
-    }
-  };
+    prev.hidden = currency !== 'EUR' || !(amt > 0);
+    prev.textContent = _rate?.value > 0
+      ? `Estimated USD equivalent · $${(amt * _rate.value).toFixed(2)} per month`
+      : 'Converted to USD using the daily exchange rate.';
+    wrap.querySelectorAll('.pl-cur-btn').forEach(button => {
+      button.classList.toggle('active', button.dataset.cur === currency);
+      button.setAttribute('aria-pressed', String(button.dataset.cur === currency));
+    });
+    wrap.querySelectorAll('.pl-chip').forEach(button => {
+      button.classList.toggle('good', button.dataset.name === $('pl-name').value);
+    });
+  }
 
-  // currency toggle
-  wrap.querySelectorAll('.pl-cur-btn').forEach((b) => b.addEventListener('click', () => {
+  wrap.querySelectorAll('.pl-cur-btn').forEach(b => b.addEventListener('click', () => {
     currency = b.dataset.cur;
-    wrap.querySelectorAll('.pl-cur-btn').forEach((x) => x.classList.toggle('active', x === b));
     updatePreview();
   }));
-
-  // name suggestion chips
-  wrap.querySelectorAll('.pl-chip').forEach((b) => b.addEventListener('click', () => {
+  wrap.querySelectorAll('.pl-chip').forEach(b => b.addEventListener('click', () => {
     $('pl-name').value = b.dataset.name;
     $('pl-name').focus();
+    updatePreview();
   }));
-
+  const end = $('pl-end');
+  const updateEnd = () => end.classList.toggle('empty-end', !end.value && !end.validity.badInput);
+  end.addEventListener('input', updateEnd);
+  updateEnd();
+  $('pl-name').addEventListener('input', updatePreview);
   $('pl-amount').addEventListener('input', updatePreview);
   updatePreview();
 
-  // "seit Beginn": trägt den ersten erfassten Nutzungstag des Anbieters ein.
   const beginBtn = $('pl-start-begin');
-  beginBtn?.addEventListener('click', async () => {
+  beginBtn.addEventListener('click', async () => {
     const original = beginBtn.textContent;
     beginBtn.disabled = true;
     beginBtn.textContent = '…';
     const first = await _firstUsageDate(e.provider);
+    if (!wrap.isConnected) return;
     if (first) {
       $('pl-start').value = first + 'T00:00';
       beginBtn.textContent = original;
     } else {
-      beginBtn.textContent = 'no data';
+      beginBtn.textContent = 'No data';
       setTimeout(() => { beginBtn.textContent = original; }, 1800);
     }
     beginBtn.disabled = false;
   });
-
+  $('pl-close').addEventListener('click', _closeEditor);
   $('pl-cancel').addEventListener('click', _closeEditor);
   $('pl-ok').addEventListener('click', () => _submitEditor(currency));
-
-  // close on backdrop click
-  wrap.addEventListener('mousedown', (ev) => { if (ev.target === wrap) _closeEditor(); });
-  // close on Esc
-  _escHandler = (ev) => { if (ev.key === 'Escape') _closeEditor(); };
-  document.addEventListener('keydown', _escHandler);
-
-  // focus first field
-  setTimeout(() => $('pl-name').focus(), 30);
+  wrap.addEventListener('mousedown', ev => {
+    const box = wrap.getBoundingClientRect();
+    if (ev.target === wrap && (ev.clientY < box.top || ev.clientY > box.bottom || ev.clientX < box.left || ev.clientX > box.right)) _closeEditor();
+  });
+  wrap.addEventListener('cancel', ev => { ev.preventDefault(); _closeEditor(); });
+  wrap.showModal();
 }
 
-function _submitEditor(currency) {
+async function _submitEditor(currency) {
   const name = document.getElementById('pl-name').value.trim();
   const amount = parseFloat(document.getElementById('pl-amount').value);
   const startsAt = document.getElementById('pl-start').value;
@@ -350,45 +339,50 @@ function _submitEditor(currency) {
   const showErr = (msg) => {
     err.textContent = msg;
     err.hidden = false;
-    err.classList.remove('pl-err-shake');
-    void err.offsetWidth; // restart animation
-    err.classList.add('pl-err-shake');
   };
 
   if (!name) return showErr('Please enter a name.');
-  if (!(amount >= 0)) return showErr('Amount must be 0 or greater.');
+  if (!Number.isFinite(amount) || amount < 0) return showErr('Amount must be 0 or greater.');
   if (!startsAt) return showErr('Please enter a start date.');
-  if (endVal && new Date(endVal).getTime() <= new Date(startsAt).getTime()) {
-    return showErr('End must be after start.');
-  }
-
-  const endsAt = endVal ? new Date(endVal).toISOString() : null;
+  if (document.getElementById('pl-end').validity.badInput) return showErr('Enter a complete end date or clear it.');
+  // Keep precision and the original UTC offset when only another field was edited.
+  const instant = (local, previous) => previous && local === _toLocalInputValue(previous)
+    ? previous : new Date(local).toISOString();
+  const endsAt = endVal ? instant(endVal, _editing.endsAt) : null;
   const rec = {
     id: _editing.id,
     provider: _editing.provider,
     name,
     amount,
     currency,
-    startsAt: new Date(startsAt).toISOString(),
+    startsAt: instant(startsAt, _editing._mode === 'edit' ? _editing.startsAt : null),
     endsAt,
   };
 
-  if (_editing._mode === 'edit') {
-    _plans = _plans.map((p) => (p.id === rec.id ? rec : p));
-  } else {
-    _plans = [..._plans, rec];
-  }
-  // price-change: end the previous plan exactly when the new one begins
-  if (_editing._mode === 'change' && _editing._fromId) {
-    _plans = _plans.map((p) => (p.id === _editing._fromId ? { ...p, endsAt: rec.startsAt } : p));
-  }
+  if (endsAt && Date.parse(endsAt) <= Date.parse(rec.startsAt)) return showErr('End must be after start.');
 
-  if (_escHandler) { document.removeEventListener('keydown', _escHandler); _escHandler = null; }
-  _editing = null;
-  _save().then(_renderUI).catch((e) => {
-    console.error('plans:save failed', e);
-    _renderUI();
-  });
+  let plans = _editing._mode === 'edit'
+    ? _plans.map(p => p.id === rec.id ? rec : p)
+    : [..._plans, rec];
+  if (_editing._mode === 'change') {
+    const current = _plans.find(p => p.id === _editing._fromId);
+    if (Date.parse(rec.startsAt) <= Date.parse(current.startsAt)) {
+      return showErr('The new plan must start after the current plan began.');
+    }
+    if (current.endsAt && Date.parse(rec.startsAt) >= Date.parse(current.endsAt)) {
+      return showErr('The new price must start before the current plan ends.');
+    }
+    plans = plans.map(p => p.id === current.id ? { ...p, endsAt: rec.startsAt } : p);
+  }
+  const ok = document.getElementById('pl-ok');
+  _saving = ok.disabled = true;
+  try {
+    await _save(plans);
+  } catch {
+    return showErr('Could not save your plan. Try again.');
+  } finally { _saving = ok.disabled = false; }
+  _closeEditor();
+  _renderUI();
 }
 
 })();

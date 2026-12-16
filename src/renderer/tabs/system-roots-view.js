@@ -1,151 +1,75 @@
 /* global QB */
 'use strict';
 window.QB = window.QB || {};
+
 QB.createSystemRootsView = function createSystemRootsView(getState) {
-const { refreshIcon, plusIcon, saveIcon, trashIcon } = QB.systemView;
-  function claudeRootsPanelHtml(settings, report) {
-    const roots = Array.isArray(settings?.claudeRoots) ? settings.claudeRoots : [];
-    const claude = report.agents.find((agent) => agent.id === 'claude');
-    const activeProjectRoots = (claude?.paths ?? [])
-      .filter((item) => item.id.startsWith('claude-projects-') && item.exists)
-      .length;
-    return `<div class="sys-panel">
-      <div class="sys-section-head">
-        <span class="sys-section-title">Claude Data Roots</span>
-        <span class="sys-section-count">${activeProjectRoots} active</span>
+  const { refreshIcon, folderIcon } = QB.systemView;
+  function rootsPanel(id, settings, report) {
+    const claude = id === 'claude';
+    const name = claude ? 'Claude' : 'Codex';
+    const variable = claude ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME';
+    const content = claude ? 'projects' : 'sessions';
+    const agent = report.agents.find(agent => agent.id === id);
+    const paths = agent?.paths ?? [];
+    const active = paths.filter(item => item.id.startsWith(`${id}-${content}-`) && item.exists).length;
+    const defaults = paths.filter(p => p.source === 'default' && p.category === 'credentials');
+    const custom = settings?.[claude ? 'claudeRoots' : 'codexHomes'];
+    const state = getState();
+    const draft = state.drafts[id];
+    const roots = draft?.roots ?? (Array.isArray(custom) ? custom : []);
+    const suggestions = claude ? state.claudeSuggestions : state.codexSuggestions;
+    const note = `Roots are merged with ${variable}. The first root with ${claude ? '.credentials.json' : 'auth.json'} is used for live quota. Usage from all roots is combined for history and cost analytics.`;
+    return `<section class="qb-panel sys-root-panel" id="sys-${id}-root-panel">
+      <div class="qb-row sys-path-head">
+        <img class="sys-agent-logo" alt="" src="../../logos/${id}.png">
+        <h2>${name} data roots</h2>
+        <span class="info-icon" tabindex="0" data-tip="${note}" aria-label="${note}">i</span>
       </div>
-      <div class="sys-root-list">
-        ${roots.length ? roots.map((root, index) => claudeRootRow(root, index)).join('') : '<div class="sys-root-empty">Using CLAUDE_CONFIG_DIR and the default Windows Claude folders.</div>'}
+      <div class="qb-row muted">Default folders <span>${active} active ${claude ? 'project' : 'session'} paths</span></div>
+      ${defaults.map(item => {
+        const path = item.path.replace(/[\\/][^\\/]+$/, '');
+        const open = paths.find(p => p.openPath && p.openPath.toLowerCase() === path.toLowerCase());
+        return `<div class="qb-row sys-root-row qb-field"><span tabindex="0" data-tip="${QB.esc(path)}">${QB.esc(QB.systemView.displayPath(path, 'default'))}</span>
+          <button class="sys-open-btn" aria-label="Open folder" ${open ? `data-open-path="${QB.esc(open.openPath)}"` : 'disabled'}>${folderIcon()}</button></div>`;
+      }).join('') || `<div class="sys-root-empty muted">Using ${variable} and default Windows folders.</div>`}
+      <div class="muted sys-root-add-label">Additional roots</div>
+      ${roots.map((root, index) => `<div class="qb-row sys-root-row">
+        <input class="qb-field sys-root-input sys-${id}-root-input" type="text" value="${QB.esc(root)}" spellcheck="false" aria-label="${name} data root ${index+1}">
+        <button class="sys-open-btn sys-${id}-root-remove" data-index="${index}" data-tip="Remove data root" aria-label="Remove ${name} data root">×</button>
+      </div>`).join('')}
+      <div class="qb-row sys-root-row">
+        <input class="qb-field sys-root-input" id="sys-${id}-root-new" type="text" spellcheck="false"
+          value="${QB.esc(draft?.next ?? '')}" aria-label="New ${name} data root" placeholder="C:\\Agents\\.${id} or WSL path">
+        <button class="qb-btn" id="sys-${id}-root-add">+ Add folder</button>
       </div>
-      <div class="sys-root-add-row">
-        <input class="sys-root-input" id="sys-claude-root-new" type="text" spellcheck="false"
-          placeholder="C:\\Users\\you\\.claude or \\\\wsl.localhost\\Ubuntu\\home\\you\\.claude">
-        <button class="sys-action" id="sys-claude-root-add" title="Add Claude data root">
-          ${plusIcon()} Add
-        </button>
+      <div class="qb-row sys-root-detect"><b>WSL suggestions</b>
+        <button class="qb-btn" id="sys-${id}-wsl-detect">${refreshIcon()} Detect WSL</button>
       </div>
-      <div class="sys-root-actions">
-        <button class="sys-action secondary" id="sys-claude-wsl-detect" title="Find Claude data roots in WSL">
-          ${refreshIcon()} Detect WSL
-        </button>
-        <button class="sys-action secondary" id="sys-claude-roots-save" title="Save edited Claude data roots">
-          ${saveIcon()} Save
-        </button>
-        <div class="sys-del-result" id="sys-claude-roots-result"></div>
+      ${suggestions ? suggestionsHtml(id, name, suggestions, roots) : ''}
+      <div class="qb-row sys-root-actions">
+        <div class="sys-del-result muted" role="status" id="sys-${id}-roots-result">${draft ? 'Unsaved changes' : ''}</div>
+        <button class="qb-btn primary" id="sys-${id}-roots-save">Save roots</button>
       </div>
-      ${claudeSuggestionsHtml(roots)}
-      <div class="sys-note">Roots are merged with CLAUDE_CONFIG_DIR. The first root with .credentials.json is used for live quota; projects from all roots are combined for history and cost analytics.</div>
-    </div>`;
+    </section>`;
   }
 
-  function claudeRootRow(root, index) {
-    return `<div class="sys-root-row">
-      <input class="sys-root-input sys-claude-root-input" type="text" value="${QB.esc(root)}" spellcheck="false" aria-label="Claude data root">
-      <button class="sys-open-btn sys-claude-root-remove" data-index="${index}" title="Remove Claude data root" aria-label="Remove Claude data root">
-        ${trashIcon()}
-      </button>
-    </div>`;
+  function suggestionsHtml(id, name, suggestions, roots) {
+    if (!suggestions.length) return `<div class="sys-root-empty muted">No WSL ${name} folders found.</div>`;
+    const saved = new Set(roots.map(root => root.toLowerCase()));
+    return suggestions.map(item => {
+      const added = saved.has(String(item.path).toLowerCase());
+      const meta = [item.hasCredentials && 'credentials', item.hasProjects && 'projects', item.hasAuth && 'auth', item.hasSessions && 'sessions'].filter(Boolean).join(' + ');
+      return `<div class="qb-row sys-root-suggestion">
+        <div><b>${QB.esc(item.label || 'WSL')}</b> <span class="muted">${meta}</span>
+          <div class="muted">${QB.esc(item.path)}</div>
+        </div>
+        <button class="qb-btn sys-${id}-suggestion-add" data-path="${QB.esc(item.path)}" ${added ? 'disabled' : ''}>${added ? 'Added' : 'Add'}</button>
+      </div>`;
+    }).join('');
   }
 
-  function claudeSuggestionsHtml(roots) {
-    if (!getState().claudeSuggestions) return '';
-    const suggestions = Array.isArray(getState().claudeSuggestions) ? getState().claudeSuggestions : [];
-    if (suggestions.length === 0) {
-      return '<div class="sys-root-suggestions"><div class="sys-root-empty">No WSL Claude folders found.</div></div>';
-    }
-    const rootKeys = new Set(roots.map((root) => root.toLowerCase()));
-    return `<div class="sys-root-suggestions">
-      ${suggestions.map((item) => {
-        const added = rootKeys.has(String(item.path).toLowerCase());
-        const meta = [
-          item.hasCredentials ? 'credentials' : null,
-          item.hasProjects ? 'projects' : null,
-        ].filter(Boolean).join(' + ') || 'detected';
-        return `<div class="sys-root-suggestion">
-          <div class="sys-root-suggestion-main">
-            <div class="sys-root-suggestion-label">${QB.esc(item.label || 'WSL')}</div>
-            <div class="sys-root-suggestion-path" title="${QB.esc(item.path)}">${QB.esc(item.path)}</div>
-          </div>
-          <div class="sys-root-suggestion-meta">${QB.esc(meta)}</div>
-          <button class="sys-action secondary sys-claude-suggestion-add" data-path="${QB.esc(item.path)}" ${added ? 'disabled' : ''}>
-            ${added ? 'Added' : 'Add'}
-          </button>
-        </div>`;
-      }).join('')}
-    </div>`;
-  }
-
-  function codexRootsPanelHtml(settings, report) {
-    const roots = Array.isArray(settings?.codexHomes) ? settings.codexHomes : [];
-    const codex = report.agents.find((agent) => agent.id === 'codex');
-    const activeSessionRoots = (codex?.paths ?? [])
-      .filter((item) => item.id.startsWith('codex-sessions-') && item.exists)
-      .length;
-    return `<div class="sys-panel">
-      <div class="sys-section-head">
-        <span class="sys-section-title">Codex Data Roots</span>
-        <span class="sys-section-count">${activeSessionRoots} active</span>
-      </div>
-      <div class="sys-root-list">
-        ${roots.length ? roots.map((root, index) => codexRootRow(root, index)).join('') : '<div class="sys-root-empty">Using CODEX_HOME and the default Windows Codex folder.</div>'}
-      </div>
-      <div class="sys-root-add-row">
-        <input class="sys-root-input" id="sys-codex-root-new" type="text" spellcheck="false"
-          placeholder="C:\\Users\\you\\.codex or \\\\wsl.localhost\\Ubuntu\\home\\you\\.codex">
-        <button class="sys-action" id="sys-codex-root-add" title="Add Codex data root">
-          ${plusIcon()} Add
-        </button>
-      </div>
-      <div class="sys-root-actions">
-        <button class="sys-action secondary" id="sys-codex-wsl-detect" title="Find Codex data roots in WSL">
-          ${refreshIcon()} Detect WSL
-        </button>
-        <button class="sys-action secondary" id="sys-codex-roots-save" title="Save edited Codex data roots">
-          ${saveIcon()} Save
-        </button>
-        <div class="sys-del-result" id="sys-codex-roots-result"></div>
-      </div>
-      ${codexSuggestionsHtml(roots)}
-      <div class="sys-note">Roots are merged with CODEX_HOME. The first root with auth.json is used for live quota; sessions from all roots are combined for history and cost analytics.</div>
-    </div>`;
-  }
-
-  function codexRootRow(root, index) {
-    return `<div class="sys-root-row">
-      <input class="sys-root-input sys-codex-root-input" type="text" value="${QB.esc(root)}" spellcheck="false" aria-label="Codex data root">
-      <button class="sys-open-btn sys-codex-root-remove" data-index="${index}" title="Remove Codex data root" aria-label="Remove Codex data root">
-        ${trashIcon()}
-      </button>
-    </div>`;
-  }
-
-  function codexSuggestionsHtml(roots) {
-    if (!getState().codexSuggestions) return '';
-    const suggestions = Array.isArray(getState().codexSuggestions) ? getState().codexSuggestions : [];
-    if (suggestions.length === 0) {
-      return '<div class="sys-root-suggestions"><div class="sys-root-empty">No WSL Codex folders found.</div></div>';
-    }
-    const rootKeys = new Set(roots.map((root) => root.toLowerCase()));
-    return `<div class="sys-root-suggestions">
-      ${suggestions.map((item) => {
-        const added = rootKeys.has(String(item.path).toLowerCase());
-        const meta = [
-          item.hasAuth ? 'auth' : null,
-          item.hasSessions ? 'sessions' : null,
-        ].filter(Boolean).join(' + ') || 'detected';
-        return `<div class="sys-root-suggestion">
-          <div class="sys-root-suggestion-main">
-            <div class="sys-root-suggestion-label">${QB.esc(item.label || 'WSL')}</div>
-            <div class="sys-root-suggestion-path" title="${QB.esc(item.path)}">${QB.esc(item.path)}</div>
-          </div>
-          <div class="sys-root-suggestion-meta">${QB.esc(meta)}</div>
-          <button class="sys-action secondary sys-codex-suggestion-add" data-path="${QB.esc(item.path)}" ${added ? 'disabled' : ''}>
-            ${added ? 'Added' : 'Add'}
-          </button>
-        </div>`;
-      }).join('')}
-    </div>`;
-  }
-
-return { claudeRootsPanelHtml, codexRootsPanelHtml };
+  return {
+    claudeRootsPanelHtml: (settings, report) => rootsPanel('claude', settings, report),
+    codexRootsPanelHtml: (settings, report) => rootsPanel('codex', settings, report),
+  };
 };

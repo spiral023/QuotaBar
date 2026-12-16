@@ -20,6 +20,7 @@ import { formatPathListForLog } from "./pathDiagnostics";
 import { rendererIpc } from "./rendererSecurity";
 import {
   collectSystemData,
+  readPortableDataState,
   findOpenableSystemPath,
   formatWslDiscoveryDiagnostics,
 } from "./systemData";
@@ -51,6 +52,8 @@ export function registerSystemIpc(getQuickStatsLoadDurationMs: () => number | nu
     });
   });
 
+  rendererIpc.handle("system:portable-status", () => readPortableDataState(getAppConfigDir()));
+
   rendererIpc.handle("system:export-portable-data", async () => {
     if (archiveOperation !== null || portableImportRestart !== null) return ARCHIVE_BUSY_RESULT;
     archiveOperation = "export";
@@ -74,19 +77,36 @@ export function registerSystemIpc(getQuickStatsLoadDurationMs: () => number | nu
     }
   });
 
-  rendererIpc.handle("system:import-portable-data", async () => {
+  // Only the main process retains the chosen path. A selection belongs to
+  // one window, and a later picker cannot change an earlier confirmation.
+  const selections = new WeakMap<Electron.WebContents, { id: number; file: string }>();
+  let nextSelection = 0;
+  rendererIpc.handle("system:import-portable-data", async (event, action: "choose" | "discard" | number) => {
+    if (action === "discard") {
+      selections.delete(event.sender);
+      return { ok: true };
+    }
     if (archiveOperation !== null || portableImportRestart !== null) return ARCHIVE_BUSY_RESULT;
     archiveOperation = "import";
     try {
-      const selected = await dialog.showOpenDialog({
-        title: "Import portable data",
-        filters: [{ name: "ZIP archives", extensions: ["zip"] }],
-        properties: ["openFile"],
-      });
-      const source = selected.filePaths[0];
-      if (selected.canceled || !source) return { ok: false, cancelled: true };
-      const result = await stagePortableImport(source, getAppConfigDir(), getHomeDir());
+      if (action === "choose") {
+        selections.delete(event.sender);
+        const selected = await dialog.showOpenDialog({
+          title: "Import portable data",
+          filters: [{ name: "ZIP archives", extensions: ["zip"] }],
+          properties: ["openFile"],
+        });
+        const source = selected.filePaths[0];
+        if (selected.canceled || !source) return { ok: false, cancelled: true };
+        const id = ++nextSelection;
+        selections.set(event.sender, { id, file: source });
+        return { ok: true, id, name: path.basename(source) };
+      }
+      const selected = selections.get(event.sender);
+      if (!selected || selected.id !== action) return { ok: false, error: "invalid_selection", message: "Select the archive again." };
+      const result = await stagePortableImport(selected.file, getAppConfigDir(), getHomeDir());
       log.info(`Portable archive action=import result=success files=${result.fileCount} bytes=${result.totalBytes}`);
+      selections.delete(event.sender);
       portableImportRestart = "pending";
       return {
         ok: true,

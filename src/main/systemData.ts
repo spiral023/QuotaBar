@@ -552,7 +552,7 @@ function resolveAppConfigDir(context: SystemDataContext): string {
   return context.appConfigDir ?? path.join(context.homeDir ?? getHomeDir(), ".quotabar-win");
 }
 
-async function readPortableDataState(
+export async function readPortableDataState(
   appDir: string,
 ): Promise<{ status: PortableMigrationStatus | null; ready: boolean }> {
   const statePath = path.join(appDir, "usage", "migration-state.json");
