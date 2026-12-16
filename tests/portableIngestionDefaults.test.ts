@@ -28,7 +28,8 @@ vi.mock("../src/pricing/jsonl-reader", () => ({
   readClaudeUsageEntriesFromFilesStrict: mocks.readClaude,
 }));
 
-vi.mock("../src/pricing/codex-log-reader", () => ({
+vi.mock("../src/pricing/codex-log-reader", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/pricing/codex-log-reader")>(),
   listCodexSourceFilesStrict: mocks.listCodex,
   readCodexTokensFromFilesStrict: mocks.readCodex,
 }));

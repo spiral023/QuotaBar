@@ -145,8 +145,8 @@ QuotaBar is **path-based, not client-based** — it doesn't care which app produ
 | <img src="logos/claude.png" width="16" alt="Claude"> Claude Code VS Code extension | ✅ | ✅ | Same Claude Code engine — shares `~/.claude`. |
 | <img src="logos/claude.png" width="16" alt="Claude"> Claude Desktop app (Code tab) | ✅ | ✅ | Code sessions write transcripts to `~/.claude/projects`. |
 | <img src="logos/codex.png" width="16" alt="Codex"> Codex CLI | ✅ | ✅ | Reference client. Writes to `~/.codex`. |
-| <img src="logos/codex.png" width="16" alt="Codex"> Codex Windows app | ✅ | ✅ | Uses `~/.codex` (`auth.json` + `sessions/`). |
-| <img src="logos/codex.png" width="16" alt="Codex"> Codex IDE extension | ✅ | ✅ | Uses `~/.codex` (`auth.json` + `sessions/`). |
+| <img src="logos/codex.png" width="16" alt="Codex"> Codex Windows app | ✅ | ✅ | Uses `~/.codex` (`auth.json` + `sessions/` or `archived_sessions/`). |
+| <img src="logos/codex.png" width="16" alt="Codex"> Codex IDE extension | ✅ | ✅ | Uses `~/.codex` (`auth.json` + `sessions/` or `archived_sessions/`). |
 
 Two boundaries to keep in mind:
 
@@ -160,7 +160,7 @@ The quick check for any client: confirm that `.jsonl` files appear under `~/.cla
 | Provider | Live quota source | Historical cost/report source |
 | --- | --- | --- |
 | <img src="logos/claude.png" width="18" alt="Claude logo"> Claude | `~/.claude/.credentials.json` plus OAuth usage endpoint | `~/.config/claude/projects/**/*.jsonl`, `~/.claude/projects/**/*.jsonl` |
-| <img src="logos/codex.png" width="18" alt="Codex logo"> Codex | `${CODEX_HOME:-~/.codex}/auth.json` plus usage endpoint | `${CODEX_HOME:-~/.codex}/sessions/**/*.jsonl` |
+| <img src="logos/codex.png" width="18" alt="Codex logo"> Codex | `${CODEX_HOME:-~/.codex}/auth.json` plus usage endpoint | `${CODEX_HOME:-~/.codex}/{sessions,archived_sessions}/**/*.jsonl` |
 
 Claude and Codex quota windows are fetched through unofficial provider endpoints. Those integrations are isolated in provider/auth modules and are treated as best-effort data sources.
 

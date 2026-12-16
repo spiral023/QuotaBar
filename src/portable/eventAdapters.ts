@@ -1,5 +1,6 @@
 import { usageTimestamp } from "../shared/usageTimestamp";
 import { lacksStoredPrice } from "../pricing/stored-cost";
+import { storedCodexTier } from "../pricing/codex-pricing";
 import type { CodexTokenEvent } from "../pricing/codex-log-reader";
 import type { ClaudeUsageEntry } from "../pricing/jsonl-reader";
 import { basenameAnySeparator, plainClaudeProjectName } from "../shared/projectName";
@@ -141,7 +142,9 @@ export function toCodexEvents(events: readonly PortableUsageEvent[]): CodexToken
     .map((event) => {
       const inputTokens = event.inputTokens + event.cacheReadTokens + event.cacheCreationTokens;
       const projectName = basenameAnySeparator(event.projectName);
+      const speed = storedCodexTier(event.pricingVersion);
       const entry: CodexTokenEvent = {
+        ...(speed ? { speed } : {}),
         timestamp: event.occurredAt,
         model: event.model,
         isFallback: event.model === "gpt-5",

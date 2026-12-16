@@ -249,7 +249,8 @@ async function scanCodexWslHomes(distros: string[], hosts: string[]): Promise<Co
         const key = `${distro}\\${user}`.toLowerCase();
         if (seen.has(key)) continue;
         const hasAuth = await existsAsFile(path.win32.join(codexHome, "auth.json"));
-        const hasSessions = await existsAsDirectory(path.win32.join(codexHome, "sessions"));
+        const hasSessions = await existsAsDirectory(path.win32.join(codexHome, "sessions"))
+          || await existsAsDirectory(path.win32.join(codexHome, "archived_sessions"));
         if (!hasAuth && !hasSessions) continue;
         seen.add(key);
         suggestions.push({

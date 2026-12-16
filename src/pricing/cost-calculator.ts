@@ -7,7 +7,7 @@ export interface ModelPricing {
   output_cost_per_token_above_200k_tokens?: number;
   cache_creation_input_token_cost_above_200k_tokens?: number;
   cache_read_input_token_cost_above_200k_tokens?: number;
-  provider_specific_entry?: { fast?: number };
+  provider_specific_entry?: { fast?: number; flex?: number };
 }
 
 export interface TokenCounts {

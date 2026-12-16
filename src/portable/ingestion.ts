@@ -8,6 +8,7 @@ import {
 } from "../config/paths";
 import {
   listCodexSourceFilesStrict,
+  preferActiveCodexSessions,
   readCodexTokensFromFilesStrict,
   type CodexSourceFileRef,
   type CodexTokenEvent,
@@ -588,7 +589,7 @@ async function collectKnownSources(
     : [...options.codexRefs];
   const unique = new Map<string, KnownSource>();
   for (const ref of claudeRefs) addKnownSource(unique, "claude", ref);
-  for (const ref of codexRefs) addKnownSource(unique, "codex", ref);
+  for (const ref of preferActiveCodexSessions(codexRefs)) addKnownSource(unique, "codex", ref);
   return {
     sources: [...unique.values()].sort((left, right) => compareText(left.provider, right.provider)
       || compareText(canonicalPath(left.path), canonicalPath(right.path))),

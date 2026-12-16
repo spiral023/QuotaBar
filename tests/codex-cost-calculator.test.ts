@@ -161,6 +161,14 @@ describe("readCodexSpeedTier", () => {
     expect(tier).toBe("standard");
   });
 
+  it("reads a configured flex tier", async () => {
+    await fs.mkdir(tmpDir, { recursive: true });
+    const config = path.join(tmpDir, "config.toml");
+    await fs.writeFile(config, 'service_tier = "flex"\n', "utf8");
+    expect(await readCodexSpeedTier(config)).toBe("flex");
+    expect(await readCodexSpeedTierFromPaths([config])).toBe("flex");
+  });
+
   it("returns fast for service_tier = priority", async () => {
     await fs.mkdir(tmpDir, { recursive: true });
     await fs.writeFile(path.join(tmpDir, "config.toml"), 'service_tier = "priority"\nmodel = "gpt-5"\n', "utf8");

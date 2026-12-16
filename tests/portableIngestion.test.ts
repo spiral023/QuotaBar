@@ -7,6 +7,8 @@ import * as nodeFs from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodexTokenEvent, CodexSourceFileRef } from "../src/pricing/codex-log-reader";
 import type { ClaudeUsageEntry, SourceFileRef } from "../src/pricing/jsonl-reader";
+import { getCodexSessionsDirs } from "../src/config/paths";
+import { readCodexTokensForPeriod } from "../src/pricing/codex-log-reader";
 import { ingestPortableUsage } from "../src/portable/ingestion";
 import { PortableUsageStore } from "../src/portable/usageStore";
 
@@ -60,6 +62,45 @@ describe("portable usage ingestion", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await rm(rootDir, { recursive: true, force: true });
+  });
+
+  it("counts a rollout once across active, copied and archive-only states", async () => {
+    const home = path.join(rootDir, ".codex");
+    const active = path.join(home, "sessions", "2026", "12", "31");
+    const archive = path.join(home, "archived_sessions");
+    const file = path.join(active, "rollout-test.jsonl");
+    const copy = path.join(archive, path.basename(file));
+    const dirs = () => getCodexSessionsDirs({ homeDir: rootDir, env: {} });
+    const ingest = () => ingestPortableUsage({ store, statePath, claudeRefs: [], codexSessionsDirs: dirs() });
+    const read = () => readCodexTokensForPeriod(dirs().reverse(), new Date(0));
+    const count = (timestamp: string, input: number) => JSON.stringify({
+      timestamp, type: "event_msg", payload: { type: "token_count", info: {
+        model: "fixture", total_token_usage: { input_tokens: input, output_tokens: 2 },
+      } },
+    });
+    await mkdir(active, { recursive: true });
+    await mkdir(archive);
+    await writeFile(file, [count("2026-12-31T23:59:59Z", 10), count("2027-01-01T00:00:00Z", 15),
+      count("2027-01-01T00:00:01Z", 15), '{"unfinished":'].join("\n"));
+    await ingest();
+    const original = await store.read();
+    expect(original).toHaveLength(2);
+    await nodeFs.copyFile(file, copy);
+    expect((await read()).map(e => e.inputTokens)).toEqual([10, 5]);
+    expect((await read())[0].directory).not.toBe(".");
+    await ingest();
+    expect(await store.read()).toEqual(original);
+
+    await rm(path.join(home, "sessions"), { recursive: true });
+    expect(dirs()).toEqual([archive]);
+    expect((await readCodexTokensForPeriod(dirs(), new Date("2027-01-01T00:00:00Z")))
+      .map(e => e.inputTokens)).toEqual([5]);
+    await ingest();
+    expect(await store.read()).toEqual(original);
+    const fresh = new PortableUsageStore(path.join(rootDir, "fresh"));
+    await ingestPortableUsage({ store: fresh, statePath: path.join(rootDir, "fresh", "ingest-state.json"),
+      claudeRefs: [], codexSessionsDirs: dirs() });
+    expect(await fresh.read()).toEqual(original);
   });
 
   it("rejects a non-canonical state path before reading sources or mutating either location", async () => {

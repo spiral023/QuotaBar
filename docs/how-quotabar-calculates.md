@@ -9,7 +9,7 @@ QuotaBar reads local JSONL files written by Claude Code and Codex CLI and derive
 | Provider | File path | Format |
 |---|---|---|
 | Claude | `~/.claude/projects/**/*.jsonl` | One JSON line per assistant message |
-| Codex | `~/.codex/sessions/**/*.jsonl` | One JSON line per token-count event |
+| Codex | `~/.codex/{sessions,archived_sessions}/**/*.jsonl` | One JSON line per token-count event |
 
 The live cards read local provider logs. The portable importer tracks file changes and stores usage separately from quota snapshots. History, Models and Analytics use the portable store. The provider reports the current quota directly, independently of local token counts.
 
@@ -159,7 +159,11 @@ cost = INPUT  × input_cost_per_token
      + OUTPUT × output_cost_per_token
 ```
 
+QuotaBar scans active and archived Codex sessions. When both folders in the same Codex home contain the same rollout filename, the active file takes precedence.
+
 Recorded thread settings apply to subsequent turns. Priority and fast select fast pricing. Default and standard select standard pricing. When there is no recognized recorded tier, the configured Codex tier supplies the fallback. Pending pricing retains an explicit tier for later retries.
+
+Flex uses the model's positive LiteLLM Flex multiplier for all cost components. If it is unavailable, the tokens still count and the cost is marked incomplete. When a later price snapshot supplies the missing multiplier, QuotaBar uses the first such observation with the original base rates. Previously stored complete costs are preserved.
 
 | Log model | Pricing lookup |
 |---|---|
@@ -320,7 +324,7 @@ For a comparison, match the source files, time zone, interval, model prices and 
 | Purpose | Path |
 |---|---|
 | Claude JSONL | `%APPDATA%\Claude\projects\**\*.jsonl` |
-| Codex JSONL | `%USERPROFILE%\.codex\sessions\**\*.jsonl` |
+| Codex JSONL | `%USERPROFILE%\.codex\{sessions,archived_sessions}\**\*.jsonl` |
 | Codex config | `%USERPROFILE%\.codex\config` |
 | QuotaBar settings | `%USERPROFILE%\.quotabar-win\settings.json` |
 | QuotaBar log | `%USERPROFILE%\.quotabar-win\quotabar.log` |

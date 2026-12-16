@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.1 - 2026-12-16
+
+- Include archived Codex sessions in usage history, even when only the archive remains. Active copies take precedence to avoid counting the same rollout twice.
+- Apply recorded Flex rates across tariff changes and pricing retries. Missing Flex prices are flagged as incomplete while token counts remain visible.
+- Preserve existing stored costs. This release does not recalculate previously completed entries.
+
 ## 2.5.0 - 2026-12-13
 
 ### New in QuotaBar 2.5.0

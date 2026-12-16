@@ -5,6 +5,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelPricing } from "../src/pricing/cost-calculator";
 import { HistoricalPricingResolver, resetHistoricalPricingResolverCacheForTests, type ModelPricingLookup } from "../src/pricing/historical-pricing-resolver";
+import { enrichPortableEventCosts } from "../src/portable/costEnrichment";
+import { fromCodexEvents } from "../src/portable/eventAdapters";
 import { LITELLM_PRICING_SOURCE } from "../src/pricing/litellm-fetcher";
 
 const tempDirs: string[] = [];
@@ -58,6 +60,42 @@ describe("HistoricalPricingResolver", () => {
       .toEqual({ input_cost_per_token: 10e-6, output_cost_per_token: 20e-6 });
     expect(await resolver.getModelPricing("test-model", "2026-06-02T12:00:00.000Z"))
       .toEqual({ input_cost_per_token: 5e-6, output_cost_per_token: 10e-6 });
+  });
+
+  it("retries a missing Flex multiplier without replacing the historical input rate", async () => {
+    const historyPath = temporaryHistoryPath();
+    let now = new Date("2026-05-01T00:00:00Z");
+    let pricing: ModelPricing = { input_cost_per_token: 1e-6 };
+    const makeResolver = () => new HistoricalPricingResolver({ getModelPricing: async () => pricing },
+      { historyPath, now: () => now });
+    const events = fromCodexEvents([{
+      timestamp: "2026-05-02T00:00:00Z", model: "fixture", speed: "flex", isFallback: false,
+      session: "test", directory: ".", inputTokens: 100000, cachedInputTokens: 0,
+      outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 100000,
+    }]);
+    const pending = await enrichPortableEventCosts(events, makeResolver(), "fast");
+    expect(pending[0].costUSD).toBeUndefined();
+    resetHistoricalPricingResolverCacheForTests();
+    now = new Date("2026-06-01T00:00:00Z");
+    pricing = { input_cost_per_token: 4e-6, provider_specific_entry: { flex: 0.5 } };
+    const [priced] = await enrichPortableEventCosts(pending, makeResolver(), "fast");
+    expect(priced.costUSD).toBeCloseTo(0.05);
+    expect(priced.pricingVersion).toMatch(/;speed=flex$/);
+  });
+
+  it("versions changes to Flex independently of the standard and fast rates", async () => {
+    let flex = 0.5;
+    let now = new Date("2026-05-01T00:00:00Z");
+    const resolver = new HistoricalPricingResolver({
+      getModelPricing: async () => ({ input_cost_per_token: 1, provider_specific_entry: { fast: 2, flex } }),
+    }, { historyPath: temporaryHistoryPath(), now: () => now });
+    const first = now.toISOString();
+    await resolver.getModelPricing("fixture", first);
+    now = new Date("2026-06-01T00:00:00Z");
+    flex = 0.25;
+    const rates = await resolver.getModelPricingBatch("fixture", [first, now.toISOString()]);
+    expect(rates.map(rate => rate?.pricing.provider_specific_entry?.flex)).toEqual([0.5, 0.25]);
+    expect(rates[0]?.pricingVersion).not.toBe(rates[1]?.pricingVersion);
   });
 
   it("uses the current price for legacy events without an earlier snapshot", async () => {

@@ -4,7 +4,8 @@ import {
   sumBreakdown,
   type CostBreakdown,
 } from "../pricing/cost-calculator";
-import { codexBreakdown, codexPricingModel } from "../pricing/codex-pricing";
+import type { CodexTier } from "../pricing/codex-log-reader";
+import { codexBreakdown, codexPricingModel, storedCodexTier } from "../pricing/codex-pricing";
 import type { VersionedModelPricing } from "../pricing/historical-pricing-resolver";
 import type { PortableUsageEvent } from "./types";
 
@@ -36,7 +37,7 @@ export const ZERO_PRICED_MODEL_PRICING_VERSION = "unpriced-model";
 export async function enrichPortableEventCosts(
   events: readonly PortableUsageEvent[],
   pricingResolver: PortablePricingResolver,
-  codexSpeed: "standard" | "fast",
+  codexSpeed: CodexTier,
 ): Promise<PortableUsageEvent[]> {
   const result = [...events];
   const groups = new Map<string, { model: string; indexes: number[] }>();
@@ -81,16 +82,19 @@ export async function enrichPortableEventCosts(
       }
       const recorded = event.pricingVersion === "pending;speed=fast" ? "fast"
         : event.pricingVersion === "pending;speed=standard" ? "standard" : undefined;
-      const speed = recorded ?? (event.provider === "codex" ? codexSpeed : "standard");
+      const speed = event.provider === "codex"
+        ? storedCodexTier(event.pricingVersion) ?? codexSpeed
+        : recorded ?? "standard";
       const calculated = event.provider === "codex"
         ? codexBreakdown(event, price.pricing, speed)
         : calculateCostBreakdown({
-            speed,
+            speed: recorded,
             input_tokens: event.inputTokens,
             output_tokens: event.outputTokens,
             cache_creation_input_tokens: event.cacheCreationTokens,
             cache_read_input_tokens: event.cacheReadTokens,
           }, price.pricing);
+      if (!calculated) continue;
       const components = event.costUSD === undefined
         ? calculated
         : authoritativeComponents(calculated, event.costUSD);

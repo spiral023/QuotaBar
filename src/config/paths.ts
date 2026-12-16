@@ -144,7 +144,7 @@ export function getConfiguredCodexHomes(context: PathContext = {}): string[] {
 }
 
 export function getCodexSessionsDirs(context: PathContext = {}): string[] {
-  return uniqueExisting(getCodexHomes(context).map((home) => path.join(home, "sessions")));
+  return uniqueExisting(getCodexHomes(context).flatMap((home) => [path.join(home, "sessions"), path.join(home, "archived_sessions")]));
 }
 
 export function getCodexConfigPaths(context: PathContext = {}): string[] {

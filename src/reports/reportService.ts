@@ -4,8 +4,8 @@ import { defaultSettings } from "../config/settings";
 import { toClaudeEntries, toCodexEvents } from "../portable/eventAdapters";
 import type { PortableUsageEvent } from "../portable/types";
 import { getSharedUsageStore, PortableUsageStore } from "../portable/usageStore";
-import { calculateCodexApiCostBreakdown, readCodexSpeedTierFromPaths } from "../pricing/codex-cost-calculator";
-import { readCodexTokensForPeriod, type CodexTokenEvent } from "../pricing/codex-log-reader";
+import { calculateCodexUsageCost, readCodexSpeedTierFromPaths } from "../pricing/codex-cost-calculator";
+import { readCodexTokensForPeriod, type CodexTier, type CodexTokenEvent } from "../pricing/codex-log-reader";
 import { calculateCostBreakdown, sumBreakdown, ZERO_BREAKDOWN } from "../pricing/cost-calculator";
 import { HistoricalPricingResolver } from "../pricing/historical-pricing-resolver";
 import { readClaudeUsageEntriesForPeriod, type ClaudeUsageEntry } from "../pricing/jsonl-reader";
@@ -171,7 +171,7 @@ async function buildCodexRows(
   events: CodexTokenEvent[],
   request: ReturnType<typeof normalizeRequest>,
   pricingResolver: HistoricalPricingResolver,
-  speed: "standard" | "fast",
+  speed: CodexTier,
   useStoredCosts: boolean,
 ): Promise<ReportRow[]> {
   const filtered = request.project
@@ -202,7 +202,7 @@ async function buildCodexRows(
     rows.push({
       bucket: request.type === "session" ? localDate(lastActivity ?? list[0].timestamp, request.timezone) : bucket,
       provider: "codex",
-      ...(useStoredCosts && list.some(lacksStoredPrice) ? { partialPricing: true } : {}),
+      ...(breakdowns.some(item => item.partialPricing) ? { partialPricing: true } : {}),
       ...(directory ? { directory } : request.type === "session" ? { directory: list[0].directory } : {}),
       ...(request.type === "session" ? { session: list[0].session } : {}),
       ...(lastActivity ? { lastActivity } : {}),
@@ -359,7 +359,7 @@ async function costClaudeEntries(
 async function costCodexBreakdowns(
   events: CodexTokenEvent[],
   pricingResolver: HistoricalPricingResolver,
-  speed: "standard" | "fast",
+  speed: CodexTier,
   useStoredCosts: boolean,
 ): Promise<ModelBreakdown[]> {
   const byModel = new Map<string, CodexTokenEvent[]>();
@@ -380,14 +380,14 @@ async function costCodexBreakdowns(
       costUSD: 0,
     }), { ...ZERO_TOTALS });
     const storedCosts = useStoredCosts ? list.map(reconcileStoredCost) : undefined;
-    const c = storedCosts
-      ? storedCosts.reduce((acc, stored) => addCostComponents(acc, stored), { ...ZERO_BREAKDOWN })
-      : await calculateCodexApiCostBreakdown(list, pricingResolver, speed);
+    const live = useStoredCosts ? undefined : await calculateCodexUsageCost(list, pricingResolver, speed);
+    const c = live?.breakdown ?? storedCosts!.reduce((acc, stored) => addCostComponents(acc, stored), { ...ZERO_BREAKDOWN });
+    const partial = live ? live.missingPricingModels.length > 0 : list.some(lacksStoredPrice);
     return {
       model,
       ...totals,
       costUSD: storedCosts ? storedCosts.reduce((sum, stored) => sum + stored.costUSD, 0) : sumBreakdown(c),
-      ...(useStoredCosts && list.some(lacksStoredPrice) ? { partialPricing: true } : {}),
+      ...(partial ? { partialPricing: true } : {}),
       ...c,
     };
   }));

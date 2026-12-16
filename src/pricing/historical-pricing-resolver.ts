@@ -111,9 +111,25 @@ export class HistoricalPricingResolver implements ModelPricingLookup {
         await this.storage.write(this.historyPath, JSON.stringify(history, null, 2));
       }
 
+      // Older versions saved base rates without Flex. Fill only missing
+      // multipliers from the next observation, keeping the event's base rates.
+      const supplemented = new Map<PricingEpoch, VersionedModelPricing>();
+      let nextFlex: number | undefined;
+      for (let i = epochs.length - 1; i >= 0; i--) {
+        const epoch = epochs[i];
+        const provider = epoch.pricing.provider_specific_entry;
+        if (provider?.flex !== undefined) {
+          nextFlex = provider.flex;
+        } else if (nextFlex !== undefined) {
+          const combined = { ...epoch.pricing, provider_specific_entry: { ...provider, flex: nextFlex } };
+          supplemented.set(epoch, { pricing: combined, pricingVersion: `litellm:${pricingChecksum(combined)}` });
+        }
+      }
       return eventTimestamps.map((eventTimestamp) => {
         const eventTime = toTimestamp(eventTimestamp);
         const historical = eventTime == null ? undefined : latestEpochAtOrBefore(epochs, eventTime);
+        const fallback = historical && supplemented.get(historical);
+        if (fallback) return fallback;
         const resolvedPricing = normalizePricing(historical?.pricing ?? currentPricing);
         return {
           pricing: resolvedPricing,
@@ -165,6 +181,10 @@ function normalizePricing(pricing: ModelPricing): ModelPricing {
   const fast = pricing.provider_specific_entry?.fast;
   if (typeof fast === "number" && Number.isFinite(fast)) {
     normalized.provider_specific_entry = { fast };
+  }
+  const flex = pricing.provider_specific_entry?.flex;
+  if (typeof flex === "number" && Number.isFinite(flex) && flex > 0) {
+    normalized.provider_specific_entry = { ...normalized.provider_specific_entry, flex };
   }
   return normalized;
 }

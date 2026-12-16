@@ -60,6 +60,30 @@ describe("historical pricing inputs", () => {
     }
   });
 
+  it("keeps Flex across omitted settings, missing prices, retries and portable reads", async () => {
+    const events = await readCodexTokensFromFilesStrict(refs, undefined, stream([
+      setting("priority"), count, setting("Flex"), setting(), count, setting("default"), count,
+    ]));
+    expect(events.map(e => e.speed)).toEqual(["fast", "flex", "standard"]);
+    const incomplete = await calculateCodexUsageCost(events, resolver, "fast");
+    expect(incomplete.apiCostUSD).toBeCloseTo(0.6);
+    expect(incomplete.missingPricingModels).toEqual(["gpt-5.1-codex-mini"]);
+    const pending = await enrichPortableEventCosts(fromCodexEvents(events), resolver, "fast");
+    expect(pending[1].pricingVersion).toBe("pending;speed=flex");
+    expect(pending[1].costUSD).toBeUndefined();
+    const withFlex = { getModelPricingBatch: async (_: string, dates: readonly unknown[]) =>
+      dates.map(() => ({ pricing: { ...pricing, provider_specific_entry: { fast: 2, flex: 0.25 } },
+        pricingVersion: "updated" })) };
+    const priced = await enrichPortableEventCosts(pending, withFlex, "standard");
+    expect(priced[1].costUSD).toBeCloseTo(0.05);
+    expect(priced[1].pricingVersion).toBe("updated;speed=flex");
+    const restored = toCodexEvents(priced);
+    expect(restored.map(e => e.speed)).toEqual(["fast", "flex", "standard"]);
+    const complete = await calculateCodexUsageCost(restored, withFlex, "fast");
+    expect(complete.apiCostUSD).toBeCloseTo(0.65);
+    expect(complete.missingPricingModels).toEqual([]);
+  });
+
   it("inherits missing settings, clears an unknown tier and retains explicit prices after a retry", async () => {
     const events = await readCodexTokensFromFilesStrict(refs, undefined, stream([
       setting("fast"), setting(), count, setting("not-supported"), count,

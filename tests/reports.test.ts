@@ -186,6 +186,21 @@ describe("usage reports", () => {
     ]);
   });
 
+  it("reports missing Flex pricing without dropping tokens or applying Fast", async () => {
+    const report = await generateUsageReport({
+      provider: "codex", type: "daily", timezone: "UTC", source: "legacy", breakdown: true, codexSpeed: "fast",
+    }, {
+      settings: { ...defaultSettings, pricingOfflineMode: true },
+      codexEvents: [{
+        timestamp: "2026-05-18T10:00:00Z", model: "gpt-4o", speed: "flex", isFallback: false,
+        session: "test", directory: ".", inputTokens: 10, cachedInputTokens: 2,
+        outputTokens: 5, reasoningOutputTokens: 0, totalTokens: 15,
+      }],
+    });
+    expect(report.rows[0]).toMatchObject({ partialPricing: true, totalTokens: 15, costUSD: 0 });
+    expect(report.rows[0].modelBreakdowns?.[0].partialPricing).toBe(true);
+  });
+
   it("aggregates Codex session rows and includes fallback flags", async () => {
     const sessions = path.join(tmpRoot, "codex", "sessions");
     await writeJsonl(path.join(sessions, "2026", "05", "18", "session-abc12345.jsonl"), [

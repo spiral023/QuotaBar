@@ -6,6 +6,19 @@ import { FileParseCache } from "./file-parse-cache";
 import { basenameAnySeparator } from "../shared/projectName";
 import { usageTimestamp } from "../shared/usageTimestamp";
 
+export type CodexTier = "standard" | "fast" | "flex";
+
+export function parseCodexTier(value: unknown): CodexTier | undefined {
+  switch (typeof value === "string" ? value.trim().toLowerCase() : undefined) {
+    case "fast":
+    case "priority": return "fast";
+    case "flex": return "flex";
+    case "default":
+    case "standard": return "standard";
+    default: return undefined;
+  }
+}
+
 export interface CodexTokenEvent {
   timestamp: string;
   model: string;
@@ -16,7 +29,7 @@ export interface CodexTokenEvent {
   inputTokens: number;
   cachedInputTokens: number;
   cacheCreationTokens?: number;
-  speed?: "standard" | "fast";
+  speed?: CodexTier;
   outputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
@@ -47,6 +60,15 @@ export interface CodexSourceFileRef {
   baseDir: string;  // sessionsDir, aus dem die Datei stammt
 }
 
+/** Archiving flattens the date folders but preserves the rollout filename. */
+export function preferActiveCodexSessions(refs: CodexSourceFileRef[]): CodexSourceFileRef[] {
+  const archived = (ref: CodexSourceFileRef) => path.basename(ref.baseDir) === "archived_sessions";
+  if (!refs.some(archived)) return refs;
+  const key = (ref: CodexSourceFileRef) => path.resolve(ref.baseDir, "..", path.basename(ref.file));
+  const active = new Set(refs.filter(ref => path.basename(ref.baseDir) === "sessions").map(key));
+  return refs.filter(ref => !archived(ref) || !active.has(key(ref)));
+}
+
 /** Lists every Codex session .jsonl source file across the given session dirs. */
 export async function listCodexSourceFiles(sessionsDir: string | string[]): Promise<CodexSourceFileRef[]> {
   const dirs = Array.isArray(sessionsDir) ? sessionsDir : [sessionsDir];
@@ -62,7 +84,7 @@ export async function listCodexSourceFiles(sessionsDir: string | string[]): Prom
       if (e.endsWith(".jsonl")) refs.push({ file: path.join(dir, e), baseDir: dir });
     }
   }
-  return refs;
+  return preferActiveCodexSessions(refs);
 }
 
 export interface StrictCodexReaderDependencies {
@@ -79,7 +101,7 @@ export async function listCodexSourceFilesStrict(sessionsDir: string | string[])
       if (entry.endsWith(".jsonl")) refs.push({ file: path.join(dir, entry), baseDir: dir });
     }
   }
-  return refs;
+  return preferActiveCodexSessions(refs);
 }
 
 /** Filter parsed events so earlier records still establish cumulative usage deltas. */
@@ -180,9 +202,7 @@ async function parseCodexJsonlFile(
         fork.marker(payload.thread_id, events.length, false);
         const settings = asRecord(payload.thread_settings);
         if (settings && Object.hasOwn(settings, "service_tier")) {
-          const tier = settings.service_tier;
-          speed = tier === "priority" || tier === "fast" ? "fast"
-            : tier === "standard" || tier === "default" ? "standard" : undefined;
+          speed = parseCodexTier(settings.service_tier);
         }
         continue;
       }
