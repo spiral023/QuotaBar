@@ -432,7 +432,7 @@ export function createPortableIngestionLifecycle(
   // caller that can tell when nothing changed suppresses that work.
   const shouldRun = options.shouldRun ?? (() => true);
   const now = runtime.now ?? (() => Date.now());
-  let active = false;
+  let generation = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   let inFlight: Promise<void> | undefined;
   // A pass costs seconds on a large history. Running back-to-back keeps the main
@@ -457,7 +457,7 @@ export function createPortableIngestionLifecycle(
   };
 
   const stop = (): Promise<void> => {
-    active = false;
+    generation += 1;
     if (timer !== undefined) {
       runtime.clearInterval(timer);
       timer = undefined;
@@ -467,10 +467,13 @@ export function createPortableIngestionLifecycle(
 
   return {
     async start(): Promise<void> {
-      await stop();
-      active = true;
+      const draining = stop();
+      const owner = generation;
+      await draining;
+      // A newer start or stop owns the lifecycle, even while the old pass drains.
+      if (owner !== generation) return;
       timer = runtime.setInterval(() => {
-        if (!active || now() < cooldownUntil) return;
+        if (owner !== generation || now() < cooldownUntil) return;
         if (shouldRun()) runScheduledPass();
       }, INGESTION_TICK_MS);
       timer.unref?.();
@@ -478,7 +481,7 @@ export function createPortableIngestionLifecycle(
     },
     stop,
     trigger(reason): Promise<void> {
-      return active ? track(runner.trigger(reason)) : Promise.resolve();
+      return timer !== undefined ? track(runner.trigger(reason)) : Promise.resolve();
     },
   };
 }

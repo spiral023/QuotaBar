@@ -358,11 +358,14 @@ describe("portable analytics readiness", () => {
 });
 
 describe("DetailsWindowController system IPC", () => {
-  it("keeps archive operations separate from terminal restart state", async () => {
-    const source = await fs.readFile(path.resolve("src/main/systemIpc.ts"), "utf8");
-
-    expect(source).toContain('let archiveOperation: "export" | "import" | null = null;');
-    expect(source).toContain('let portableImportRestart: "pending" | "exiting" | null = null;');
+  it("keeps a cancelled import separate from a pending restart", async () => {
+    new DetailsWindowController(() => null);
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    await expect(findIpcHandler("system:import-portable-data")({ sender: {} }, "choose"))
+      .resolves.toMatchObject({ cancelled: true });
+    await expect(findIpcHandler("system:confirm-portable-import-restart")({}))
+      .resolves.toMatchObject({ ok: false, error: "portable_import_restart_not_pending" });
+    expect(app.relaunch).not.toHaveBeenCalled();
   });
 
   it("registers app metadata, system data, and path-opening handlers", () => {
@@ -596,14 +599,31 @@ describe("DetailsWindowController system IPC", () => {
       message: "Another portable archive operation is already in progress.",
     });
 
-    await expect(findIpcHandler("system:confirm-portable-import-restart")({})).resolves.toEqual({ ok: true });
+    const restart = findIpcHandler("system:confirm-portable-import-restart");
+    vi.mocked(app.relaunch).mockImplementationOnce(() => { throw new Error("private relaunch detail"); });
+    const first = restart({});
+    await expect(restart({})).resolves.toMatchObject({ ok: false });
+    await expect(first).resolves.toEqual({
+      ok: false, error: "portable_import_restart_failed", message: "Could not restart QuotaBar. Try again.",
+    });
+    expect(app.exit).not.toHaveBeenCalled();
+    await expect(findIpcHandler("system:export-portable-data")({})).resolves.toMatchObject({
+      ok: false, error: "archive_operation_in_progress",
+    });
+
+    vi.mocked(app.exit).mockImplementationOnce(() => { throw new Error("private exit detail"); });
+    await expect(restart({})).resolves.toMatchObject({ ok: false, error: "portable_import_restart_failed" });
+    await expect(restart({})).resolves.toEqual({ ok: true });
+    expect(archiveMocks.stagePortableImport).toHaveBeenCalledOnce();
+    expect(JSON.stringify(logMocks.warn.mock.calls)).not.toContain("private");
     await expect(findIpcHandler("system:confirm-portable-import-restart")({})).resolves.toMatchObject({
       ok: false,
       error: "portable_import_restart_not_pending",
     });
-    expect(app.relaunch).toHaveBeenCalledOnce();
+    expect(app.relaunch).toHaveBeenCalledTimes(2);
+    expect(app.exit).toHaveBeenCalledTimes(2);
     expect(app.exit).toHaveBeenCalledWith(0);
-    expect(vi.mocked(app.relaunch).mock.invocationCallOrder[0])
+    expect(vi.mocked(app.relaunch).mock.invocationCallOrder[1])
       .toBeLessThan(vi.mocked(app.exit).mock.invocationCallOrder[0]);
   });
 });

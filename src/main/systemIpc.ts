@@ -27,7 +27,7 @@ import {
 
 let archiveOperation: "export" | "import" | null = null;
 
-let portableImportRestart: "pending" | "exiting" | null = null;
+let portableImportRestart: "pending" | "exiting" | "retry-exit" | null = null;
 
 const ARCHIVE_BUSY_RESULT = Object.freeze({
   ok: false,
@@ -125,18 +125,29 @@ export function registerSystemIpc(getQuickStatsLoadDurationMs: () => number | nu
   });
 
   rendererIpc.handle("system:confirm-portable-import-restart", async () => {
-    if (portableImportRestart !== "pending") {
+    if (portableImportRestart !== "pending" && portableImportRestart !== "retry-exit") {
       return {
         ok: false,
         error: "portable_import_restart_not_pending",
         message: "No portable import restart is pending.",
       };
     }
+    let scheduled = portableImportRestart === "retry-exit";
     portableImportRestart = "exiting";
-    app.relaunch();
-    await flushLogging();
-    app.exit(0);
-    return { ok: true };
+    try {
+      await flushLogging();
+      // Relaunch is queued until exit. Never queue another copy on an exit retry.
+      if (!scheduled) {
+        app.relaunch();
+        scheduled = true;
+      }
+      app.exit(0);
+      return { ok: true };
+    } catch {
+      portableImportRestart = scheduled ? "retry-exit" : "pending";
+      log.warn("Portable import restart failed");
+      return { ok: false, error: "portable_import_restart_failed", message: "Could not restart QuotaBar. Try again." };
+    }
   });
 
   rendererIpc.handle("system:codex-homes:suggest", async () => {

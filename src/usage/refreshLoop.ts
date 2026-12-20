@@ -12,11 +12,13 @@ import { snapshotEvent } from "../main/debugEvents";
 import { computeBackoffMs } from "./backoff";
 import { classifyFetchError, type FetchErrorClass } from "./fetchErrorClassifier";
 
+type RefreshTrigger = "interval" | "manual" | "dashboard";
 export type RefreshListener = (snapshots: UsageSnapshot[]) => void;
 
 export class RefreshLoop {
+  private readonly lifetime = new AbortController();
   private timer: NodeJS.Timeout | null = null;
-  private isRefreshing = false;
+  private inFlight: Promise<UsageSnapshot[]> | null = null;
   private readonly listeners = new Set<RefreshListener>();
   private readonly backoff = new Map<string, number>(); // provider.id → expiry timestamp (ms)
   private readonly skipLoggedUntil = new Map<string, number>(); // provider.id → backoff expiry that was already skip-logged
@@ -49,8 +51,9 @@ export class RefreshLoop {
   }
 
   start(): void {
-    void this.refreshNow("interval");
+    if (this.timer || this.lifetime.signal.aborted) return;
     this.timer = setInterval(() => void this.refreshNow("interval"), this.intervalSeconds * 1000);
+    void this.refreshNow("interval");
   }
 
   stop(): void {
@@ -58,12 +61,21 @@ export class RefreshLoop {
     this.timer = null;
   }
 
+  /** Terminal shutdown cancels outstanding requests. stop() only pauses polling. */
+  shutdown(): void {
+    this.stop();
+    this.lifetime.abort();
+    this.listeners.clear();
+  }
+
   async recomputeCost(): Promise<void> {
-    if (!this.pricingEngine) return;
+    if (!this.pricingEngine || this.lifetime.signal.aborted) return;
     const snapshots = this.store.getAll();
     for (const snapshot of snapshots) {
       if (snapshot.status !== "ok" && snapshot.status !== "stale") continue;
-      snapshot.costFactor = await this.pricingEngine.calculateFactor(snapshot);
+      const factor = await this.pricingEngine.calculateFactor(snapshot);
+      if (this.lifetime.signal.aborted) return;
+      snapshot.costFactor = factor;
       const win = snapshot.costFactor?.windowLabel;
       if (win) {
         if (this.lastCostWindow !== undefined && this.lastCostWindow !== win) {
@@ -76,14 +88,12 @@ export class RefreshLoop {
     for (const listener of this.listeners) listener(this.store.getAll());
   }
 
-  async refreshNow(trigger: "interval" | "manual" | "dashboard" = "interval"): Promise<UsageSnapshot[]> {
-    if (this.isRefreshing) {
-      return this.store.getAll();
-    }
-
-    this.isRefreshing = true;
-    const tick = ++this.tickSeq;
-    try {
+  refreshNow(trigger: RefreshTrigger = "interval"): Promise<UsageSnapshot[]> {
+    if (this.lifetime.signal.aborted) return Promise.resolve(this.store.getAll());
+    // Publish the shared promise before any provider or listener can re-enter.
+    this.inFlight ??= Promise.resolve().then(async () => {
+      if (this.lifetime.signal.aborted) return this.store.getAll();
+      const tick = ++this.tickSeq;
       const nowMs = Date.now();
       const active = this.providers.filter((p) => {
         const until = this.backoff.get(p.id);
@@ -101,6 +111,7 @@ export class RefreshLoop {
       });
       this.recorder?.write({ kind: "refresh.start", providers: active.map((p) => p.id), trigger, tick });
       const snapshots = await Promise.all(active.map((provider) => this.fetchWithTimeout(provider, tick)));
+      if (this.lifetime.signal.aborted) return this.store.getAll();
       const now = new Date();
       for (const snapshot of snapshots) {
         for (const window of snapshot.windows) {
@@ -159,7 +170,9 @@ export class RefreshLoop {
           }
         }
         if (this.pricingEngine) {
-          snapshot.costFactor = await this.pricingEngine.calculateFactor(snapshot);
+          const factor = await this.pricingEngine.calculateFactor(snapshot);
+          if (this.lifetime.signal.aborted) return this.store.getAll();
+          snapshot.costFactor = factor;
           const win = snapshot.costFactor?.windowLabel;
           if (win) {
             if (this.lastCostWindow !== undefined && this.lastCostWindow !== win) {
@@ -174,9 +187,8 @@ export class RefreshLoop {
       const merged = this.store.update(snapshots);
       for (const listener of this.listeners) listener(merged);
       return merged;
-    } finally {
-      this.isRefreshing = false;
-    }
+    }).finally(() => { this.inFlight = null; });
+    return this.inFlight;
   }
 
   private async fetchWithTimeout(provider: UsageProvider, tick: number): Promise<UsageSnapshot> {
@@ -188,7 +200,9 @@ export class RefreshLoop {
         (signal) => provider.fetchUsage(signal),
         this.timeoutMs,
         `${provider.displayName} timed out`,
+        this.lifetime.signal,
       );
+      if (this.lifetime.signal.aborted) return snapshot;
       this.consecutiveRateLimits.delete(provider.id);
       if (snapshot.errorKind === "dns" || snapshot.errorKind === "network") {
         // The provider turned a transport failure into an error snapshot.
@@ -201,6 +215,7 @@ export class RefreshLoop {
       }
       return snapshot;
     } catch (error) {
+      if (this.lifetime.signal.aborted) return errorSnapshot(provider.id, "Refresh stopped");
       if (error instanceof RateLimitError) {
         const consecutive = (this.consecutiveRateLimits.get(provider.id) ?? 0) + 1;
         this.consecutiveRateLimits.set(provider.id, consecutive);
@@ -239,20 +254,22 @@ async function withTimeout<T>(
   operation: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
   message: string,
+  shutdown: AbortSignal,
 ): Promise<T> {
   const controller = new AbortController();
-  let timeout: NodeJS.Timeout | undefined;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timeout = setTimeout(() => {
-      const error = new Error(message);
-      controller.abort(error);
-      reject(error);
-    }, timeoutMs);
+  const signal = AbortSignal.any([controller.signal, shutdown]);
+  signal.throwIfAborted();
+  const timeout = setTimeout(() => controller.abort(new Error(message)), timeoutMs);
+  // Settle even if a provider ignores its signal. Late results cannot win the race.
+  let onAbort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
-
   try {
-    return await Promise.race([operation(controller.signal), timeoutPromise]);
+    return await Promise.race([operation(signal), cancelled]);
   } finally {
-    if (timeout) clearTimeout(timeout);
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", onAbort);
   }
 }

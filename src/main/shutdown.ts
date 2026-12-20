@@ -1,4 +1,5 @@
 export interface ShutdownDrainDependencies {
+  stopRefresh(): Promise<void>;
   stopIngestion(): Promise<void>;
   flushNotifications(): Promise<void>;
   flushRecorder(): Promise<void>;
@@ -15,20 +16,20 @@ export function createShutdownDrain(dependencies: ShutdownDrainDependencies): ()
 }
 
 async function drain(dependencies: ShutdownDrainDependencies): Promise<void> {
-  try {
-    await dependencies.stopIngestion();
-  } catch {
-    dependencies.warn("Portable ingestion shutdown failed");
+  async function attempt(action: () => Promise<void>, warning: string): Promise<void> {
+    try {
+      await action();
+    } catch {
+      dependencies.warn(warning);
+    }
   }
-  try {
-    await dependencies.flushNotifications();
-  } catch {
-    dependencies.warn("Notification persistence flush failed during shutdown");
-  }
-  try {
-    await dependencies.flushRecorder();
-  } catch {
-    dependencies.warn("Debug recorder flush failed during shutdown");
-  }
+
+  // Close both sources of new work before waiting on either one's disk writes.
+  await Promise.all([
+    attempt(() => dependencies.stopRefresh(), "Quota refresh shutdown failed"),
+    attempt(() => dependencies.stopIngestion(), "Portable ingestion shutdown failed"),
+  ]);
+  await attempt(() => dependencies.flushNotifications(), "Notification persistence flush failed during shutdown");
+  await attempt(() => dependencies.flushRecorder(), "Debug recorder flush failed during shutdown");
   await dependencies.flushLogging?.();
 }

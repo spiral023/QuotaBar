@@ -45,6 +45,21 @@ describe("production updater orchestration", () => {
     updater.quitAndInstall(); expect(mocks.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
   });
 
+  it("keeps a downloaded update installable if the next check fails", async () => {
+    const updater = await import("../src/main/updater");
+    await updater.initializeUpdater();
+    mocks.events.get("update-downloaded")!({ version: "2.5.0", releaseNotes: "Details" });
+
+    mocks.events.get("checking-for-update")!();
+    mocks.events.get("error")!(new Error("Check failed"));
+
+    expect(mocks.handlers.get("update:get-state")!()).toMatchObject({
+      status: "ready", newVersion: "2.5.0", releaseNotes: "Details", downloadPercent: 100, error: "Check failed",
+    });
+    updater.quitAndInstall();
+    expect(mocks.updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+  });
+
   it("checks on the delayed and periodic timers", async () => {
     const updater = await import("../src/main/updater"); await updater.initializeUpdater();
     await vi.advanceTimersByTimeAsync(20000); expect(mocks.updater.checkForUpdates).toHaveBeenCalledTimes(1);

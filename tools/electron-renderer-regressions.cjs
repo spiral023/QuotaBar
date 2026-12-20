@@ -3,6 +3,24 @@ const path = require('node:path');
 
 /** Exercise request ordering and literal text through the real Chromium DOM. */
 module.exports = async function rendererRegressions(electron, page, output) {
+  await page.click('#tab-models');
+  await page.click('#models-content [data-section=distribution]');
+  await page.waitForSelector('#mod-stack-canvas');
+  await electron.evaluate(() => global.smokeSetState('preparing'));
+  try {
+    await page.click('#mod-load-btn');
+    await page.waitForSelector('#mod-load-status:not([hidden])');
+    assert.match(await page.textContent('#mod-load-status'), /Preparing data/);
+    await page.click('#mod-metric-pills [data-metric="input"]');
+    assert.equal(await page.isVisible('#mod-stack-canvas'), true);
+    await page.screenshot({ animations: 'disabled', path: path.join(output, 'models-preparing.png') });
+  } finally {
+    await electron.evaluate(() => global.smokeSetState('ready'));
+  }
+  await page.waitForSelector('#mod-load-status[hidden]', { state: 'attached' });
+  assert.equal(await page.locator('#mod-metric-pills .active').getAttribute('data-metric'), 'input');
+  await page.click('#mod-metric-pills [data-metric="output"]');
+
   await page.click('#tab-history');
   await page.click('#history-content [data-section=table]');
   await page.waitForSelector('.hr-day-link');

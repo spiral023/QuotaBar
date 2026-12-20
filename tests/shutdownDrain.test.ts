@@ -15,6 +15,28 @@ afterEach(async () => {
 });
 
 describe("application shutdown drain", () => {
+  it("stops both producers immediately and drains queued quota writes before flushing", async () => {
+    const order: string[] = [];
+    let release!: () => void;
+    const writing = new Promise<void>(resolve => { release = resolve; });
+    const drain = createShutdownDrain({
+      stopRefresh: async () => { order.push("polling"); await writing; order.push("writes"); },
+      stopIngestion: async () => { order.push("ingestion"); },
+      flushNotifications: async () => { order.push("notifications"); },
+      flushRecorder: async () => { order.push("recorder"); },
+      flushLogging: async () => { order.push("logging"); },
+      warn: vi.fn(),
+    });
+    const first = drain();
+    const second = drain();
+    expect(order).toEqual(["polling", "ingestion"]);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(order).toEqual(["polling", "ingestion"]);
+    release();
+    await Promise.all([first, second]);
+    expect(order).toEqual(["polling", "ingestion", "writes", "notifications", "recorder", "logging"]);
+  });
+
   it("waits for latest notification state and log before recorder flush, once across reentry", async () => {
     const appDir = await fs.mkdtemp(path.join(os.tmpdir(), "qb-shutdown-drain-"));
     roots.push(appDir);
@@ -33,6 +55,7 @@ describe("application shutdown drain", () => {
     service.dismissUpdateVersion("1.2.3");
     const order: string[] = [];
     const drain = createShutdownDrain({
+      stopRefresh: async () => {},
       stopIngestion: async () => { order.push("ingestion"); },
       flushNotifications: async () => { await service.flush(); order.push("notifications"); },
       flushRecorder: async () => { order.push("recorder"); },
@@ -56,6 +79,7 @@ describe("application shutdown drain", () => {
     const warn = vi.fn();
     const order: string[] = [];
     const drain = createShutdownDrain({
+      stopRefresh: async () => { throw new Error("private provider detail"); },
       stopIngestion: async () => { order.push("ingestion"); },
       flushNotifications: async () => { throw new Error("secret C:/private/token"); },
       flushRecorder: async () => { order.push("recorder"); },
@@ -65,6 +89,7 @@ describe("application shutdown drain", () => {
     await drain();
 
     expect(order).toEqual(["ingestion", "recorder"]);
+    expect(warn).toHaveBeenCalledWith("Quota refresh shutdown failed");
     expect(warn).toHaveBeenCalledWith("Notification persistence flush failed during shutdown");
     expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
   });

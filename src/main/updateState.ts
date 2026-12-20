@@ -35,17 +35,21 @@ export function reduceUpdateState(state: UpdateUiState, event: UpdateEvent): Upd
 
   switch (event.type) {
     case "checking":
+      // A background check can fail while the last download is still installable.
+      if (state.status === "ready") return { ...state, error: null };
       return { ...state, status: "checking", error: null };
     case "available":
-      return { ...state, status: "available", newVersion: event.version, error: null };
+      if (state.status === "ready" && event.version === state.newVersion) return { ...state, error: null };
+      return { ...state, status: "available", newVersion: event.version, downloadPercent: 0, error: null };
     case "manual-available":
       return { ...state, status: "manual", newVersion: event.version, error: null };
     case "not-available":
-      return { ...state, status: "idle", newVersion: null };
+      return { ...state, status: "idle", newVersion: null, downloadPercent: 0, error: null };
     case "progress":
+      if (state.status === "ready") return state;
       return { ...state, status: "downloading", downloadPercent: Math.round(event.percent) };
     case "downloaded":
-      return { ...state, status: "ready", newVersion: event.version, downloadPercent: 100 };
+      return { ...state, status: "ready", newVersion: event.version, downloadPercent: 100, error: null };
     case "error":
       if (state.status === "ready") return { ...state, error: event.message };
       return { ...state, status: "error", error: event.message };

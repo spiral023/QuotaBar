@@ -57,6 +57,15 @@ describe("reduceUpdateState", () => {
     expect(afterError.newVersion).toBe("0.2.0");
     expect(afterError.error).toBe("network down");
   });
+  it("ignores late progress for a ready version and starts a different download at zero", () => {
+    const ready = reduceUpdateState(base, { type: "downloaded", version: "0.2.0" });
+    const checked = reduceUpdateState(ready, { type: "available", version: "0.2.0" });
+    const late = reduceUpdateState(checked, { type: "progress", percent: 80 });
+    expect(late).toMatchObject({ status: "ready", downloadPercent: 100 });
+
+    const next = reduceUpdateState(late, { type: "available", version: "0.3.0" });
+    expect(next).toMatchObject({ status: "available", newVersion: "0.3.0", downloadPercent: 0 });
+  });
   it("never leaves the disabled state", () => {
     const disabled = initialUpdateState("0.1.0", false);
     expect(reduceUpdateState(disabled, { type: "checking" }).status).toBe("disabled");

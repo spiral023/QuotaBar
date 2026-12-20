@@ -32,6 +32,40 @@ function harness() {
 }
 
 describe("portable ingestion lifecycle start", () => {
+  it("does not revive polling when stop supersedes a pending restart", async () => {
+    const { lifecycle, run, tick, release } = harness();
+    const startup = lifecycle.start();
+    await flush();
+    expect(run).toHaveBeenCalledOnce();
+
+    const restarting = lifecycle.start();
+    const stopping = lifecycle.stop();
+    release();
+    await Promise.all([startup, stopping]);
+    tick();
+    await flush();
+    expect(run).toHaveBeenCalledOnce();
+    await restarting;
+  });
+
+  it("allows only the latest start to own scheduled scans", async () => {
+    const run = vi.fn(async () => undefined);
+    const polls: Array<() => void> = [];
+    const lifecycle = createPortableIngestionLifecycle({ trigger: run }, {
+      setInterval: (poll) => polls.push(poll) as unknown as NodeJS.Timeout,
+      clearInterval: () => undefined,
+    });
+
+    await Promise.all([lifecycle.start(), lifecycle.start()]);
+    expect(run).toHaveBeenCalledExactlyOnceWith("startup");
+    await lifecycle.start();
+    polls[0]();
+    expect(run).toHaveBeenCalledTimes(2);
+    polls[1]();
+    expect(run).toHaveBeenLastCalledWith("source-change");
+    await lifecycle.stop();
+  });
+
   it("resolves start() once the startup pass finishes, even while later cycles run", async () => {
     const { lifecycle, runs, tick, release } = harness();
     let started = false;

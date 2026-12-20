@@ -5,6 +5,9 @@ credentials, filesystem writes, windows and notifications. Renderer windows
 display data through the sandboxed preload bridge. They cannot access Node or
 contact provider endpoints directly.
 
+See the [state machine inventory](state-machines.md) for transition owners,
+failure paths and focused tests, and the [glossary](../GLOSSARY.md) for terms.
+
 ## Process and module ownership
 
 | Area | Owns |
@@ -64,6 +67,8 @@ history; result caches in main and renderer remain separately bounded.
 Renderer invalidation clears pending generations as well as cached values.
 Only the latest selected-range request may update the visible analytics UI.
 Old successes, errors and prefetch results cannot repopulate an invalidated cache.
+Models keeps the last usable dataset while a replacement is preparing. The
+hourly chart checks its sequence before caching cells and again before drawing.
 
 ## Lock order and shutdown
 
@@ -72,11 +77,19 @@ ingestion → usage store → quota store. Extraction into modules does not chan
 that order. Keep coordination in the owning lifecycle module, and keep pure
 formatting/reconciliation modules free of locks.
 
-Normal shutdown stops ingestion, flushes notification persistence, flushes the
-debug recorder and finally drains application logging. The logger redacts
+Normal shutdown stops polling and ingestion together. It cancels pending wake
+timers, detaches power listeners and aborts live provider requests. Late quota
+and pricing results cannot publish. Writes already started finish before
+notification persistence, debug recording and application logging drain in order.
+The logger redacts
 before enqueueing, bounds queued bytes, shares the archive application lock for filesystem writes,
 and reports dropped messages under
-overload. Import restart also drains logging before exiting.
+overload.
+
+Import restart takes a separate path. Main reserves confirmation before
+flushing the log and scheduling relaunch. If scheduling fails, the same staged
+archive remains pending. If exit fails after scheduling, a retry only exits.
+Transfer controls remain locked throughout recovery.
 
 ## Verification
 

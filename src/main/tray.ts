@@ -86,8 +86,8 @@ export class TrayController {
     const revision = ++this.menuRevision;
     const menu = await buildTrayMenu(this.snapshots, orderedProviders, {
       refreshNow: async () => {
-        this.snapshots = await this.refreshLoop.refreshNow("manual");
-        await this.update();
+        // The refresh listener owns tray updates, including manual requests.
+        await this.refreshLoop.refreshNow("manual");
       },
       rebuildMenu: () => void this.rebuildMenu(),
       openDashboard: () => {

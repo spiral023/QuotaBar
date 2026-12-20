@@ -8,6 +8,7 @@ window.QB = window.QB || {};
 
   let _data = null;
   let _dataPromise = null;
+  let _generation = 0;
   let _stale = false;
   let _stackChart = null;
   let _scatterChart = null;
@@ -81,57 +82,84 @@ window.QB = window.QB || {};
     const container = document.getElementById('models-content');
     if (!container) return;
     if (_data && !_stale) { renderUI(); return; }
-    // Nur einen Spinner zeigen, wenn noch GAR keine Daten vorliegen. Bei
-    // bloß veralteten Daten (Cache invalidiert durch quota:update) bleibt die
-    // bisherige Ansicht stehen und wird nach dem Reload still ersetzt.
+    const generation = _generation;
+    const status = document.getElementById('mod-load-status');
+    const showStatus = (message) => {
+      if (status) {
+        status.textContent = message;
+        status.hidden = false;
+      } else {
+        container.innerHTML = `<div class="empty"><span>${QB.esc(message)}</span></div>`;
+      }
+    };
     if (!_data) {
       container.innerHTML = '<div class="empty"><div class="loading-dots"><span></span><span></span><span></span></div></div>';
     }
     try {
-      _data = await loadData();
-      if (QB.isPortableDataPreparing(_data)) {
-        container.innerHTML = '<div class="empty"><span>Preparing data…</span></div>';
+      const result = await loadData();
+      if (generation !== _generation) return;
+      if (QB.isPortableDataPreparing(result)) {
+        showStatus('Preparing data…');
         QB.schedulePortableDataRetry('models', () => QB.renderModels());
         return;
       }
       QB.clearPortableDataRetry('models');
       renderUI();
-    } catch (e) {
-      console.error('models:get failed', e);
-      const msg = (e && e.message) ? e.message : String(e);
-      container.innerHTML = `<div class="empty"><span>Error: ${QB.esc(msg.slice(0, 300))}</span></div>`;
+    } catch {
+      if (generation !== _generation) return;
+      console.error('models:get failed');
+      QB.clearPortableDataRetry('models');
+      if (status) {
+        showStatus('Could not refresh models. Showing previous data.');
+      } else {
+        container.innerHTML = '<div class="empty"><span role="alert">Could not load models.</span> <button class="qb-btn" id="mod-retry">Try again</button></div>';
+        document.getElementById('mod-retry').addEventListener('click', reloadData);
+      }
     }
   };
 
   QB.prefetchModels = function prefetchModels() {
-    void loadData().catch((e) => console.error('models prefetch failed', e));
+    void loadData().catch(() => console.error('models prefetch failed'));
   };
 
-  QB.clearModelsCache = function clearModelsCache() {
+  function invalidateModels() {
     QB.clearPortableDataRetry('models');
-    // _data bewusst NICHT nullen: Der Models-Tab kann gerade sichtbar sein,
-    // und seine Pill-Handler greifen synchron auf _data.days zu. Würde _data
-    // hier null, käme es beim nächsten Pill-Klick zu einem TypeError und die
-    // Umschaltung "reagiert nicht mehr". Stattdessen nur als veraltet markieren
-    // → beim nächsten Render werden frische Daten geladen.
+    // Keep the last valid days available to filters while a replacement loads.
+    _generation++;
+    _stackSeq++;
     _stale = true;
     _dataPromise = null;
     _hourlyCache = { key: null, cells: null };
+  }
+
+  QB.clearModelsCache = function clearModelsCache() {
+    // Replace interrupted work on screen without rebuilding idle controls on every poll.
+    const interrupted = _dataPromise || !document.getElementById('mod-root')
+      || document.getElementById('mod-load-status')?.hidden === false
+      || (_resolution === 'hourly' && !_hourlyCache.cells);
+    invalidateModels();
+    if (interrupted && document.getElementById('tab-models')?.classList.contains('active')) void QB.renderModels();
   };
 
   function loadData() {
     if (_data && !_stale) return Promise.resolve(_data);
     if (!_dataPromise) {
+      const generation = _generation;
       _dataPromise = QB.ipc.invoke('models:get')
         .then((d) => {
-          if (QB.isPortableDataPreparing(d)) {
-            _dataPromise = null;
-            _stale = true;
-            return d;
+          if (generation !== _generation) return;
+          if (!QB.isPortableDataPreparing(d)) {
+            _data = d;
+            _stale = false;
           }
-          _data = d; _stale = false; return d;
+          _dataPromise = null;
+          return d;
         })
-        .catch((err) => { _dataPromise = null; throw err; });
+        .catch((err) => {
+          if (generation !== _generation) return;
+          _dataPromise = null;
+          throw err;
+        });
     }
     return _dataPromise;
   }
@@ -222,6 +250,7 @@ window.QB = window.QB || {};
 
     container.innerHTML = `
       <div id="mod-root">
+        <div id="mod-load-status" class="muted" role="status" hidden></div>
         ${QB.filterBar.html({ prefix: 'mod', title: 'Models', sections, reload: true, ...filters() })}
         <section class="qb-panel mod-chart-sec" data-pane="distribution">
           <div class="qb-row mod-chart-hd">
@@ -347,18 +376,13 @@ window.QB = window.QB || {};
     });
   }
 
-  // Daten frisch aus dem Hauptprozess holen und den ganzen Tab neu rendern.
   async function reloadData() {
     const btn = document.getElementById('mod-load-btn');
     if (btn) { btn.disabled = true; btn.classList.add('loading'); }
-    _stale = true;
-    _dataPromise = null;
-    _hourlyCache = { key: null, cells: null };
+    invalidateModels();
     try {
-      _data = await loadData();
-      renderUI(); // baut DOM neu auf → Button-Zustand wird zurückgesetzt
-    } catch (e) {
-      console.error('models reload failed', e);
+      await QB.renderModels();
+    } finally {
       if (btn) { btn.disabled = false; btn.classList.remove('loading'); }
     }
   }
@@ -502,7 +526,7 @@ window.QB = window.QB || {};
 
   // Stundenraster gibt es nur über die Live-Quelle (Backfill ist tagesweise).
   // max. 168 h wie im History-Tab. Cache pro Zeitraum.
-  async function getHourlyCells() {
+  async function getHourlyCells(seq) {
     const key = `${_from}|${_to}`;
     if (_hourlyCache.key === key && _hourlyCache.cells) return _hourlyCache.cells;
     const report = await QB.ipc.invoke('reports:get', {
@@ -511,6 +535,7 @@ window.QB = window.QB || {};
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       order: 'asc', breakdown: true, limit: 168,
     });
+    if (seq !== _stackSeq) return;
     const cells = reportRowsToCells(report.rows || []);
     _hourlyCache = { key, cells };
     return cells;
@@ -530,10 +555,11 @@ window.QB = window.QB || {};
     let cells;
     if (_resolution === 'hourly') {
       try {
-        cells = await getHourlyCells();
-      } catch (e) {
-        console.error('models hourly fetch failed', e);
-        if (seq === _stackSeq && note) { note.hidden = false; note.textContent = 'Failed to load hourly data.'; }
+        cells = await getHourlyCells(seq);
+      } catch {
+        if (seq !== _stackSeq) return;
+        console.error('models hourly fetch failed');
+        if (note) { note.hidden = false; note.textContent = 'Failed to load hourly data.'; }
         return;
       }
       if (seq !== _stackSeq) return; // durch neuere Auswahl überholt

@@ -3,6 +3,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { RateLimitError } from "../src/shared/errors";
+import { defaultSettings } from "../src/config/settings";
+import { PricingEngine } from "../src/pricing/subscription-factor";
 import type { UsageProvider, UsageSnapshot } from "../src/providers/types";
 import { RefreshLoop } from "../src/usage/refreshLoop";
 import { UsageStore } from "../src/usage/usageStore";
@@ -29,6 +31,105 @@ function makeProvider(id: string, fetchFn: () => Promise<UsageSnapshot>): UsageP
     fetchUsage: fetchFn,
   };
 }
+
+describe("RefreshLoop lifecycle", () => {
+  it("aborts pending providers on shutdown and never publishes their late results", async () => {
+    vi.useFakeTimers();
+    let release!: (snapshot: UsageSnapshot) => void;
+    const fetch = vi.fn((_signal?: AbortSignal) => new Promise<UsageSnapshot>((resolve) => { release = resolve; }));
+    const store = new UsageStore();
+    const loop = new RefreshLoop([makeProvider("claude", fetch)], store, 60, 10_000);
+    const publish = vi.fn();
+    loop.onRefresh(publish);
+    try {
+      loop.start();
+      const pending = loop.refreshNow("manual");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledOnce();
+      loop.shutdown();
+      loop.shutdown();
+      expect(fetch.mock.calls[0][0]?.aborted).toBe(true);
+      await expect(pending).resolves.toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      release(okSnap("claude"));
+      loop.start();
+      await loop.refreshNow("dashboard");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(store.getAll()).toEqual([]);
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not mutate cached cost or notify listeners when repricing finishes during shutdown", async () => {
+    const store = new UsageStore([okSnap("claude")]);
+    const pricing = new PricingEngine(defaultSettings);
+    const calculate = vi.spyOn(pricing, "calculateFactor").mockResolvedValue({
+      apiCostUSD: 42, subscriptionCostUSD: 20, factor: 2.1, isEstimate: false, label: "2.1x",
+    });
+    const loop = new RefreshLoop([], store, 60, 10_000, pricing);
+    const publish = vi.fn();
+    loop.onRefresh(publish);
+    const pending = loop.recomputeCost();
+    loop.shutdown();
+    await pending;
+    await loop.recomputeCost();
+    expect(calculate).toHaveBeenCalledOnce();
+    expect(store.get("claude")?.costFactor).toBeUndefined();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("suppresses a queued refresh before provider work starts during shutdown", async () => {
+    const fetch = vi.fn(async () => okSnap("codex"));
+    const loop = new RefreshLoop([makeProvider("codex", fetch)], new UsageStore(), 60, 10_000);
+    const queued = loop.refreshNow();
+    loop.shutdown();
+    await expect(queued).resolves.toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("owns only one poll timer across repeated start, stop and restart", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(async () => okSnap("claude"));
+    const loop = new RefreshLoop([makeProvider("claude", fetch)], new UsageStore(), 60, 10_000);
+    try {
+      loop.start();
+      await vi.advanceTimersByTimeAsync(0);
+      loop.start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetch).toHaveBeenCalledTimes(2);
+
+      loop.stop();
+      loop.stop();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetch).toHaveBeenCalledTimes(2);
+
+      loop.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      loop.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares the completed refresh with manual and dashboard callers and publishes once", async () => {
+    const fetch = vi.fn(async () => okSnap("claude"));
+    const loop = new RefreshLoop([makeProvider("claude", fetch)], new UsageStore(), 60, 10_000);
+    const publish = vi.fn();
+    loop.onRefresh(publish);
+
+    const results = await Promise.all([loop.refreshNow(), loop.refreshNow("manual"), loop.refreshNow("dashboard")]);
+
+    for (const result of results) {
+      expect(result).toMatchObject([{ provider: "claude", status: "ok" }]);
+    }
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenCalledOnce();
+  });
+});
 
 describe("RefreshLoop backoff", () => {
   beforeEach(() => {

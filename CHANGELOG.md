@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.1 - 2026-12-21
+
+- Retry a staged portable import after a restart failure without repeating the import or scheduling a second launch.
+- Keep the Models chart and filters usable while fresh data is being prepared. Late responses can no longer replace newer results, and a failed first load now offers **Try again**.
+- Share one quota check across overlapping manual and scheduled refreshes so they return the same fresh readings. Prevent duplicate polling and background scans after a stop.
+- Keep downloaded updates ready to install if a later check fails or an old progress event arrives.
+- Cancel pending wake-up refreshes and provider requests on quit. Finish outstanding quota writes before closing.
+
 ## 3.0.0 - 2026-12-16
 
 - Redesign the dashboard, compact view, tray menu and onboarding. Open provider details for forecast curves and budget information. Reorder providers with the mouse or Alt and the arrow keys.

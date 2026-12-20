@@ -127,6 +127,13 @@ if (!app.requestSingleInstanceLock()) {
       const cachedSnapshots = markSnapshotsFromCache(await loadCachedSnapshots(usageSnapshotCachePath));
       const store = new UsageStore(cachedSnapshots);
       const pricingEngine = new PricingEngine(runtimeSettings, undefined, undefined, undefined, loadRuntimeSettings);
+      let shutdownStarted = false;
+      const refreshWrites = new Set<Promise<unknown>>();
+      function trackRefreshWrite(write: Promise<unknown>): void {
+        refreshWrites.add(write);
+        const done = () => refreshWrites.delete(write);
+        void write.then(done, done);
+      }
       const windowRatioPath = getWindowRatioPath();
       const ratioFile = await loadWindowRatioFile(windowRatioPath);
       const windowRatioTracker = new WindowRatioTracker(clearTransients(ratioFile));
@@ -135,11 +142,14 @@ if (!app.requestSingleInstanceLock()) {
         // damit der App-Start nicht auf das Log-Parsing wartet.
         void seedFromDebugLogs(getDebugLogDir())
           .then((seed) => {
+            if (shutdownStarted) return;
             // Safe to race with the first live record() calls: mergeSeed only
             // adds to the running sums and never touches the lastFive/lastWeekly
             // transients, so no observation pair is double-counted or lost.
             windowRatioTracker.mergeSeed(seed);
-            return saveWindowRatioFile(windowRatioPath, windowRatioTracker.getFile());
+            const write = saveWindowRatioFile(windowRatioPath, windowRatioTracker.getFile());
+            trackRefreshWrite(write);
+            return write;
           })
           .catch((err: unknown) => {
             log.warn(`Window-ratio seed failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -276,7 +286,9 @@ if (!app.requestSingleInstanceLock()) {
         }
       };
       const recomputeCostsAndIngest = (): void => {
-        void refreshLoop.recomputeCost().finally(() => portableIngestionLifecycle?.trigger("manual-recompute"));
+        void refreshLoop.recomputeCost().finally(() => {
+          if (!shutdownStarted) return portableIngestionLifecycle?.trigger("manual-recompute");
+        });
       };
       await tray.rebuildMenu();
       if (cli.openWindow) {
@@ -318,6 +330,7 @@ if (!app.requestSingleInstanceLock()) {
           ...runtimeRootContext(),
         })
         .then((report) => {
+          if (shutdownStarted) return;
           const diagnostics = formatSystemPathDiagnostics(report, {
             settings,
             env: process.env,
@@ -333,42 +346,38 @@ if (!app.requestSingleInstanceLock()) {
       refreshLoop.onRefresh((snapshots) => {
         notificationService.onRefresh(snapshots);
         detailsWindow.notifyUpdate(snapshots);
-        void appendQuotaSnapshots(getPortableQuotaDir(), snapshots.map(snapshotEvent)).catch((err: unknown) => {
+        trackRefreshWrite(appendQuotaSnapshots(getPortableQuotaDir(), snapshots.map(snapshotEvent)).catch((err: unknown) => {
           log.warn(`Portable quota snapshot save failed${errnoSuffix(err)}`);
-        });
-        void saveCachedSnapshots(usageSnapshotCachePath, snapshots).catch((err: unknown) => {
-          log.warn(`Usage snapshot cache save failed: ${err instanceof Error ? err.message : String(err)}`);
-        });
-        void saveWindowRatioFile(windowRatioPath, windowRatioTracker.getFile()).catch((err: unknown) => {
-          log.warn(`Window-ratio save failed: ${err instanceof Error ? err.message : String(err)}`);
-        });
-        void saveBonusStateFile(bonusStatePath, bonusTracker.getFile()).catch((err: unknown) => {
-          log.warn(`Bonus-state save failed: ${err instanceof Error ? err.message : String(err)}`);
-        });
+        }));
+        trackRefreshWrite(saveCachedSnapshots(usageSnapshotCachePath, snapshots).catch((err: unknown) => {
+          log.warn(`Usage snapshot cache save failed${errnoSuffix(err)}`);
+        }));
+        trackRefreshWrite(saveWindowRatioFile(windowRatioPath, windowRatioTracker.getFile()).catch((err: unknown) => {
+          log.warn(`Window-ratio save failed${errnoSuffix(err)}`);
+        }));
+        trackRefreshWrite(saveBonusStateFile(bonusStatePath, bonusTracker.getFile()).catch((err: unknown) => {
+          log.warn(`Bonus-state save failed${errnoSuffix(err)}`);
+        }));
       });
       refreshLoop.start();
       portableStartup = startPortableData().catch((err: unknown) => {
         log.warn(`Portable data startup failed: ${err instanceof Error ? err.message : String(err)}`);
       });
-      registerLifecycleEvents({
+      const disposePowerEvents = registerLifecycleEvents({
         recorder,
-        onResume: (sleepSeconds: number) => {
-          tray.notifyStaleAfterResume(sleepSeconds);
-          const doRefresh = (): void => {
-            void refreshLoop.refreshNow("interval").catch((err: unknown) => {
-              log.warn(`Resume refresh failed: ${err instanceof Error ? err.message : String(err)}`);
-            });
-          };
-          // Nach längerem Sleep braucht das OS etwas Zeit für DNS – kurz warten
-          if (sleepSeconds > 60) {
-            const t = setTimeout(doRefresh, 8_000);
-            t.unref();
-          } else {
-            doRefresh();
-          }
+        onResume: (seconds) => tray.notifyStaleAfterResume(seconds),
+        refresh: () => {
+          void refreshLoop.refreshNow("interval").catch((err: unknown) => {
+            log.warn(`Resume refresh failed${errnoSuffix(err)}`);
+          });
         },
       });
       const drainShutdown = createShutdownDrain({
+        stopRefresh: async () => {
+          refreshLoop.shutdown();
+          disposePowerEvents();
+          await Promise.allSettled(refreshWrites);
+        },
         stopIngestion: async () => {
           portableStartupStop.abort();
           await portableStartup;
@@ -383,7 +392,6 @@ if (!app.requestSingleInstanceLock()) {
         flushLogging,
         warn: (message) => log.warn(message),
       });
-      let shutdownStarted = false;
       let shutdownFinished = false;
       app.on("before-quit", (event) => {
         if (shutdownFinished) return;
