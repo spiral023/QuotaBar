@@ -13,7 +13,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "package": "npm run build && electron-builder --win --publish never",
-    "upload:ftp": "node --env-file=.env tools/upload-ftp.mjs",
+    "upload:ftp": "node --env-file=.env tools/upload-ftp.mjs && node tools/verify-downloads.mjs",
     "release:local": "npm run package && npm run upload:ftp",
     "typecheck": "node node_modules/@typescript/native/bin/tsc -p tsconfig.tests.json && node node_modules/@typescript/native/bin/tsc -p tsconfig.renderer.json",
     "verify": "npm run typecheck && npm run lint && npm test && npm run build",

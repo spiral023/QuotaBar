@@ -1,0 +1,4 @@
+# Stable URLs change with each release. Keep versioned artifacts cacheable.
+<FilesMatch "^(QuotaBar-Setup\.exe|QuotaBar-portable\.exe|QuotaBar\.zip)$">
+    Header set Cache-Control "private, no-store, max-age=0, must-revalidate"
+</FilesMatch>

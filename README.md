@@ -367,6 +367,12 @@ Use `npm version minor` or `npm version major` for larger bumps.
 
 Installed clients check for updates on startup and every 6 hours. An available update is downloaded silently and installed on the next app exit. The tray menu also shows "Update ready — restart now" when an update is waiting.
 
+### Stable download links
+
+The IONOS download directory has a persistent [`.htaccess`](tools/quotabar.htaccess) that sends `Cache-Control: no-store` for `QuotaBar-Setup.exe`, `QuotaBar-portable.exe` and `QuotaBar.zip`. Versioned files remain cacheable. Keep this file when migrating the directory. On a new server, install it as `.htaccess` alongside the downloads, merging any existing rules. Clear previously cached copies of those three URLs once when adopting the policy.
+
+After each upload, the release workflow and `npm run upload:ftp` follow the three public links without cache-busting parameters. They check the cache policy and compare each download's SHA-256 with the corresponding versioned build. To repeat the check without uploading, run `node tools/verify-downloads.mjs <directory>` with the exact release files for the version in `package.json` (defaults to `package-output`). Rebuilding locally can produce different checksums.
+
 ### Developing alongside the installed build
 
 The installed build and `npm run dev` share the same data directory (`%USERPROFILE%\.quotabar-win\`) and the same single-instance lock. Therefore:
