@@ -18,6 +18,10 @@ Portable archives are read and written only with `yauzl`/`yazl` (streaming, boun
 `adm-zip` is a development dependency: tests use it to inspect exported archives.
 It is not shipped in `app.asar`; keep it out of `dependencies`.
 
+The build-only plist 3 override pins 5.0.1 for GHSA-rwwr-mcmf-whxp.
+Remove it when the Electron packaging tools request patched versions directly.
+Verify CommonJS loading, XML round trips and Windows packaging on the pinned Node runtime.
+
 The tar override pins requests for v7 from app-builder-lib and node-gyp to
 8.1.8. The v7 line has no fix for the high-severity audit findings. Remove
 the override when both parents select patched versions on their own. Retest
