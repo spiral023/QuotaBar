@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultSettings } from "../src/config/settings";
@@ -11,11 +12,19 @@ const benchmarksFile = path.join(__dirname, "..", "src", "config", "model-benchm
 
 describe("buildModelsData portable aggregation", () => {
   it("matches qualified model names without inventing missing coding scores", async () => {
+    // Keep alias checks independent of changing coverage in the bundled snapshot.
+    const benchmarksFile = path.join(os.homedir(), "alias-benchmarks.json");
+    fs.writeFileSync(benchmarksFile, JSON.stringify({ indexes: {
+      intelligence: { scores: {
+        "qwen4-35b-a3b": 24, "gemini-4-neon": 61, "glm-5.4": 39, "deepseek-v4.1-flash-1017": 31, "qwen3.8-max": 34,
+      } },
+      codingAgent: { scores: { "gemini-4-neon": 59, "qwen3.8-max-0803": 33, "deepseek-v4.1-flash-1017": 37 } },
+    } }));
     const models = [
       "Qwen/Qwen4-35B-A3B", "qwen4-35b", "google/gemini-4-neon", "qwen4-35b-custom",
       "lmstudio/Qwen4-35B-A3B-Q4_K_M.gguf", "ollama/qwen4:35b", "Qwen 4 35B",
       "qwen3.8-max", "dashscope/qwen3.8-max-0902", "qwen3.8-max-2026-09-02", "qwen3.8-max-1201",
-      "openrouter/z-ai/glm-5.4", "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "openrouter/z-ai/glm-5.4", "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017", "dashscope/qwen3.8-max-0803",
     ];
     const usageEvents = fromCodexEvents(models.map(model => ({
       timestamp: "2026-01-02T08:00:00.000Z", model, isFallback: false, session: model, directory: ".",
@@ -23,10 +32,10 @@ describe("buildModelsData portable aggregation", () => {
     })));
     const data = await buildModelsData({ settings, usageEvents, benchmarksFile });
     expect(models.map(model => data.benchmarks[model])).toEqual([
-      24, 24, 61, undefined, 24, 24, 24, 34, 34, 34, undefined, 39, 31,
+      24, 24, 61, undefined, 24, 24, 24, 34, 34, 34, undefined, 39, 31, undefined,
     ]);
     expect(models.map(model => data.benchmarkIndexes.codingAgent.scores[model])).toEqual([
-      undefined, undefined, 59, undefined, undefined, undefined, undefined, 33, 33, 33, undefined, undefined, 37,
+      undefined, undefined, 59, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 37, 33,
     ]);
   });
 
@@ -86,8 +95,7 @@ describe("buildModelsData portable aggregation", () => {
     const usageEvents = fromClaudeEntries([{ provider: "claude", timestamp: "2026-01-01T00:00:00.000Z", model: "claude-haiku-4-5", project: "p", session: "s", inputTokens: 1_000_000, outputTokens: 1, cacheCreationTokens: 0, cacheReadTokens: 500_000, inputCostUSD: .8, cacheReadCostUSD: .04, costUSD: .84 }]);
     const data = await buildModelsData({ settings, usageEvents, benchmarksFile });
     expect(data.benchmarks).toEqual(data.benchmarkIndexes.intelligence.scores);
-    expect(data.benchmarks["claude-haiku-4-5"]).toBe(7);
-    expect(data.benchmarks).not.toHaveProperty("claude-opus-4-8");
+    expect(data.benchmarks).toEqual(JSON.parse(fs.readFileSync(benchmarksFile, "utf8")).indexes.intelligence.scores);
     expect(Object.keys(data.benchmarkIndexes).sort()).toEqual(["codingAgent", "intelligence"]);
     expect(data.pricing["claude-haiku-4-5"].inputPerMTok).toBeCloseTo(.8);
     expect(data.pricing["claude-haiku-4-5"].cacheReadPerMTok).toBeCloseTo(.08);

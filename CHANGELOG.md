@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.2 - 2026-12-22
+
+- Refresh the Models view with 46 Artificial Analysis Intelligence Index v5.1 scores and 41 Coding Agent Index v2.1 scores as of December 22, 2026.
+- Keep Intelligence scores from different benchmark versions separate. Models without a current score stay unranked, even if they have a Coding Agent score.
+- Average Intelligence results from high through persistent when multiple variants are available. Coding scores use the selected agent configuration.
+- Refresh the bundled benchmark data during release preparation. The app continues to work offline.
+
 ## 3.0.1 - 2026-12-21
 
 - Retry a staged portable import after a restart failure without repeating the import or scheduling a second launch.

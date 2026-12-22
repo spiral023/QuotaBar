@@ -324,7 +324,7 @@ src/
 |- pricing/    JSONL readers, cost calculators, LiteLLM fetcher, subscription factor
 |- reports/    Hourly, daily, weekly, monthly, and session report aggregation
 |- config/     Paths, settings, first-run prompt
-|              └─ model-benchmarks.json  static Artificial Analysis Intelligence Index scores
+|              └─ model-benchmarks.json  bundled Intelligence and Coding Agent scores
 |- icon/       Tray icon progress bars
 `- shared/     Redaction, shared error types, model name normalisation
 renderer/tabs/
@@ -351,6 +351,25 @@ renderer/tabs/
 ## Release & Auto-Update
 
 Installed builds update automatically through GitHub Releases metadata.
+
+### Refreshing model benchmarks
+
+Run `npm run benchmarks:import` after refreshing the sibling AI Atlas checkout.
+The importer reads `../ai-company-os/monitor/atlas-current.json` and verifies Intelligence
+variants against `monitor/.local/artificial-analysis/api-v<VERSION>/<DATE>.json` in that checkout.
+It uses no credentials or network requests. Review the diff in `src/config/model-benchmarks.json`.
+
+Each import replaces both score tables. Only current measurements count. A change of
+Intelligence Index version can reduce coverage. Never fill gaps from another version,
+the Atlas history, or its QuotaBar-derived `average`. Multiple Intelligence variants
+are averaged from high through persistent. Coding uses the single agent configuration
+recorded by Atlas and can cover different models.
+
+`npm version` refreshes and stages the snapshot for the release commit.
+`npm run release:local` refreshes it before packaging. Both use the bundled snapshot
+when the local Atlas file is absent. Invalid data, older versions or dates, and a
+missing or inconsistent API catalog stop the import before either table is replaced.
+Ordinary builds, CI and the installed app use only the committed snapshot.
 
 ### Publishing a release
 
