@@ -77,6 +77,7 @@ function modelsHarness(responses: unknown[], hourly: unknown[] = []) {
   const h = rendererHarness({ "models:get": responses, "reports:get": hourly });
   h.run("src/renderer/shared/ipc.js");
   h.run("src/renderer/tabs/models-calc.js");
+  h.run("src/renderer/tabs/models-details.js");
   h.run("src/renderer/tabs/models.js");
   return h;
 }

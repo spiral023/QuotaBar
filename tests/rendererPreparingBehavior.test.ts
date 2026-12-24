@@ -44,7 +44,10 @@ describe("portable renderer preparing behavior", () => {
 
   it("retries models after preparing and renders valid days", async () => {
     const h = rendererHarness({ "models:get": [preparing, preparing, { days: [], benchmarks: {}, benchmarksAsOf: "", benchmarkIndexes: {}, pricing: {}, minModelTokenSharePct: 0 }] });
-    h.run(path.join(renderer, "shared", "ipc.js")); h.run(path.join(renderer, "tabs", "models-calc.js")); h.run(path.join(renderer, "tabs", "models.js"));
+    h.run(path.join(renderer, "shared", "ipc.js"));
+    h.run(path.join(renderer, "tabs", "models-calc.js"));
+    h.run(path.join(renderer, "tabs", "models-details.js"));
+    h.run(path.join(renderer, "tabs", "models.js"));
     await h.QB.renderModels();
     expect(h.document.requireElementById("models-content").innerHTML).toContain("Preparing data");
     expect(h.timers.pendingCount()).toBe(1);

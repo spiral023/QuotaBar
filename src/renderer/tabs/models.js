@@ -5,6 +5,11 @@ window.QB = window.QB || {};
 
 (function () {
   const calc = QB.modelsCalc;
+  const details = QB.createModelDetails(modelLabel);
+
+  function renderTable() {
+    details.renderTable(calc.tableRows(visibleDays(), selectedBenchmark().scores));
+  }
 
   let _data = null;
   let _dataPromise = null;
@@ -23,9 +28,6 @@ window.QB = window.QB || {};
   let _provider = 'all';
   let _benchmarkIndex = 'intelligence';
   let _showEmpty = true; // Leere Zeiteinheiten im Verteilungs-Chart einblenden (wie History)
-  let _sortKey = 'costUSD';
-  let _sortDesc = true;
-  // Cache für Stundendaten (reports:get live), Key = `${from}|${to}`.
   let _hourlyCache = { key: null, cells: null };
 
   const METRIC_LABELS = [
@@ -309,9 +311,9 @@ window.QB = window.QB || {};
         <div class="qb-stack" data-pane="details" hidden>
           <section class="qb-panel">
             <div class="qb-row mod-details-head"><h2>Model details</h2>
-              <button class="qb-btn" id="mod-all-columns" aria-pressed="${_fullTable}">${_fullTable ? 'Summary columns' : 'All 14 columns'}</button>
+              <button class="qb-btn" id="mod-all-columns" aria-pressed="false">All columns</button>
             </div>
-            <div class="mod-table-scroll" tabindex="0"><table class="mod-table" id="mod-table"></table></div>
+            <div class="mod-table-scroll" tabindex="0"><table class="mod-table" id="mod-table" aria-label="Model usage"></table></div>
           </section>
           <section class="qb-panel" id="mod-selected" hidden></section>
         </div>
@@ -328,21 +330,12 @@ window.QB = window.QB || {};
       info.hidden = !info.hidden;
       event.currentTarget.setAttribute('aria-expanded', String(!info.hidden));
     });
-    document.getElementById('mod-all-columns').addEventListener('click', event => {
-      _fullTable = !_fullTable;
-      event.currentTarget.setAttribute('aria-pressed', String(_fullTable));
-      event.currentTarget.textContent = _fullTable ? 'Summary columns' : 'All 14 columns';
-      renderTable();
-    });
-
-
     bindPills();
     syncPills();
     syncBenchmarkContent();
     renderKpis();
-    renderProviderCosts();
+    details.renderBreakdowns(visibleDays());
     renderStack();
-    renderTokenTypes();
     if (hasBenchmarks) renderScatter(true);
     renderTable();
   }
@@ -436,9 +429,8 @@ window.QB = window.QB || {};
   function refreshLocal() {
     syncPills();
     renderKpis();
-    renderProviderCosts();
+    details.renderBreakdowns(visibleDays());
     renderStack();
-    renderTokenTypes();
     renderScatter(false);
     renderTable();
   }
@@ -675,9 +667,6 @@ window.QB = window.QB || {};
   }
 
   let _focusBenchmark;
-  let _focusModel;
-  let _fullTable = false;
-
   function modelLabel(row) {
     const logo = row.provider === 'claude' ? 'claude' : row.provider === 'codex' ? 'codex' : '';
     return `${logo ? `<img src="../../logos/${logo}.png" width="17" height="17" alt="${logo}">` : ''}${QB.esc(shortName(row.model))}`;
@@ -722,15 +711,6 @@ window.QB = window.QB || {};
     _focusBenchmark = points[hit.index].model;
     const benchmark = selectedBenchmark();
     renderBenchmarkList(calc.tableRows(visibleDays(), benchmark.scores), points, benchmark);
-  }
-
-  function renderSelectedModel(row, fmt) {
-    const panel = document.getElementById('mod-selected');
-    panel.hidden = !row;
-    if (!row) return;
-    _focusModel = row.model;
-    panel.innerHTML = `<div class="qb-row"><h2>Selected model · ${QB.esc(shortName(row.model))}</h2><span class="qb-tag">${QB.esc(PROVIDER_LABELS[row.provider] || row.provider)}</span></div>
-      <div class="mod-selected-grid">${COLUMNS.slice(7).map(([key, label]) => `<div><span class="muted">${label}</span><b>${fmt[key](row)}</b></div>`).join('')}</div>`;
   }
 
   function renderScatter(initial) {
@@ -849,184 +829,6 @@ window.QB = window.QB || {};
 
   function tickValue(ctx) {
     return ctx && ctx.tick ? ctx.tick.value : 0;
-  }
-
-  const COLUMNS = [
-    ['model', 'Model', 'txt'], ['inputTokens', 'Input', 'num'], ['outputTokens', 'Output', 'num'],
-    ['cacheReadTokens', 'Cache R', 'num'], ['cacheCreationTokens', 'Cache C', 'num'],
-    ['totalTokens', 'Total', 'num'], ['costUSD', 'Cost', 'num'], ['effPerMTok', '$/MTok', 'num'],
-    ['score', 'Score', 'num'], ['scorePerDollar', 'Score/$', 'num'], ['sharePct', 'Share', 'num'],
-    ['cacheHitRate', 'Cache hit', 'num'], ['firstUsed', 'First', 'num'], ['lastUsed', 'Last', 'num'],
-  ];
-
-  function renderTable() {
-    const table = document.getElementById('mod-table');
-    const cols = _fullTable ? COLUMNS : COLUMNS.slice(0, 7);
-
-    const rows = calc.tableRows(visibleDays(), selectedBenchmark().scores);
-    rows.sort((a, b) => {
-      const av = a[_sortKey], bv = b[_sortKey];
-      if (av == null && bv == null) return 0;
-      if (av == null) return 1;
-      if (bv == null) return -1;
-      const cmp = typeof av === 'string' ? av.localeCompare(bv) : av - bv;
-      return _sortDesc ? -cmp : cmp;
-    });
-
-    const fmt = {
-      model: r => `<button type="button" class="mod-model" data-tip="${QB.esc(r.model)}">${modelLabel(r)}</button>`,
-      inputTokens: (r) => QB.fmtTokens(r.inputTokens),
-      outputTokens: (r) => QB.fmtTokens(r.outputTokens),
-      cacheReadTokens: (r) => QB.fmtTokens(r.cacheReadTokens),
-      cacheCreationTokens: (r) => r.provider === 'codex' && !r.cacheCreationTokens ? '—' : QB.fmtTokens(r.cacheCreationTokens),
-      totalTokens: (r) => QB.fmtTokens(r.totalTokens),
-      costUSD: (r) => r.partialPricing && !r.costUSD ? '—' : '$' + r.costUSD.toFixed(2) + (r.partialPricing ? '*' : ''),
-      effPerMTok: (r) => r.effPerMTok != null ? '$' + r.effPerMTok.toFixed(2) : '—',
-      score: (r) => r.score != null ? r.score : '—',
-      scorePerDollar: (r) => r.scorePerDollar != null ? r.scorePerDollar.toFixed(1) : '—',
-      sharePct: (r) => r.sharePct.toFixed(1) + '%',
-      cacheHitRate: (r) => r.cacheHitRate != null ? (r.cacheHitRate * 100).toFixed(0) + '%' : '—',
-      firstUsed: (r) => QB.esc(r.firstUsed),
-      lastUsed: (r) => QB.esc(r.lastUsed),
-    };
-
-    const totals = rows.reduce((acc, r) => ({
-      inputTokens: acc.inputTokens + r.inputTokens,
-      outputTokens: acc.outputTokens + r.outputTokens,
-      cacheReadTokens: acc.cacheReadTokens + r.cacheReadTokens,
-      cacheCreationTokens: acc.cacheCreationTokens + r.cacheCreationTokens,
-      totalTokens: acc.totalTokens + r.totalTokens,
-      costUSD: acc.costUSD + r.costUSD,
-    }), { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0, costUSD: 0 });
-
-    const partial = rows.some(r => r.partialPricing);
-    const totalCost = fmt.costUSD({ ...totals, partialPricing: partial });
-    const totalRate = !partial && totals.totalTokens > 0 ? '$' + ((totals.costUSD / totals.totalTokens) * 1e6).toFixed(2) : '—';
-    const totalRow = `<td class="txt">Total · ${rows.length} models</td>
-      <td>${QB.fmtTokens(totals.inputTokens)}</td><td>${QB.fmtTokens(totals.outputTokens)}</td>
-      <td>${QB.fmtTokens(totals.cacheReadTokens)}</td><td>${QB.fmtTokens(totals.cacheCreationTokens)}</td>
-      <td>${QB.fmtTokens(totals.totalTokens)}</td><td>${totalCost}</td>
-      ${_fullTable ? `<td>${totalRate}</td><td colspan="6"></td>` : ''}`;
-    const selected = rows.find(row => row.model === _focusModel) || rows[0];
-    renderSelectedModel(selected, fmt);
-
-    table.innerHTML = `
-      ${partial ? '<caption>* Partial pricing. Shares use known costs only.</caption>' : ''}
-      <thead><tr>${cols.map(([key, label, cls]) => `
-        <th aria-sort="${_sortKey === key ? (_sortDesc ? 'descending' : 'ascending') : 'none'}" class="${cls === 'txt' ? 'txt' : ''} ${_sortKey === key ? (_sortDesc ? 'sorted-desc' : 'sorted-asc') : ''}" data-key="${key}">
-          <button>${label}${_sortKey === key ? (_sortDesc ? ' ↓' : ' ↑') : ''}</button>
-        </th>`).join('')}</tr></thead>
-      <tbody>
-        ${rows.map((r) => `<tr class="${r === selected ? 'selected' : ''}">${cols.map(([key, , cls]) =>
-          `<td class="${cls === 'txt' ? 'txt' : ''}">${fmt[key](r)}</td>`).join('')}</tr>`).join('')}
-        <tr class="mod-total">${totalRow}</tr>
-      </tbody>`;
-
-    table.querySelectorAll('.mod-model').forEach((button, index) => {
-      button.addEventListener('click', () => {
-        table.querySelectorAll('tr.selected').forEach(tr => tr.classList.remove('selected'));
-        button.closest('tr').classList.add('selected');
-        renderSelectedModel(rows[index], fmt);
-      });
-    });
-    table.querySelectorAll('th').forEach((th) => th.addEventListener('click', () => {
-      const key = th.dataset.key;
-      if (_sortKey === key) { _sortDesc = !_sortDesc; } else { _sortKey = key; _sortDesc = true; }
-      renderTable();
-      table.querySelector(`[data-key="${key}"] button`)?.focus({ preventScroll: true });
-    }));
-  }
-
-  const PROVIDER_LABELS = { all: 'All providers', claude: 'Claude', codex: 'Codex', other: 'Other' };
-  // Token-Typ → Akzentfarbe (identisch zur TOKEN-TYPEN-Sektion, visuell verzahnt).
-  const COST_TYPE_COLORS = { input: '#8da6ff', output: '#ff9771', cacheRead: '#55d4be', cacheCreation: '#b79afa' };
-
-  // „Echte Nutzung": je Provider eine Tabelle mit Menge + Kosten je Token-Typ,
-  // Gesamtzeile zeigt Total-Tokens, Total-$ und effektiven $/MTok. Backend-exakt:
-  // Σ Typ-Kosten == Gesamtkosten.
-  function renderProviderCosts() {
-    const el = document.getElementById('mod-cost-section');
-    if (!el) return;
-    const days = visibleDays();
-    const providers = calc.providerCostBreakdown(days);
-    if (providers.length > 1) providers.unshift(...calc.providerCostBreakdown(days.map(day => ({ ...day, provider: 'all' }))));
-    const withData = providers.filter((p) => p.totalTokens > 0);
-    if (withData.length === 0) { el.hidden = true; el.innerHTML = ''; return; }
-    el.hidden = false;
-    el.className = 'qb-panel';
-
-    const fmtUSD = (v, partial) => partial && !v ? '—' : '$' + v.toFixed(2);
-    const fmtRate = (v) => v != null ? '$' + v.toFixed(2) : '—';
-
-    const blocks = withData.map((p) => {
-      const name = QB.esc(PROVIDER_LABELS[p.provider] || p.provider);
-      const bodyRows = p.rows.map((r) => `
-        <tr>
-          <td class="mod-cost-type"><span class="mod-cost-tdot" style="background:${COST_TYPE_COLORS[r.key] || OTHER_COLOR}"></span>${QB.esc(r.label)}</td>
-          <td class="mod-cost-share">${r.tokenPct.toFixed(1)}%</td>
-          <td>${QB.fmtTokens(r.tokens)}</td>
-          <td>${fmtUSD(r.costUSD, p.partialPricing)}</td>
-          <td class="mod-cost-perm">${fmtRate(r.perMTok)}</td>
-        </tr>`).join('');
-      return `
-        <div class="mod-cost-provider" data-cost="${QB.esc(p.provider)}" ${p !== withData[0] ? 'hidden' : ''}>
-          <div class="mod-table-scroll"><table class="mod-cost-table" aria-label="Token costs · ${name}">
-            ${p.partialPricing ? '<caption>Partial pricing · Only known costs are included.</caption>' : ''}
-            <thead><tr><th>Token type</th><th class="mod-cost-share">Share</th><th>Amount</th><th>Cost</th><th class="mod-cost-perm">$/MTok</th></tr></thead>
-            <tbody>
-              ${bodyRows}
-              <tr class="mod-cost-total">
-                <td>Total</td>
-                <td class="mod-cost-share">100.0%</td>
-                <td>${QB.fmtTokens(p.totalTokens)}</td>
-                <td>${fmtUSD(p.totalCostUSD, p.partialPricing)}</td>
-                <td class="mod-cost-effcell">${fmtRate(p.effPerMTok)}</td>
-              </tr>
-            </tbody>
-          </table></div>
-        </div>`;
-    }).join('');
-
-    const anyStale = withData.some((p) => !p.hasCostBreakdown && p.totalCostUSD > 0);
-
-    el.innerHTML = `
-      <div class="qb-row mod-cost-head"><h2>Actual cost by token type <i class="info-icon" tabindex="0" data-tip="Effective cost per million tokens includes cached usage.">i</i></h2>
-        ${withData.length > 1 ? `<div class="qb-segment">${withData.map((p, index) =>
-          `<button class="${index ? '' : 'active'}" aria-pressed="${index === 0}" data-cost-mode="${QB.esc(p.provider)}">${QB.esc(PROVIDER_LABELS[p.provider])}</button>`
-        ).join('')}</div>` : ''}
-      </div>
-      ${blocks}
-      ${anyStale ? '<div class="mod-cost-note">Some older days have total costs only. Per-type costs may be incomplete.</div>' : ''}`;
-    for (const button of el.querySelectorAll('[data-cost-mode]')) {
-      button.addEventListener('click', () => {
-        for (const item of el.querySelectorAll('[data-cost-mode]')) {
-          item.classList.toggle('active', item === button);
-          item.setAttribute('aria-pressed', String(item === button));
-        }
-        for (const panel of el.querySelectorAll('[data-cost]')) panel.hidden = panel.dataset.cost !== button.dataset.costMode;
-      });
-    }
-  }
-
-  const TOKEN_TYPE_META = [
-    ['cacheRead', 'Cache read'], ['input', 'Input'], ['output', 'Output'], ['cacheCreation', 'Cache write'],
-  ];
-
-  function renderTokenTypes() {
-    const el = document.getElementById('mod-tt-section');
-    const b = calc.tokenTypeBreakdown(visibleDays());
-    el.className = 'qb-panel';
-    if (!b.total) { el.innerHTML = '<div class="empty">No tokens in this period.</div>'; return; }
-    el.innerHTML = `
-      <div class="qb-row"><h2>Token types</h2><span class="muted">${QB.fmtTokens(b.total)} tokens</span></div>
-      <div class="mod-tt-grid">
-        ${TOKEN_TYPE_META.map(([key, name]) => `
-          <div class="mod-tt-tile" style="--prov:${COST_TYPE_COLORS[key]}">
-            <span><i class="model-dot"></i>${name}</span>
-            <div class="qb-row"><b>${QB.fmtTokens(b[key])}</b><span class="muted">${b[key + 'Pct'].toFixed(2)}%</span></div>
-            <div class="an-track"><i style="width:${b[key + 'Pct']}%"></i></div>
-          </div>`).join('')}
-      </div>`;
   }
 
   QB.__modelsTest = { benchmarkAxisTitle };

@@ -11,6 +11,7 @@ function loadModelsHelpers(): {
   const qb = { modelsCalc: {} };
   const context = vm.createContext({ window: { QB: qb }, QB: qb, Chart: {} });
   vm.runInContext(fs.readFileSync(path.resolve("src/renderer/shared/sections.js"), "utf8"), context);
+  vm.runInContext(fs.readFileSync(path.resolve("src/renderer/tabs/models-details.js"), "utf8"), context);
   vm.runInContext(fs.readFileSync(MODELS_TAB, "utf8"), context);
   return (context.QB as any).__modelsTest;
 }
