@@ -1,3 +1,4 @@
+import { parentTimeout, waitForSignal } from "./fixtures/processBarrier";
 import { mkdtemp, mkdir, readFile, readdir, rm, unlink, utimes, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import type { PathLike } from "node:fs";
@@ -381,21 +382,27 @@ describe("PortableUsageStore", () => {
     expect((await store.read()).map((item) => item.id)).toEqual(["shared"]);
   });
 
-  it("serializes distinct upserts across real Node processes", async () => {
+  it("serializes distinct upserts across real Node processes", { timeout: parentTimeout }, async () => {
     const childFile = path.join(process.cwd(), "tests", "fixtures", "portableUsageStoreChild.test.ts");
     const vitestCli = path.join(process.cwd(), "node_modules", "vitest", "vitest.mjs");
-    const first = runStoreChild(vitestCli, childFile, rootDir, "process-a");
-    const second = runStoreChild(vitestCli, childFile, rootDir, "process-b");
-    await waitForPaths([
-      path.join(rootDir, "ready-process-a"),
-      path.join(rootDir, "ready-process-b"),
-    ]);
-    await writeFile(path.join(rootDir, "child-go"), String(Date.now() + 500), "utf8");
+    async function releaseChildren() {
+      await Promise.all(["process-a", "process-b"].map(id => waitForSignal(path.join(rootDir, `ready-${id}`))));
+      // Publish only a complete timestamp. A newly opened empty file parses as zero.
+      const signal = path.join(rootDir, "child-go");
+      await writeFile(`${signal}.tmp`, String(Date.now() + 500), "utf8");
+      await nodeFs.rename(`${signal}.tmp`, signal);
+    }
 
-    await Promise.all([first, second]);
+    // Keep the fixture alive until both children exit, even if one fails.
+    const results = await Promise.allSettled([
+      runStoreChild(vitestCli, childFile, rootDir, "process-a"),
+      runStoreChild(vitestCli, childFile, rootDir, "process-b"),
+      releaseChildren(),
+    ]);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
 
     expect((await store.read()).map((item) => item.id)).toEqual(["process-a", "process-b"]);
-  }, 30_000);
+  });
 
   it("does not let reads observe an in-process half-commit", async () => {
     let releaseRename!: () => void;
@@ -955,21 +962,4 @@ function runStoreChild(
       else reject(new Error(`Portable store child exited with code ${code}: ${output}`));
     });
   });
-}
-
-async function waitForPaths(paths: readonly string[]): Promise<void> {
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    const present = await Promise.all(paths.map(async (filePath) => {
-      try {
-        await nodeFs.access(filePath);
-        return true;
-      } catch {
-        return false;
-      }
-    }));
-    if (present.every(Boolean)) return;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  throw new Error("Timed out waiting for portable store child processes");
 }

@@ -1,3 +1,4 @@
+import { childTimeout, waitForSignal } from "./processBarrier";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,11 +9,14 @@ const rootDir = process.env.QUOTABAR_PORTABLE_CHILD_ROOT;
 const childId = process.env.QUOTABAR_PORTABLE_CHILD_ID;
 
 describe.runIf(Boolean(rootDir && childId))("portable usage store child fixture", () => {
-  it("upserts one event after the parent barrier", async () => {
+  it("upserts one event after the parent barrier", { timeout: childTimeout }, async () => {
     const root = rootDir as string;
     const id = childId as string;
     await writeFile(path.join(root, `ready-${id}`), "ready", "utf8");
-    const startAt = await waitForStart(path.join(root, "child-go"));
+    const signal = path.join(root, "child-go");
+    await waitForSignal(signal);
+    const startAt = Number(await readFile(signal, "utf8"));
+    expect(Number.isSafeInteger(startAt) && startAt > 0).toBe(true);
     while (Date.now() < startAt) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
@@ -40,16 +44,4 @@ function event(id: string): PortableUsageEvent {
     cacheReadTokens: 4,
     reasoningOutputTokens: 0,
   };
-}
-
-async function waitForStart(filePath: string): Promise<number> {
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    try {
-      return Number(await readFile(filePath, "utf8"));
-    } catch {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-  }
-  throw new Error("Timed out waiting for parent barrier");
 }

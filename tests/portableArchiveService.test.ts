@@ -873,7 +873,9 @@ describe("portable archive service", () => {
     await expect(access(path.join(target, "usage/events/2026-08.jsonl"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("stages, verifies, and applies with a private backup file larger than 64 MiB", async () => {
+  // This real backup round trip took 44s on Windows. Keep the larger budgets
+  // local to the stress cases so ordinary tests still fail fast.
+  it("stages, verifies, and applies with a private backup file larger than 64 MiB", { timeout: 120_000 }, async () => {
     const root = await tempRoot();
     const source = path.join(root, "source", ".quotabar-win");
     const targetHome = path.join(root, "target-large-backup");
@@ -1053,9 +1055,7 @@ describe("portable archive service", () => {
     await expect(access(pendingPath)).resolves.toBeUndefined();
   });
 
-  // Builds a 25,001-entry archive, which takes ~4.3s on its own and overran the
-  // default 5s budget whenever the suite ran it alongside other files.
-  it("stops central-directory collection at entry 25,001 without retaining the overflow entry", { timeout: 30_000 }, async () => {
+  it("stops central-directory collection at entry 25,001 without retaining the overflow entry", { timeout: 90_000 }, async () => {
     const root = await tempRoot();
     const archivePath = path.join(root, "too-many.zip");
     await writeSyntheticZip(archivePath, (zip) => {
@@ -1097,7 +1097,7 @@ describe("portable archive service", () => {
     expect(MAX_COMPRESSED_PORTABLE_ARCHIVE_SIZE).toBeGreaterThan(256 * 1024 * 1024);
   });
 
-  it("exports and imports a practical incompressible portable archive above 256 MiB", async () => {
+  it("exports and imports a practical incompressible portable archive above 256 MiB", { timeout: 240_000 }, async () => {
     const root = await tempRoot();
     const source = path.join(root, "large-incompressible-source", ".quotabar-win");
     const targetHome = path.join(root, "large-incompressible-target");
@@ -1117,7 +1117,7 @@ describe("portable archive service", () => {
     await exportPortableData(source, archivePath);
     expect((await fsPromises.stat(archivePath)).size).toBeGreaterThan(256 * 1024 * 1024);
     await expect(stagePortableImport(archivePath, target, targetHome)).resolves.toMatchObject({ pending: true, fileCount: 6 });
-  }, 120_000);
+  });
 
   it("removes a partial export when the streaming output cap is exceeded", async () => {
     const root = await tempRoot();

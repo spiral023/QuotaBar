@@ -1,3 +1,4 @@
+import { parentTimeout } from "./fixtures/processBarrier";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import * as nodeFs from "node:fs/promises";
 import { spawn } from "node:child_process";
@@ -1072,7 +1073,7 @@ describe("legacy quota compatibility", () => {
     expect(await portableDataIsReady(statePath)).toBe(true);
   });
 
-  it("prevents a real prewarm failure in the ingestion-to-claim gap", async () => {
+  it("prevents a real prewarm failure in the ingestion-to-claim gap", { timeout: parentTimeout }, async () => {
     const usageRoot = await mkdtemp(path.join(os.tmpdir(), "quotabar-preclaim-process-"));
     const statePath = path.join(usageRoot, "migration-state.json");
     const store = new PortableUsageStore(usageRoot);
@@ -1234,7 +1235,7 @@ function runVitestChild(file: string, env: Record<string, string>): Promise<void
     child.on("error", reject);
     child.on("exit", (code) => {
       if (code === 0) resolve();
-      else reject(new Error(`Portable refresh owner child exited with code ${code}: ${output}`));
+      else reject(new Error(`Fixture ${path.basename(file)} exited with code ${code}: ${output}`));
     });
   });
 }
