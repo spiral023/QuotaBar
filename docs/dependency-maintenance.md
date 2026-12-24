@@ -32,6 +32,12 @@ patched 11.x API. Legacy 3.x/5.x consumers are not overridden. Remove this overr
 when all affected parent packages adopt patched releases. Verify lint, tests and
 Windows packaging when changing it.
 
+The semver 7 override selects 7.8.6 or newer within v7 to address
+[GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6).
+Both electron-updater 6.8.11 and app-builder-lib 26.18.0 request the older
+7.7.x line. Remove the override once both resolve patched versions unaided.
+Keep the patched v5 and v6 consumers on their own major versions.
+
 Build and strict application/test typechecking use the native TypeScript 7.0.2
 compiler, installed under the `@typescript/native` npm alias. ESLint requires the
 classic compiler API, which TypeScript 7 does not yet provide. Its supported
