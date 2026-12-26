@@ -188,14 +188,18 @@
         <div id="planner-advice"></div>
       </div>
     </section>
-    <details id="agent-monitor" class="qb-panel">
-      <summary class="qb-row"><strong>Live agent monitor</strong><span id="agent-summary" class="muted">Checking activity…</span><i class="qb-chevron down"></i></summary>
-      <div id="agent-list"></div>
-      <div class="qb-row agent-foot">
-        <span class="muted">Last 30 min · Local usage logs · Rates over 5 min, including cache</span>
-        <button class="qb-link" id="agent-alerts">Alert rules<i class="qb-chevron"></i></button>
+    <section id="agent-monitor" class="qb-panel">
+      <button class="qb-row" data-fold="agents" aria-controls="agents-body" aria-expanded="false">
+        <strong>Live agent monitor</strong><span id="agent-summary" class="muted">Checking activity…</span><i class="qb-chevron down"></i>
+      </button>
+      <div id="agents-body" class="folded">
+        <div id="agent-list"></div>
+        <div class="qb-row agent-foot">
+          <span class="muted">Last 30 min · Local usage logs · Rates over 5 min, including cache</span>
+          <button class="qb-link" id="agent-alerts">Alert rules<i class="qb-chevron"></i></button>
+        </div>
       </div>
-    </details>
+    </section>
 
     <section class="insights-panel" id="insights-panel">
       <button class="qb-row" id="insights-toggle" aria-expanded="false" aria-controls="insights-body">

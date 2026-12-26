@@ -12,7 +12,7 @@ async function select(page, tab, section) {
 
 async function live(page, output) {
   await page.click('#tab-live');
-  await page.click('#agent-monitor summary');
+  await page.click('[data-fold="agents"]');
   await page.waitForSelector('#agent-list .agent-grid strong');
   assert.match(await page.textContent('#agent-list'), /Project \d+/);
   assert.doesNotMatch(await page.innerHTML('#agent-monitor'), /private-alpha|private-beta|synthetic-/);
@@ -139,17 +139,27 @@ async function layout(page, output, electron) {
   for (const key of ['accounts', 'advisor', 'stats']) {
     await page.click('[data-fold="' + key + '"]');
   }
-  if (await page.getAttribute('#agent-monitor', 'open') !== null) await page.click('#agent-monitor summary');
+  const agents = page.locator('[data-fold="agents"]');
+  if (await agents.getAttribute('aria-expanded') === 'true') await agents.press('Enter');
   await page.waitForFunction(async () => (await QB.ipc.invoke('settings:get')).liveLayout.collapsed.length === 4);
   await page.reload();
   await page.waitForSelector('#live-customize:enabled');
   await page.waitForFunction(() => document.getElementById('agent-summary').textContent.includes('30m'));
-  for (const selector of ['#accounts-body', '#advisor-body', '#agent-list', '#stats-body .qs-grid']) {
+  assert.equal(await agents.getAttribute('aria-expanded'), 'false');
+  for (const selector of ['#accounts-body', '#advisor-body', '#agents-body', '#agent-list', '#stats-body .qs-grid']) {
     assert.equal(await page.isVisible(selector), false, selector);
   }
   assert.equal(await page.locator('#agent-list *').count(), 0);
   assert.equal(await page.locator('#linked-readings *').count(), 0);
   await capture(page, output, 'live-folded');
+  await agents.click();
+  await page.waitForSelector('#agent-list .agent-grid strong');
+  await page.waitForFunction(async () => !(await QB.ipc.invoke('settings:get')).liveLayout.collapsed.includes('agents'));
+  await page.reload();
+  await page.waitForSelector('#agent-list .agent-grid strong');
+  assert.equal(await agents.getAttribute('aria-expanded'), 'true');
+  await agents.press('Space');
+  await page.waitForFunction(() => !document.querySelector('#agent-list *'));
   for (const key of ['accounts', 'advisor', 'stats']) await page.click('[data-fold="' + key + '"]');
   await page.waitForSelector('#linked-readings .linked-ok');
   await page.waitForSelector('#stats-body .qs-grid');

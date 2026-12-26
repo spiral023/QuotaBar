@@ -57,7 +57,7 @@
         ? `${recent} in last 2m · ${agents.length} in 30m` + (warnings ? ` · ${warnings} unusual` : '')
         : 'No activity in 30m';
       // Keep the summary and advisor current without parsing hidden session rows.
-      if (monitor.hidden || !monitor.open) {
+      if (!QB.liveLayout.expanded('agents')) {
         list.textContent = '';
         timer = setTimeout(refreshAgents, 15000);
         return;

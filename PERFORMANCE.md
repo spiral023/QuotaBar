@@ -53,6 +53,12 @@ the alias catalog, asks about privacy and writes the file. A single-project
 filter still uses the main process to resolve the selected alias. Session
 exports and large numbers of distinct projects remain separate profiling cases.
 
+After switching the monitor to the shared disclosure control, a second isolated
+run (`node tools/benchmark-live.cjs monitor-review`) verified zero folded rows,
+zero extra partition reads and 200 rows on expansion. The median refresh took
+15.8 ms. History loaded in 541 ms, export took 776 ms and the largest timer gap
+was 18 ms.
+
 ### Retention under load
 
 The 30-minute Electron run completed 180 cycles in 1,803 seconds across seven

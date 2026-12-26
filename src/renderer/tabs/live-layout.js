@@ -21,7 +21,6 @@
     const current = layout();
     dashboard.classList.toggle('no-costs', !current.showCosts);
     monitor.hidden = !shown('agents');
-    monitor.open = expanded('agents');
     byId('insights-panel').hidden = !shown('stats');
     stats.hidden = !shown('stats');
     stats.classList.toggle('compact-expanded', current.compactStatsOpen && QB.settings.insightsPanelOpen);
@@ -85,9 +84,6 @@
   for (const button of dashboard.querySelectorAll('[data-fold]')) {
     button.addEventListener('click', () => toggle(button.dataset.fold));
   }
-  monitor.addEventListener('toggle', () => {
-    if (layout() && shown('agents') && monitor.open !== expanded('agents')) toggle('agents');
-  });
   byId('live-customize').onclick = openDialog;
   byId('layout-dismiss').onclick = () => dialog.close();
   byId('layout-cancel').onclick = () => dialog.close();

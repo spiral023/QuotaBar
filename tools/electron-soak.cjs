@@ -71,9 +71,9 @@ delete process.env.ELECTRON_RUN_AS_NODE;
       await page.click(`#tab-${tabs[cycles % tabs.length]}`);
       await page.waitForFunction(() => !document.body.innerText.includes('Preparing data'));
       if (live && tabs[cycles % tabs.length] === 'live') {
-        await page.click('#agent-monitor summary');
+        await page.click('[data-fold="agents"]');
         await page.waitForSelector('#agent-list .agent-grid strong');
-        await page.click('#agent-monitor summary');
+        await page.click('[data-fold="agents"]');
         await page.waitForFunction(() => !document.querySelector('#agent-list *'));
       }
       const query = { since: new Date(now - (cycles % 48 + 1) * 86400000).toISOString().slice(0, 10),

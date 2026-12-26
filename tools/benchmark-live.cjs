@@ -71,7 +71,7 @@ delete process.env.ELECTRON_RUN_AS_NODE;
     assert.equal(result.agents.partitionReads, 0);
     assert.equal(afterRefresh.agentReads, beforeRefresh.agentReads);
     assert.ok(afterRefresh.agentCalls - beforeRefresh.agentCalls >= 21);
-    await page.click('#agent-monitor summary');
+    await page.click('[data-fold="agents"]');
     await page.waitForSelector('#agent-list .agent-grid strong');
     result.agents.expandedRows = await page.locator('#agent-list .agent-grid strong').count();
     process.stdout.write(JSON.stringify(result) + '\n');
