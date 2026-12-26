@@ -1,12 +1,12 @@
 # Changelog
 
-## Unreleased
+## 3.1.0 - 2026-12-26
 
-- Customize Live, keep primary quotas and warnings in view, and remember collapsed sections. Pause dashboard polling for hidden agent and account views when no visible section needs them.
-- Inspect recent Claude and Codex sessions, configure activity alerts, set a daily quota budget and see workload suggestions and saved reset expiries.
-- Connect additional accounts, including OpenRouter and DeepSeek. Refresh individual accounts independently. Temporary failures keep the last successful reading with its timestamp. Expired CLI logins clear it.
-- Explore usage by project or session and export filtered JSON or CSV. Project names are anonymized by default for each file. Full project exports aggregate in the analytics worker to keep the window responsive.
-- Improve Windows update relaunch when an old process leaves a stale lock behind. Check that the dashboard is ready before reporting startup success.
+- Choose **Live → Customize** to hide optional sections or costs on provider cards. QuotaBar remembers collapsed sections and keeps primary quotas and warnings visible.
+- Review recent Claude Code and Codex sessions in the Live agent monitor, set activity alerts and see when saved resets expire. The workload advisor uses your daily budget to flag potential quota shortfalls.
+- Enable additional Claude and Codex accounts, OpenRouter key usage or DeepSeek balances in Settings. Refresh each account separately. Temporary failures keep the last successful reading and its timestamp visible.
+- Explore History by project or session and export filtered JSON or CSV. Each export anonymizes project names by default. Large project exports run in the background to keep the dashboard responsive.
+- Fix automatic restart after a Windows update when the previous process leaves a stale lock behind. Pause unnecessary account and agent checks when the dashboard is hidden.
 - Refresh the model benchmarks and flag conflicting benchmark variants.
 
 ## 3.0.3 - 2026-12-26
