@@ -105,12 +105,37 @@ describe("Atlas benchmark import", () => {
     expect(f.read()).toBe(first);
   });
 
+  it("reports both labels when a renamed variant still appears under its previous name", () => {
+    const f = fixture();
+    f.benchmark.models[0].name = "Kimi K3.1 Pro";
+    f.variants.unshift({ ...f.variants[3], name: "Standard" });
+    f.save();
+    const result = f.run(["--if-present"]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "Duplicate Intelligence variant id-3 on 2026-12-22: Kimi K3.1 Pro (Standard) and Kimi K3.1 Pro (Max)");
+    expect(f.read()).toBe(f.previous);
+  });
+
+  it.each([
+    ["unknown ID", { aaId: "unknown" }, "Unknown Intelligence variant unknown"],
+    ["stale score", { score: 99 }, "Score mismatch for Intelligence variant id-1"],
+  ] as const)("reports the variant's %s without replacing either table", (_, change, message) => {
+    const f = fixture();
+    Object.assign(f.variants[1], change);
+    f.save();
+    const result = f.run();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(message);
+    expect(result.stderr).toContain("Claude Fable 5.2 (High, Default Fallback)");
+    expect(f.read()).toBe(f.previous);
+  });
+
   it.each([
     ["older version", (f: Fixture) => { f.benchmark.intelligence = "Artificial Analysis Intelligence Index v5.0.1"; }],
     ["ambiguous version", (f: Fixture) => { f.benchmark.intelligence += " / v5.0.2"; }],
     ["missing versioned catalog", (f: Fixture) => { f.benchmark.intelligence = "Artificial Analysis Intelligence Index v5.2"; }],
     ["older date", (f: Fixture) => { f.benchmark.date = "2026-12-11"; }],
-    ["stale variant", (f: Fixture) => { f.variants[1].score = 99; }],
     ["incomplete catalog mapping", (f: Fixture) => { f.variants.pop(); }],
     ["ambiguous key", (f: Fixture) => { f.benchmark.models[2].name = "Claude Fable 5.2"; }],
     ["invalid coding score", (f: Fixture) => { f.benchmark.models[0].coding = 101; }],

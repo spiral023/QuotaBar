@@ -65,6 +65,7 @@ function intelligenceScores(models, date, indexVersion) {
     add(catalog, row.id, score);
   }
 
+  const claimed = new Map();
   const scores = new Map();
   for (const model of models) {
     if (model.score == null || model.measured !== date) continue;
@@ -73,17 +74,22 @@ function intelligenceScores(models, date, indexVersion) {
       catalog.get(model.aaId) === model.score, 'Unverified Intelligence score: ' + key);
     const variants = model.variants;
     check(Array.isArray(variants) && variants.some(v => v.aaId === model.aaId), 'Missing variants: ' + key);
-    for (const variant of variants) {
-      check(catalog.has(variant.aaId) && catalog.get(variant.aaId) === variant.score,
-        'Unverified or duplicate variant: ' + key);
-      catalog.delete(variant.aaId);
+    for (const { aaId, name, score } of variants) {
+      const label = model.name + ' (' + name + ')';
+      const source = 'Intelligence variant ' + aaId + ' on ' + date;
+      check(!claimed.has(aaId), 'Duplicate ' + source + ': ' + claimed.get(aaId) + ' and ' + label);
+      check(catalog.has(aaId), 'Unknown ' + source + ': ' + label);
+      const expected = catalog.get(aaId);
+      check(expected === score, 'Score mismatch for ' + source + ': ' + label +
+        ' (Atlas ' + score + ', API ' + expected + ')');
+      claimed.set(aaId, label);
     }
     const selected = variants.length === 1 ? variants :
       variants.filter(v => /^(high|xhigh|max|persistent)(?:,|$)/i.test(v.name));
     check(selected.length, 'No supported reasoning level: ' + key);
     add(scores, key, Math.round(selected.reduce((sum, v) => sum + v.score, 0) / selected.length));
   }
-  check(!catalog.size, 'Atlas has not mapped all current Intelligence variants');
+  check(claimed.size === catalog.size, 'Atlas has not mapped all current Intelligence variants');
   return sorted(scores);
 }
 

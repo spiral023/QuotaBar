@@ -4,7 +4,7 @@
     "intelligence": {
       "label": "Intelligence",
       "source": "Artificial Analysis Intelligence Index v5.1",
-      "asOf": "2026-12-22",
+      "asOf": "2026-12-23",
       "methodology": "Artificial Analysis Intelligence Index v5.1. Scores from different versions are not comparable. Models without a current score are excluded.",
       "methodologyUrl": "https://artificialanalysis.ai/methodology/intelligence-benchmarking",
       "reasoningNote": "For multiple variants, scores are rounded averages of high, xhigh, max and persistent where reported. Single variants use their published score.",
@@ -22,6 +22,7 @@
         "muse-wonder-full": 46,
         "claude-sonnet-5-5": 45,
         "kimi-k3.1-pro": 43,
+        "kimi-k3.2-flash": 43,
         "minimax-m4": 43,
         "gpt-6.1-terra": 42,
         "qwen4-max": 39,
@@ -60,7 +61,7 @@
     "codingAgent": {
       "label": "Coding Agent",
       "source": "Artificial Analysis Coding Agent Index v2.1",
-      "asOf": "2026-12-22",
+      "asOf": "2026-12-23",
       "methodology": "Artificial Analysis Coding Agent Index v2.1. Results depend on the agent and its configuration.",
       "methodologyUrl": "https://artificialanalysis.ai/methodology/coding-agents-benchmarking",
       "reasoningNote": "Each score uses the default agent configuration where available, otherwise the highest reported effort level. Scores are not averaged across configurations.",
