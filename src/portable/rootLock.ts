@@ -20,6 +20,33 @@ const LOCK_DIRECTORIES = [LOCK_DIRECTORY, INGESTION_LOCK_DIRECTORY, MIGRATION_LO
 const LOCK_WAIT_MS = 30_000;
 const RETRY_MS = 25;
 
+/**
+ * Older updaters could exit after mkdir but before the first owner write.
+ * The normal two-minute stale threshold exceeds the startup lock timeout.
+ * Only NSIS relaunch uses this path. Never remove an owner or a pending write.
+ */
+export async function recoverEmptyUpdateLock(appDir: string): Promise<void> {
+  const directory = path.join(appDir, LOCK_DIRECTORY);
+  try {
+    const info = await fs.lstat(directory);
+    if (!info.isDirectory() || info.isSymbolicLink()) return;
+    const age = Date.now() - info.mtimeMs;
+    if (age < STALE_CONFIRM_MS) {
+      // On fast installs allow a concurrent writer to finish publishing its owner.
+      if (age < 0 || (await fs.readdir(directory)).length) return;
+      await delay(STALE_CONFIRM_MS - age);
+    }
+    // A competing writer may have replaced even an already old directory.
+    const current = await fs.lstat(directory);
+    if (!current.isDirectory() || current.isSymbolicLink() || current.ino !== info.ino ||
+        current.birthtimeMs !== info.birthtimeMs || current.mtimeMs !== info.mtimeMs) return;
+    // Non-recursive rmdir also fails if an owner appears after the check.
+    await fs.rmdir(directory);
+  } catch {
+    // Missing, occupied or inaccessible: leave arbitration to normal lock acquisition.
+  }
+}
+
 interface LockOwner {
   token: string;
   pid: number;

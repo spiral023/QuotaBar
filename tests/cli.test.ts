@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { parseRuntimeCliArgs } from "../src/main/cli";
 
 describe("runtime CLI arguments", () => {
+  it("recognizes the NSIS update switch only as a separate argument", () => {
+    expect(parseRuntimeCliArgs(["QuotaBar.exe", "--updated"], true).updated).toBe(true);
+    expect(parseRuntimeCliArgs(["QuotaBar.exe", "quotabar://open/--updated"], true).updated).toBe(false);
+  });
+
   it.each(["--open-window", "--no-window", "--debug", "--install-startup", "--uninstall-startup"])("retains the first packaged argument %s", (flag) => {
     expect(parseRuntimeCliArgs(["QuotaBar.exe", flag], true))
       .toEqual(parseRuntimeCliArgs(["electron.exe", ".", flag], false));

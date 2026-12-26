@@ -1,9 +1,11 @@
+import { closeLogging } from "./logging";
+
 export interface ShutdownDrainDependencies {
   stopRefresh(): Promise<void>;
   stopIngestion(): Promise<void>;
   flushNotifications(): Promise<void>;
   flushRecorder(): Promise<void>;
-  flushLogging?(): Promise<void>;
+  closeLogging?(): Promise<void>;
   warn(message: string): void;
 }
 
@@ -31,5 +33,5 @@ async function drain(dependencies: ShutdownDrainDependencies): Promise<void> {
   ]);
   await attempt(() => dependencies.flushNotifications(), "Notification persistence flush failed during shutdown");
   await attempt(() => dependencies.flushRecorder(), "Debug recorder flush failed during shutdown");
-  await dependencies.flushLogging?.();
+  await (dependencies.closeLogging ?? closeLogging)();
 }

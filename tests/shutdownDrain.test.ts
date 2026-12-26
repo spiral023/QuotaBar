@@ -24,7 +24,7 @@ describe("application shutdown drain", () => {
       stopIngestion: async () => { order.push("ingestion"); },
       flushNotifications: async () => { order.push("notifications"); },
       flushRecorder: async () => { order.push("recorder"); },
-      flushLogging: async () => { order.push("logging"); },
+      closeLogging: async () => { order.push("logging"); },
       warn: vi.fn(),
     });
     const first = drain();
@@ -59,7 +59,7 @@ describe("application shutdown drain", () => {
       stopIngestion: async () => { order.push("ingestion"); },
       flushNotifications: async () => { await service.flush(); order.push("notifications"); },
       flushRecorder: async () => { order.push("recorder"); },
-      flushLogging: async () => { order.push("logging"); },
+      closeLogging: async () => { order.push("logging"); },
       warn: vi.fn(),
     });
 

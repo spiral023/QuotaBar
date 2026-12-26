@@ -217,6 +217,13 @@ relaunch. Only after that observation does it reopen with CDP to verify the new
 version, retained settings and identical canonical usage bytes, plus an idle
 update check with no newer version. Development updater stubs are not used.
 
+The test checks for a leftover `.portable-store.lock` after the original
+process exits and before the new main process appears. A leftover lock or
+an unobserved handoff fails the test, even if the updated app could recover.
+A passing run records `shutdownLockChecked: true` in `result.json`.
+The ordinary Vitest suite also exercises the production shutdown drain and
+verifies that late updater messages cannot reacquire the application lock.
+
 Builds and result JSON/screenshots are under `package-output/update-smoke/`.
 The read-only guest mapping contains only those fixture builds; the writable
 mapping contains only that run's results. Guest networking, clipboard, camera

@@ -1,11 +1,12 @@
 import { app, shell } from "electron";
 import path from "node:path";
-import { getBonusStatePath, getClaudeProjectsDirs, getCodexConfigPaths, getCodexSessionsDirs, getDebugLogDir, getLegacyQuotaImportManifestPath, getPortableIngestStatePath, getPortableMigrationPath, getPortableQuotaDir, getPortableUsageDir, getUsageSnapshotCachePath, getWindowRatioPath } from "../config/paths";
+import { getAppConfigDir, getBonusStatePath, getClaudeProjectsDirs, getCodexConfigPaths, getCodexSessionsDirs, getDebugLogDir, getLegacyQuotaImportManifestPath, getPortableIngestStatePath, getPortableMigrationPath, getPortableQuotaDir, getPortableUsageDir, getUsageSnapshotCachePath, getWindowRatioPath } from "../config/paths";
 import { isNotificationRuleId, loadSettings, normalizeNotificationSettings, updateSettings } from "../config/settings";
 import { enrichPortableEventCosts } from "../portable/costEnrichment";
 import { ingestPortableUsage } from "../portable/ingestion";
 import { beginMigrationRefresh, beginMigrationRefreshRecovery, markMigrationComplete, markMigrationFailed, markMigrationRunning, migrateLegacyData, readCompleteMigrationRevision } from "../portable/migration";
 import { appendQuotaSnapshots } from "../portable/quotaStore";
+import { recoverEmptyUpdateLock } from "../portable/rootLock";
 import { getSharedUsageStore } from "../portable/usageStore";
 import { readCodexSpeedTierFromPaths } from "../pricing/codex-cost-calculator";
 import { HistoricalPricingResolver } from "../pricing/historical-pricing-resolver";
@@ -31,7 +32,7 @@ import { DebugRecorder } from "./debugRecorder";
 import { DetailsWindowController } from "./detailsWindow";
 import { configureHttpProxy } from "./httpClient";
 import { registerLifecycleEvents } from "./lifecycleEvents";
-import { flushLogging, initializeLogging, log } from "./logging";
+import { closeLogging, initializeLogging, log } from "./logging";
 import { NotificationService, RELEASES_URL } from "./notifications";
 import { openOnboardingWindow } from "./onboardingWindow";
 import { loadInitialStartupState } from "./pendingImportStartup";
@@ -44,7 +45,6 @@ import { seedFromDebugLogs } from "./windowRatioSeeder";
 
 const cli = parseRuntimeCliArgs(process.argv, app.isPackaged);
 initializeLogging(cli.debug);
-log.info("--- QuotaBar session start ---");
 configureAppIdentity();
 
 // Wird in whenReady gesetzt, sobald der NotificationService existiert. Der
@@ -61,7 +61,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => {
-    log.info("Second instance attempted; existing tray instance kept");
+    if (onProtocolUrl) log.info("Second instance attempted; existing tray instance kept");
     // Klick auf eine Windows-Toast (Body oder Button) startet einen neuen
     // Prozess mit der quotabar://-URL in argv. Hier an die laufende Instanz
     // weiterreichen, statt eine zweite (generische) App zu öffnen.
@@ -71,6 +71,10 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady()
     .then(async () => {
+      // Only the primary instance may recover an old update lock, before the first log write.
+      const appVariant = detectAppVariant();
+      if (appVariant.id === "installed" && cli.updated) await recoverEmptyUpdateLock(getAppConfigDir());
+      log.info("--- QuotaBar session start ---");
       await portableIngestionLifecycle?.stop();
       portableIngestionLifecycle = undefined;
       sourceChangeWatcher?.close();
@@ -91,7 +95,6 @@ if (!app.requestSingleInstanceLock()) {
       const { firstRun, settings } = await loadInitialStartupState(
         cli.pollIntervalSeconds ? { pollIntervalSeconds: cli.pollIntervalSeconds } : {},
       );
-      const appVariant = detectAppVariant();
       log.info(`QuotaBar startup: version=${app.getVersion()} variant=${appVariant.id} packaged=${app.isPackaged} noWindow=${cli.noWindow}`);
       // Route live requests through a proxy when configured. This must run
       // before the first refresh, but failures must never block startup.
@@ -389,7 +392,6 @@ if (!app.requestSingleInstanceLock()) {
         },
         flushNotifications: () => notificationService.flush(),
         flushRecorder: () => recorder.flush(),
-        flushLogging,
         warn: (message) => log.warn(message),
       });
       let shutdownFinished = false;
@@ -421,8 +423,9 @@ if (!app.requestSingleInstanceLock()) {
       });
       log.info(`QuotaBar started; poll interval ${settings.pollIntervalSeconds}s; noWindow=${cli.noWindow}`);
     })
-    .catch((error: unknown) => {
+    .catch(async (error: unknown) => {
       log.error(`Startup failed: ${error instanceof Error ? error.message : String(error)}`);
+      await closeLogging();
       app.quit();
     });
 }

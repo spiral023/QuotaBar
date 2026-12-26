@@ -11,12 +11,14 @@ export class AsyncLogWriter {
   private dropped = 0;
   private overflowFile = "";
   private pending?: Promise<void>;
+  private closed = false;
 
   constructor(private readonly capacity = 1_048_576, private readonly maxFileBytes = 5_000_000) {
     if (!Number.isInteger(capacity) || capacity < 1 || maxFileBytes <= capacity) throw new Error("Invalid log buffer limits");
   }
 
   write(file: string, line: string): void {
+    if (this.closed) return;
     const bytes = Buffer.byteLength(line);
     if (this.bytes + bytes > this.capacity) { this.dropped++; this.overflowFile = file; }
     else { this.queue.push({ file, line, bytes }); this.bytes += bytes; }
@@ -24,6 +26,13 @@ export class AsyncLogWriter {
   }
 
   async flush(): Promise<void> { while (this.pending) await this.pending; }
+
+  close(): Promise<void> {
+    // The updater can still log during Electron's final quit event, when
+    // there is no time left to finish acquiring and releasing a store lock.
+    this.closed = true;
+    return this.flush();
+  }
 
   private schedule(): void {
     this.pending ??= Promise.resolve().then(() => this.drain()).finally(() => {

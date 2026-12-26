@@ -86,6 +86,17 @@ before enqueueing, bounds queued bytes, shares the archive application lock for 
 and reports dropped messages under
 overload.
 
+The final shutdown drain closes the logger to new entries before waiting for
+pending writes. Electron's updater can still log during the final quit event.
+Starting a write then can leave an empty application lock directory without
+an owner. Ordinary log flushes, including those for an import, remain reusable.
+
+On an installed NSIS relaunch with `--updated`, the primary instance checks
+for this empty directory before logging or loading settings. This covers
+updates from older builds. Recovery uses non-recursive removal after a grace
+period and leaves nonempty directories to normal lock handling. The normal
+lock timeout and stale-owner rules still apply to all other starts.
+
 Import restart takes a separate path. Main reserves confirmation before
 flushing the log and scheduling relaunch. If scheduling fails, the same staged
 archive remains pending. If exit fails after scheduling, a retry only exits.

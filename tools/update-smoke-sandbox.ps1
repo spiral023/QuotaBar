@@ -25,10 +25,14 @@ try {
   $driver = Start-Process -FilePath 'C:\QuotaBarBuilds\node.exe' -ArgumentList 'C:\QuotaBarBuilds\driver.cjs' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput 'C:\QuotaBarResults\driver.log' -RedirectStandardError 'C:\QuotaBarResults\driver-error.log'
   if ($driver.ExitCode -ne 0) { throw 'Installed updater driver failed' }
   $result.phase = 'await-relaunch'
+  $result.shutdownLockChecked = $false
+  $appLock = Join-Path $appData '.portable-store.lock'
   $guestLog = Join-Path $env:USERPROFILE '.quotabar-win\quotabar.log'
   $deadline = (Get-Date).AddSeconds(120)
   do {
-    Start-Sleep -Milliseconds 1000
+    # Sample after the old process has exited but before startup recovery can hide a leak.
+    $oldExited = $initial.HasExited
+    $lockPresent = $oldExited -and (Test-Path -LiteralPath $appLock)
     # NSIS briefly removes the previous executable while replacing its files.
     $installedFile = Get-Item -LiteralPath $exe -ErrorAction SilentlyContinue
     $version = if ($installedFile) { $installedFile.VersionInfo.ProductVersion } else { '' }
@@ -37,6 +41,10 @@ try {
     $running = @(Get-CimInstance Win32_Process -Filter "Name = 'QuotaBar.exe'" | Where-Object {
       $_.ExecutablePath -eq $exe -and $_.ProcessId -ne $initial.Id -and $_.CreationDate -gt $initialStartedAt -and $_.CommandLine -and $_.CommandLine -notmatch '--type='
     })
+    if ($oldExited -and $running.Count -eq 0 -and -not $result.shutdownLockChecked) {
+      if ($lockPresent) { throw 'Application lock remained after the old process exited' }
+      $result.shutdownLockChecked = $true
+    }
     $startupConfirmed = $false
     if (Test-Path -LiteralPath $guestLog) {
       try {
@@ -45,10 +53,12 @@ try {
         $startupConfirmed = $newSession -ge 0 -and $startupLog.Substring($newSession).Contains('QuotaBar started;')
       } catch { $startupConfirmed = $false }
     }
+    if (-not $startupConfirmed) { Start-Sleep -Milliseconds 500 }
   } until (($version -like '2.3.2*' -and $running.Count -gt 0 -and $startupConfirmed -and -not (Get-Process -Id $initial.Id -ErrorAction SilentlyContinue)) -or (Get-Date) -gt $deadline)
   $result.updated = $version -like '2.3.2*'
   $result.relaunched = $running.Count -gt 0 -and $startupConfirmed -and -not (Get-Process -Id $initial.Id -ErrorAction SilentlyContinue)
   if (-not $result.updated -or -not $result.relaunched) { throw 'Update did not install and relaunch automatically' }
+  if (-not $result.shutdownLockChecked) { throw 'Could not verify the app lock between shutdown and relaunch' }
   @{ mainProcessIds = @($running.ProcessId); startupVersion = '2.3.2' } | ConvertTo-Json | Set-Content -LiteralPath 'C:\QuotaBarResults\relaunch.json' -Encoding utf8
   # Reopen with CDP only after observing the updater's own automatic relaunch.
   Get-Process -Name QuotaBar -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue

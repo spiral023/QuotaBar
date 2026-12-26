@@ -7,6 +7,7 @@ export type LogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR";
 
 const writer = new AsyncLogWriter();
 export const flushLogging = (): Promise<void> => writer.flush();
+export const closeLogging = (): Promise<void> => writer.close();
 
 /** ISO 8601 timestamp in local wall-clock time (e.g. 2026-06-10T08:41:13.778+02:00). */
 export function localISOString(date: Date): string {

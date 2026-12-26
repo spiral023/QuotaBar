@@ -64,4 +64,17 @@ describe("app logging", () => {
     writer.write(path.join(obstruction, "app.log"), "diagnostic\n");
     await expect(writer.flush()).resolves.toBeUndefined();
   });
+
+  it("drains accepted entries but never reopens the store for a late updater quit event", async () => {
+    const writer = new AsyncLogWriter();
+    const file = path.join(mockPaths.dir, "shutdown.log");
+    writer.write(file, "before quit\n");
+    const closing = writer.close();
+    writer.write(file, "during shutdown\n");
+    await closing;
+    writer.write(file, "updater quit event\n");
+    await writer.flush();
+    expect(await fs.readFile(file, "utf8")).toBe("before quit\n");
+    expect(await fs.readdir(mockPaths.dir)).toEqual(["shutdown.log"]);
+  });
 });

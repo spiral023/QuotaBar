@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { threadId, Worker } from "node:worker_threads";
-import { releaseLocksOfExitedThread, withNamedPortableRootLock, withPortableRootLock } from "../src/portable/rootLock";
+import { recoverEmptyUpdateLock, releaseLocksOfExitedThread, withNamedPortableRootLock, withPortableRootLock } from "../src/portable/rootLock";
 
 const OWNER_TOKEN = "00000000-0000-4000-8000-000000000001";
 const OWNER_PID = 4242;
@@ -26,6 +26,27 @@ describe("portable root lock", () => {
     await withNamedPortableRootLock(rootDir, ".portable-ingestion.lock", async () => { ran = true; });
     expect(ran).toBe(true);
     await expect(nodeFs.access(path.join(rootDir, ".portable-ingestion.lock"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each([4_800, 15_000])("recovers an empty %i ms old app lock left by the previous installer", async (age) => {
+    await mkdir(lockDir(rootDir));
+    const past = new Date(Date.now() - age);
+    await utimes(lockDir(rootDir), past, past);
+    await recoverEmptyUpdateLock(rootDir);
+    await expect(withPortableRootLock(rootDir, async () => "ready", fastClock(Date.now())))
+      .resolves.toBe("ready");
+  });
+
+  it("allows a new writer to publish its owner and never removes a nonempty directory", async () => {
+    await recoverEmptyUpdateLock(rootDir);
+    await mkdir(lockDir(rootDir));
+    const recovering = recoverEmptyUpdateLock(rootDir);
+    await writeFile(ownerPath(rootDir), "incomplete");
+    await recovering;
+    const past = new Date(Date.now() - 15_000);
+    await utimes(lockDir(rootDir), past, past);
+    await recoverEmptyUpdateLock(rootDir);
+    expect(await readFile(ownerPath(rootDir), "utf8")).toBe("incomplete");
   });
 
   it("supports an independent allowlisted migration lock", async () => {
