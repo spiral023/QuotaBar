@@ -38,7 +38,17 @@ Both electron-updater 6.8.11 and app-builder-lib 26.18.0 request the older
 7.7.x line. Remove the override once both resolve patched versions unaided.
 Keep the patched v5 and v6 consumers on their own major versions.
 
-Build and strict application/test typechecking use the native TypeScript 7.0.2
+The glob 7 override routes the two build-only users through
+[`tools/glob-compat`](../tools/glob-compat/index.cjs). Its `glob-modern` alias
+uses glob 14.0.9 or newer within v14 for
+[GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g).
+ASAR 3 promisifies a callback and rimraf 2 expects a callable export, so a
+direct major override breaks those APIs. Once both callers move off glob 7,
+remove the override, the local dev dependency, the adapter and its legacy
+API test. Check `npm ls glob glob-modern semver`, both audits, archive creation,
+Windows packaging and the installed update path when changing these overrides.
+
+Build and strict application/test typechecking use the native TypeScript 7.1.2
 compiler, installed under the `@typescript/native` npm alias. ESLint requires the
 classic compiler API, which TypeScript 7 does not yet provide. Its supported
 TypeScript 6.0.2 compatibility package remains installed under `typescript`,

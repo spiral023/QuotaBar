@@ -49,7 +49,8 @@ async function connect() {
     if (value.exceptionDetails) throw new Error('Installed renderer evaluation failed');
     return value.result.value;
   }
-  await until(() => evaluate('Boolean(window.QB?.ipc)'));
+  // The IPC bridge loads in <head>. The shell sets aria-pressed after binding the tab clicks.
+  await until(() => evaluate("Boolean(window.QB?.ipc && document.querySelector('#tab-system[aria-pressed]'))"));
   return { command, evaluate, close: () => socket.close() };
 }
 

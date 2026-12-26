@@ -1,0 +1,9 @@
+{
+  "name": "@quotabar/glob-compat",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.cjs",
+  "dependencies": {
+    "glob-modern": "npm:glob@^14.0.9"
+  }
+}
