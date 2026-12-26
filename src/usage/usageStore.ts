@@ -24,7 +24,8 @@ export class UsageStore {
           errorMessage: next.errorMessage
         });
       } else {
-        this.snapshots.set(next.provider, next);
+        const dailyBaseline = dailyStart(previous, next);
+        this.snapshots.set(next.provider, dailyBaseline ? { ...next, dailyBaseline } : next);
       }
     }
     return this.getAll();
@@ -37,6 +38,23 @@ export class UsageStore {
   getAll(): UsageSnapshot[] {
     return Array.from(this.snapshots.values()).sort((a, b) => a.provider.localeCompare(b.provider));
   }
+}
+
+/** Reuse the first reading of the local day only within the same quota cycle. */
+function dailyStart(previous: UsageSnapshot | undefined, next: UsageSnapshot): UsageSnapshot["dailyBaseline"] {
+  const weekly = next.windows.find(w => w.name === "weekly");
+  const used = weekly?.usedPercent;
+  if (next.status !== "ok" || !weekly?.resetsAt || typeof used !== "number" || !(used >= 0 && used <= 100)) return;
+  const old = previous?.windows.find(w => w.name === "weekly");
+  const baseline = previous?.dailyBaseline;
+  if (previous && baseline && (previous.status === "ok" || previous.status === "stale")
+      && !identityConflict(previous, next) && !identityConflict(next, previous)
+      && old?.resetsAt && Math.abs(Date.parse(old.resetsAt) - Date.parse(weekly.resetsAt)) <= 60_000
+      && typeof old.usedPercent === "number" && used >= old.usedPercent
+      && Number.isFinite(baseline.usedPercent) && baseline.usedPercent >= 0 && baseline.usedPercent <= used
+      && Date.parse(baseline.at) <= Date.parse(next.updatedAt)
+      && new Date(baseline.at).toDateString() === new Date(next.updatedAt).toDateString()) return baseline;
+  return { at: next.updatedAt, usedPercent: used };
 }
 
 export function identityConflict(previous: UsageSnapshot, next: UsageSnapshot): boolean {

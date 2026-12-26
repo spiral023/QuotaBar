@@ -26,11 +26,18 @@ synthetic usage in a disposable home. It checks seven tabs at 900×660 and
 750×520, the compact window, portable Ready/Preparing/Needs attention states,
 import/export cancellation, renderer sandbox settings, blocked navigation and
 window creation, invalid inputs, and rejection of an unregistered window.
-The design regression suite also exercises provider reordering, budget details,
+The design regression suite also exercises the live agent monitor, cross-project
+cost filtering, session spike and cache thresholds, daily quota preferences,
+saved reset expiries, provider recommendations, provider reordering, budget details,
 report filters, chart controls, model thresholds, unsaved alert drafts, direct
 mute, subscription changes, archive selection and cleanup review. It checks the
 compact report views, onboarding and the tray popup. Tray commands are captured
 by the fixture so login, restart and Windows startup actions never run.
+The History test routes save dialogs to the disposable directory and reads
+back project JSON and filtered session CSV. It also checks cancellation.
+Additional accounts use injected readings for secondary logins, OpenRouter
+and DeepSeek. The Windows unit suite runs the status script with a temporary
+user profile under Windows PowerShell and, when available, PowerShell 7.
 Screenshots are written to ignored `package-output/smoke/` for visual review.
 The fixture is removed in `finally`. It never starts provider polling or reads
 production credentials. Installer and auto-update installation still need a

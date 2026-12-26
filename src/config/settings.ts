@@ -57,6 +57,7 @@ export interface NotificationRuleBase {
 }
 
 export interface NotificationRules {
+  resetCreditExpiry: NotificationRuleBase;
   confirmedReset:           NotificationRuleBase;
   unexpectedReset:          NotificationRuleBase & { minPreviousPercent: number; maxNextPercent: number };
   resetSoon:                NotificationRuleBase & { minutesBeforeReset: number };
@@ -86,6 +87,7 @@ export interface NotificationSettings {
 }
 
 export const defaultNotificationRules: NotificationRules = {
+  resetCreditExpiry:        { enabled: false, cooldownMinutes: 1440 },
   confirmedReset:           { enabled: true,  cooldownMinutes: 30 },
   unexpectedReset:          { enabled: true,  cooldownMinutes: 30,   minPreviousPercent: 25, maxNextPercent: 5 },
   resetSoon:                { enabled: false, cooldownMinutes: 120,  minutesBeforeReset: 10 },
@@ -126,6 +128,12 @@ export const defaultNotificationSettings: NotificationSettings = {
 // ── Main settings ────────────────────────────────────────────────────────────
 
 export interface Settings {
+  additionalAccounts: boolean;
+  openRouterEnabled: boolean;
+  deepSeekEnabled: boolean;
+  budgetReservePercent: number;
+  weekendWeightPercent: number;
+  trackResetCredits: boolean;
   pollIntervalSeconds: number;
   providerTimeoutMs: number;
   providerOrder: string[];
@@ -151,6 +159,12 @@ export interface Settings {
 }
 
 export const defaultSettings: Settings = {
+  additionalAccounts: false,
+  openRouterEnabled: false,
+  deepSeekEnabled: false,
+  budgetReservePercent: 0,
+  weekendWeightPercent: 100,
+  trackResetCredits: true,
   pollIntervalSeconds: 120,
   providerTimeoutMs: 10_000,
   providerOrder: [...DEFAULT_PROVIDER_ORDER],
@@ -353,6 +367,12 @@ export function normalizeSettings(settings: Settings): Settings {
   return {
     pollIntervalSeconds: Math.max(15, Math.floor(Number(settings.pollIntervalSeconds) || defaultSettings.pollIntervalSeconds)),
     providerTimeoutMs: Math.max(1000, Math.floor(Number(settings.providerTimeoutMs) || defaultSettings.providerTimeoutMs)),
+    additionalAccounts: settings.additionalAccounts === true,
+    openRouterEnabled: settings.openRouterEnabled === true,
+    deepSeekEnabled: settings.deepSeekEnabled === true,
+    budgetReservePercent: clampPct(settings.budgetReservePercent, defaultSettings.budgetReservePercent),
+    weekendWeightPercent: clampPct(settings.weekendWeightPercent, defaultSettings.weekendWeightPercent),
+    trackResetCredits: settings.trackResetCredits !== false,
     providerOrder: normalizeProviderOrder(settings.providerOrder),
     claudeRoots: normalizePathList((settings as { claudeRoots?: unknown }).claudeRoots),
     codexHomes: normalizePathList((settings as { codexHomes?: unknown }).codexHomes),
@@ -392,6 +412,12 @@ export function normalizeNotificationSettings(
   const d = defaultNotificationSettings;
   const r = (raw ?? {}) as Partial<NotificationSettings>;
   const rawRules = (r.rules ?? {}) as Partial<NotificationRules>;
+  const bounded = (value: unknown, min: number, max: number, fallback: number) =>
+    typeof value === "number" && Number.isFinite(value) && value >= min && value <= max ? value : fallback;
+  const activityRule = (key: "burnRateSpike" | "cacheHitDrop") => ({
+    enabled: rawRules[key]?.enabled === true,
+    cooldownMinutes: bounded(rawRules[key]?.cooldownMinutes, 0, 10080, d.rules[key].cooldownMinutes),
+  });
   const qh = (r.quietHours ?? {}) as Partial<NotificationSettings["quietHours"]>;
 
   const mergeRule = <T extends NotificationRuleBase>(
@@ -408,6 +434,10 @@ export function normalizeNotificationSettings(
     },
     minimumGapMinutes: Math.max(0, Number(r.minimumGapMinutes) || d.minimumGapMinutes),
     rules: {
+      resetCreditExpiry: {
+        enabled: rawRules.resetCreditExpiry?.enabled === true,
+        cooldownMinutes: bounded(rawRules.resetCreditExpiry?.cooldownMinutes, 0, 10080, d.rules.resetCreditExpiry.cooldownMinutes),
+      },
       confirmedReset:           mergeRule(d.rules.confirmedReset,           rawRules.confirmedReset as Partial<typeof d.rules.confirmedReset>),
       unexpectedReset:          mergeRule(d.rules.unexpectedReset,          rawRules.unexpectedReset as Partial<typeof d.rules.unexpectedReset>),
       resetSoon:                mergeRule(d.rules.resetSoon,                rawRules.resetSoon as Partial<typeof d.rules.resetSoon>),
@@ -421,8 +451,15 @@ export function normalizeNotificationSettings(
       weeklyReserveOpportunity: mergeRule(d.rules.weeklyReserveOpportunity, rawRules.weeklyReserveOpportunity as Partial<typeof d.rules.weeklyReserveOpportunity>),
       rolling5hOutputSpike:     mergeRule(d.rules.rolling5hOutputSpike,     rawRules.rolling5hOutputSpike as Partial<typeof d.rules.rolling5hOutputSpike>),
       rolling5hProxyLimit:      mergeRule(d.rules.rolling5hProxyLimit,      rawRules.rolling5hProxyLimit as Partial<typeof d.rules.rolling5hProxyLimit>),
-      burnRateSpike:            mergeRule(d.rules.burnRateSpike,            rawRules.burnRateSpike as Partial<typeof d.rules.burnRateSpike>),
-      cacheHitDrop:             mergeRule(d.rules.cacheHitDrop,             rawRules.cacheHitDrop as Partial<typeof d.rules.cacheHitDrop>),
+      burnRateSpike: {
+        ...activityRule("burnRateSpike"),
+        factor: bounded(rawRules.burnRateSpike?.factor, 1.1, 100, d.rules.burnRateSpike.factor),
+      },
+      cacheHitDrop: {
+        ...activityRule("cacheHitDrop"),
+        claudeThresholdPercent: bounded(rawRules.cacheHitDrop?.claudeThresholdPercent, 1, 100, d.rules.cacheHitDrop.claudeThresholdPercent),
+        codexThresholdPercent: bounded(rawRules.cacheHitDrop?.codexThresholdPercent, 1, 100, d.rules.cacheHitDrop.codexThresholdPercent),
+      },
       expensiveModelShare:      mergeRule(d.rules.expensiveModelShare,      rawRules.expensiveModelShare as Partial<typeof d.rules.expensiveModelShare>),
       roiMilestone:             mergeRule(d.rules.roiMilestone,             rawRules.roiMilestone as Partial<typeof d.rules.roiMilestone>),
       providerDataHealth:       mergeRule(d.rules.providerDataHealth,       rawRules.providerDataHealth as Partial<typeof d.rules.providerDataHealth>),

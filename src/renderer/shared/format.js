@@ -8,6 +8,13 @@ QB.esc = function esc(s) {
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 };
 
+// Fail closed if an old or malformed response bypasses main-process aliases.
+QB.projectLabel = function projectLabel(name) {
+  if (!name || name === '.') return 'Unknown project';
+  if (QB.settings?.anonymizeAccounts === false || /^Project [1-9]\d*$/.test(name)) return name;
+  return 'Unknown project';
+};
+
 QB.fmtTokens = function fmtTokens(n) {
   if (!n) return '0';
   if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(2) + 'B';

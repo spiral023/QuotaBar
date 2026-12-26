@@ -1,3 +1,6 @@
+import type { AccountReading } from "../providers/linkedAccounts";
+import type { ExportRequest } from "../reports/exportReport";
+import type { AgentActivity } from "../usage/agentActivity";
 import type { Settings } from "../config/settings";
 import type { AnalyticsData, AnalyticsSummary } from "../main/analyticsSummary";
 import type { collectSystemData } from "../main/systemData";
@@ -9,9 +12,12 @@ export interface PortableDataPreparing { portableDataPreparing: true }
 export interface AnalyticsQuery { since?: string; until?: string; timeZone?: string }
 type Report = Awaited<ReturnType<typeof generateUsageReport>>;
 interface Requests {
+  "accounts:get": { args: []; result: AccountReading[] };
+  "reports:export": { args: [query: ExportRequest]; result: { status: "saved" | "cancelled" | "failed" | "preparing" | "busy" | "empty" } };
+  "agents:get": { args: []; result: AgentActivity[] | PortableDataPreparing };
   "analytics:get": { args: [query?: AnalyticsQuery]; result: AnalyticsData | PortableDataPreparing };
   "analytics:summary": { args: [query?: { costWindow?: "7d" | "30d" | "all" }]; result: AnalyticsSummary | PortableDataPreparing };
-  "reports:get": { args: [query: ReportRequest]; result: Report | PortableDataPreparing };
+  "reports:get": { args: [query: ReportRequest & { projectLabel?: string }]; result: Report | PortableDataPreparing };
   "reports:get-batch": { args: [query: ReportRequest & { providers?: Array<"claude" | "codex"> }]; result: Partial<Record<"claude" | "codex", Report>> | PortableDataPreparing };
   "settings:get": { args: []; result: Settings };
   "settings:save": { args: [settings: Partial<Settings>]; result: Settings };

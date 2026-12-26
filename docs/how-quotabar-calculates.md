@@ -219,7 +219,36 @@ Hover over or focus the Tokens tile to see the breakdown into fresh input, outpu
 
 In the daily view, select a bar or date to see projects in descending order of known spending. Expand a project to see its sessions, then expand a session for model details. A session crossing midnight contributes only the events on the selected day. Cache share is the sum of cache reads and writes divided by total tokens. The provider filter applies to the whole day.
 
-Project labels use the folder name. Equal folder names can share one group. With anonymization enabled, the application replaces project and session identifiers before sending the report to the dashboard. Project numbers are relative to the selected report.
+Project labels use the folder name. Equal folder names can share one group. With anonymization enabled, the application replaces project and session identifiers before sending the report to the dashboard. History and the live agent monitor share project numbers for the current app run. Session numbers in daily details are local to the project and day.
+
+**Projects** groups sessions by folder across the full date range, independent of chart resolution. Each share uses the known API equivalent for the entire selection as its denominator. Missing prices contribute tokens and no cost. When the denominator is zero the share is unavailable. A project filter applies before aggregation and matches exact folder names. Unattributed records appear under **Unknown project**.
+
+## Personal daily budget and workload advisor
+
+The advisor shows percentages of each provider's weekly quota. The starting point is the first successful weekly reading of the local calendar day. Hover over the usage text or focus it to see the observation time. Earlier usage is already reflected in the remaining quota. QuotaBar cannot reconstruct how much of it happened before the first observation today. A different account, plan, weekly cycle or a drop in usage starts a new baseline. A restart can reuse the local baseline after a fresh reading confirms the same cycle.
+
+The daily target is the weekly quota remaining at the baseline minus the configured reserve, multiplied by today's share of the remaining day weights. Weekdays weigh one. The weekend weight defaults to 100% and the reserve to 0%. The final day is prorated to the local reset time. Unspent quota and overspending affect the next day's starting balance until the provider resets it. For example, with 70% remaining, a 10% reserve, and three equally weighted days, today's target is 20% of weekly quota. Spending 7 percentage points leaves 13 for today.
+
+The advisor ignores stale, unsuccessful or over-ten-minute-old quota readings. If the daily allowance is exhausted or a provider window is projected to run out before reset, it can suggest another provider. That provider must have a positive allowance, valid reset times, no projected shortfall and less than 80% used in every reported five-hour and weekly window. Task compatibility remains a user decision. QuotaBar never routes tasks.
+
+A session spike or at least three recently active sessions for the same project prompts a check for repeated work. If all recent prices are available, a model with at least $5 and half of the 30-minute API equivalent prompts a model review. These estimates do not measure subscription charges or imply a particular model is interchangeable.
+
+### Saved resets
+
+The optional inventory is separate from monetary credits and observed bonus resets. Tracking uses the existing provider account during a live refresh. The [Claude provider](../src/providers/claude.ts) requests grant details alongside the quota windows. Only active, unpaused grants with remaining resets are counted. The [Codex provider](../src/providers/codex.ts) makes a separate read-only inventory request when the usage summary lacks a complete list of expiry dates. An unavailable inventory is distinct from a confirmed zero. No grant IDs are retained and no redemption requests are made.
+
+The next expiry is displayed in local time. Each known expiry is included in the tooltip. An optional desktop reminder for the next expiry within 72 hours respects quiet hours, spacing and provider cooldown. The snapshot cache omits the inventory. Notification state retains the last reminded expiry to suppress duplicates.
+
+## Live agent monitor and session alerts
+
+The visible monitor checks the local store every 15 seconds. The source files are ingested separately, so a change can take longer to appear. Each row represents a provider and session with usage in the last 30 minutes. The project and model come from the most recent event. The span runs from the first to the last observed event inside that window. Sessions seen in the last two minutes are highlighted. There is no process inspection or inference about approval prompts or loops.
+
+Token totals include fresh input, cache reads and writes, and output. Reasoning is already part of output. Rates divide the last five minutes of tokens by five. The reference rate uses the preceding 15 minutes. Both detectors require at least three recent events spanning a minute and five earlier events spanning five minutes. Synthetic reconciliation, empty records and future timestamps are excluded.
+
+- **Session token spike** requires at least 25,000 recent tokens and 15,000 reference tokens. The default trigger is twice the reference rate.
+- **Cache hit rate dropped** compares cache reads as a percentage of all prompt tokens, including writes. Both periods need at least 10,000 prompt tokens. The rate must cross below the configured threshold (Claude 98%, Codex 90% by default) and drop by at least five percentage points.
+
+Desktop alerts require fresh usage after startup. At most one is sent per ingestion pass, with token spikes taking priority. Quiet hours, global spacing and per-provider rule cooldowns apply. Project names, model names and session identifiers are omitted from notification text and history.
 
 ---
 

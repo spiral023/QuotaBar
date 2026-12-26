@@ -1,7 +1,7 @@
 import type { ReportResult } from "./types";
 
-/** Aliases are local to a single response, including both halves of a batch. */
-export function rendererReportMapper(anonymize: boolean) {
+/** Session aliases are local to a response. History can share project labels across requests. */
+export function rendererReportMapper(anonymize: boolean, projectLabel?: (name: string) => string) {
   const projects = new Map<string, string>();
   const sessions = new Map<string, string>();
   function alias(labels: Map<string, string>, name: string, key: string): string {
@@ -17,8 +17,8 @@ export function rendererReportMapper(anonymize: boolean) {
       request,
       rows: report.rows.map(row => ({
         ...row,
-        ...(row.project !== undefined ? { project: alias(projects, "Project", row.project) } : {}),
-        ...(row.directory !== undefined ? { directory: alias(projects, "Project", row.directory) } : {}),
+        ...(row.project !== undefined ? { project: projectLabel?.(row.project) ?? alias(projects, "Project", row.project) } : {}),
+        ...(row.directory !== undefined ? { directory: projectLabel?.(row.directory) ?? alias(projects, "Project", row.directory) } : {}),
         ...(row.session !== undefined ? { session: alias(sessions, "Session", row.provider + ":" + row.session) } : {}),
       })),
     };

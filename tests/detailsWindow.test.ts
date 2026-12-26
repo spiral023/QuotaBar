@@ -171,6 +171,7 @@ describe("portable analytics readiness", () => {
     const findHandler = (channel: string) => [...calls].reverse().find((call: unknown[]) => call[0] === channel)?.[1] as
       ((event: unknown, request?: unknown) => Promise<unknown>);
     for (const channel of [
+      "agents:get",
       "reports:get",
       "analytics:summary",
       "analytics:get",

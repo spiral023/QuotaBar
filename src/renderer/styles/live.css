@@ -1,4 +1,38 @@
 /* Live overview */
+.details-open #linked-accounts { display: none; }
+#linked-accounts { margin-top: 10px; padding-block: 12px; font-size: 12px; }
+#linked-readings > div { flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 9px; margin-top: 9px; overflow-wrap: anywhere; }
+#linked-readings strong { font-weight: 500; }
+#linked-accounts p { margin: 10px 0 0; }
+#linked-readings .linked-ok { color: var(--green); }
+.details-open #agent-monitor, .details-open #workload-planner { display: none; }
+#workload-planner { margin-top: 10px; padding-block: 12px; font-size: 12px; }
+.planner-head, .planner-item .qb-row { justify-content: space-between; }
+#planner-budgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 16px; }
+.planner-item { margin-top: 10px; }
+.planner-item .muted { margin-top: 5px; cursor: help; }
+.plan-track { height: 4px; background: var(--border-mid); border-radius: 2px; margin-block: 8px; }
+.plan-track i { display: block; height: 100%; border-radius: inherit; }
+#planner-advice p { border-left: 2px solid var(--orange); padding-left: 10px; margin: 10px 0 0; line-height: 1.5; overflow-wrap: anywhere; }
+#agent-monitor { margin-top: 10px; padding-block: 0; font-size: 12px; }
+#agent-monitor summary { cursor: pointer; min-height: 40px; }
+#agent-monitor[open] summary .qb-chevron { transform: rotate(-45deg); }
+#agent-summary { margin-left: auto; text-align: right; }
+#agent-summary.agent-attention { color: var(--orange, #ffbe76); }
+.agent-grid {
+  display: grid; grid-template-columns: minmax(0, 1fr) 13% 17% 15%; gap: 10px;
+  padding-block: 9px; border-top: 1px solid var(--border); text-align: right; align-items: center;
+}
+.agent-grid > :first-child { text-align: left; overflow-wrap: anywhere; }
+.agent-grid small { display: block; color: var(--t300); font-size: 11px; margin-top: 3px; }
+.agent-grid .qb-tag { margin-top: 5px; }
+.agent-fresh { color: var(--green); }
+.agent-foot { padding-block: 10px; flex-wrap: wrap; }
+.agent-foot button { margin-left: auto; }
+@media (max-width: 560px) {
+  .agent-grid { grid-template-columns: minmax(0, 1fr) 52px 72px 56px; gap: 4px; font-size: 11px; }
+  .agent-grid > div { overflow-wrap: anywhere; }
+}
 #view-dashboard { display: block; }
 #live-head h1 { margin-right: auto; }
 #next-reset:not(:empty) { border-left: 1px solid var(--border-mid); padding-left: 12px; }

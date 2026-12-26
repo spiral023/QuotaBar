@@ -7,6 +7,7 @@ import type { NotificationConstructorOptions } from "electron";
 import type { UsageSnapshot } from "../providers/types";
 import { isNotificationRuleId } from "../config/settings";
 import type { NotificationSettings, PlanPeriod } from "../config/settings";
+import type { AgentMonitor } from "../usage/agentActivity";
 import { NotificationEngine, NotificationStateStore } from "./notificationEngine";
 import type { NotificationEvent, NotificationOpenTab, PersistedNotificationState } from "./notificationEngine";
 import { NotificationHistory } from "./notificationHistory";
@@ -54,6 +55,7 @@ export class NotificationService {
   private readonly statePath: string;
 
   private previous: UsageSnapshot[] = [];
+  private activitySince = Date.now();
   private settings: NotificationSettings;
   private actionHandlers: NotificationActionHandlers | null = null;
   private pendingStateWrite: Promise<void> = Promise.resolve();
@@ -97,6 +99,18 @@ export class NotificationService {
 
   setActionHandlers(handlers: NotificationActionHandlers): void {
     this.actionHandlers = handlers;
+  }
+
+  async onActivity(monitor: AgentMonitor): Promise<void> {
+    const settings = this.settings;
+    const since = this.activitySince;
+    const now = new Date();
+    this.activitySince = now.getTime();
+    if (!settings.enabled || !(settings.rules.burnRateSpike.enabled || settings.rules.cacheHitDrop.enabled)) return;
+    // Keep names out of desktop notifications, logs and persisted state.
+    const agents = await monitor.snapshot(now.getTime(), settings.rules, () => "");
+    if (settings !== this.settings) return;
+    this.emitEvents(this.engine.evaluateActivity(agents, settings, this.state, since, now));
   }
 
   onRefresh(snapshots: UsageSnapshot[]): void {

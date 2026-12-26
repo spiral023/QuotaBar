@@ -28,6 +28,7 @@
 .notif-column-labels { min-height: 32px; }
 .notif-columns > :first-child { text-align: left; }
 .notif-rule-config { display: contents; }
+.notif-thresholds { display: grid; gap: 5px; padding-block: 6px; }
 .notif-rule-name { display: flex; align-items: center; gap: 7px; }
 .notif-rule .qb-switch { justify-self: end; }
 .notif-field { display: flex; align-items: center; justify-content: flex-end; gap: 6px; cursor: text; }

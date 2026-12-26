@@ -4,6 +4,7 @@ import { httpFetch, requestSignal } from "../main/httpClient";
 import { redactObject } from "../shared/redaction";
 import { NotAuthenticatedError, RateLimitError, toErrorMessage } from "../shared/errors";
 import { classifyFetchError } from "../usage/fetchErrorClassifier";
+import { codexResetInventory } from "./resetInventory";
 import { parseRetryAfterMs } from "./claude";
 import { errorSnapshot, UsageProvider, UsageSnapshot, UsageWindow } from "./types";
 import type { ProviderSettingsLoader } from "./providerRegistry";
@@ -13,6 +14,7 @@ const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 export class CodexProvider implements UsageProvider {
   id = "codex";
   displayName = "Codex";
+  private inventoryBackoffUntil = 0;
   private lastLoggedUsageShape: string | undefined;
 
   constructor(private readonly timeoutMs = 10_000, private readonly settingsLoader?: ProviderSettingsLoader) {}
@@ -30,7 +32,9 @@ export class CodexProvider implements UsageProvider {
 
   async fetchUsage(signal?: AbortSignal): Promise<UsageSnapshot> {
     try {
-      const resolution = await resolveCodexCredentials(await this.pathContext());
+      const started = Date.now();
+      const settings = await this.settingsLoader?.();
+      const resolution = await resolveCodexCredentials({ codexHomes: settings?.codexHomes ?? [] });
       if (resolution.state === "expired") {
         throw new NotAuthenticatedError("Codex token expired — run 'codex login' to re-authenticate");
       }
@@ -57,7 +61,33 @@ export class CodexProvider implements UsageProvider {
 
       const json = await response.json();
       this.logUsageShapeIfChanged(json);
-      return normalizeCodexUsageResponse(json, { accountId: credentials.accountId, email: credentials.email });
+      const snapshot = normalizeCodexUsageResponse(json, { accountId: credentials.accountId, email: credentials.email });
+      if (settings?.trackResetCredits && snapshot.status === "ok") {
+        const inline = codexResetInventory(asRecord(json)?.rate_limit_reset_credits);
+        const remaining = this.timeoutMs - (Date.now() - started) - 500;
+        let inventory = inline;
+        if ((!inline || inline.count > inline.expiries.length) && remaining > 250
+          && Date.now() >= this.inventoryBackoffUntil && !signal?.aborted) {
+          // Optional, account-scoped and read-only. Never fail a quota reading
+          // because the inventory service is unavailable or rate limited.
+          try {
+            const response = await httpFetch("https://chatgpt.com/backend-api/wham/rate-limit-reset-credits", {
+              method: "GET", headers: buildHeaders(credentials), redirect: "error", cache: "no-store",
+              signal: requestSignal(Math.min(1500, remaining), signal),
+            });
+            if (response.ok) {
+              inventory = codexResetInventory(await response.json()) ?? inline;
+            } else {
+              this.inventoryBackoffUntil = Date.now() + (response.status === 429
+                ? parseRetryAfterMs(response.headers.get("Retry-After")) : 15 * 60_000);
+            }
+          } catch {
+            this.inventoryBackoffUntil = Date.now() + 5 * 60_000;
+          }
+        }
+        if (inventory) snapshot.resetInventory = inventory;
+      }
+      return snapshot;
     } catch (error) {
       if (error instanceof RateLimitError) throw error;
       const status = error instanceof NotAuthenticatedError ? "not_authenticated" : "error";
@@ -114,6 +144,15 @@ export function normalizeCodexUsageResponse(input: unknown, identity: { accountI
     windows,
     updatedAt: new Date().toISOString()
   };
+}
+
+export async function readCodexAccount(credentials: CodexCredentials, signal: AbortSignal): Promise<UsageSnapshot> {
+  const response = await httpFetch(CODEX_USAGE_URL, {
+    headers: buildHeaders(credentials), signal, cache: "no-store", redirect: "error",
+  });
+  if (response.status === 429) throw new RateLimitError(parseRetryAfterMs(response.headers.get("Retry-After")));
+  if (!response.ok) return errorSnapshot("codex", "Account unavailable", response.status === 401 || response.status === 403 ? "not_authenticated" : "error");
+  return normalizeCodexUsageResponse(await response.json(), { accountId: credentials.accountId, email: credentials.email });
 }
 
 function buildHeaders(credentials: CodexCredentials): HeadersInit {

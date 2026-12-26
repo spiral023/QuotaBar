@@ -18,7 +18,7 @@ QB.createSystemRootsView = function createSystemRootsView(getState) {
     const draft = state.drafts[id];
     const roots = draft?.roots ?? (Array.isArray(custom) ? custom : []);
     const suggestions = claude ? state.claudeSuggestions : state.codexSuggestions;
-    const note = `Roots are merged with ${variable}. The first root with ${claude ? '.credentials.json' : 'auth.json'} is used for live quota. Usage from all roots is combined for history and cost analytics.`;
+    const note = `Roots are merged with ${variable}. Enable additional accounts in Settings to see separate live readings. History and costs combine all roots.`;
     return `<section class="qb-panel sys-root-panel" id="sys-${id}-root-panel">
       <div class="qb-row sys-path-head">
         <img class="sys-agent-logo" alt="" src="../../logos/${id}.png">

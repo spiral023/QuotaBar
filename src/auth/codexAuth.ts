@@ -54,7 +54,13 @@ export function parseCodexAuthJson(content: string): CodexCredentials | null {
  * werden aber hinter Tokens mit bekanntem Ablauf gereiht.
  */
 export async function resolveCodexCredentials(context: PathContext = {}, now = Date.now()): Promise<CodexCredentialResolution> {
-  const candidates: Array<{ credentials: CodexCredentials; path: string }> = [];
+  return selectCodexCredentials(await readCodexCandidates(context), now);
+}
+
+type Candidate = { credentials: CodexCredentials; path: string };
+
+export async function readCodexCandidates(context: PathContext): Promise<Candidate[]> {
+  const candidates: Candidate[] = [];
   for (const home of getCodexHomeCandidates(context)) {
     const authPath = path.join(home, "auth.json");
     try {
@@ -65,6 +71,10 @@ export async function resolveCodexCredentials(context: PathContext = {}, now = D
     }
   }
 
+  return candidates;
+}
+
+export function selectCodexCredentials(candidates: Candidate[], now = Date.now()): CodexCredentialResolution {
   if (candidates.length === 0) {
     return { state: "missing", credentials: null };
   }

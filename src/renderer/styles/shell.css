@@ -45,7 +45,7 @@
 .s-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; border-bottom: 1px solid var(--border); }
 .s-row:last-of-type { min-height: 32px; border: 0; }
 .s-row .qb-field { gap: 3px; }
-#inp-min-share { background: transparent; border: 0; width: 42px; }
+#inp-reserve, #inp-weekend, #inp-min-share { background: transparent; border: 0; width: 42px; }
 #proxy-url-row { display: block; font-size: 12px; margin-top: 26px; }
 #inp-proxy-url { margin-top: 5px; width: 100%; }
 .s-test { margin: 14px 0 20px; }

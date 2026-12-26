@@ -38,6 +38,7 @@
           <div class="provider-list" id="${providerId(prefix)}" role="group" aria-label="Provider">${buttons('prov', providers, provider)}</div>
         </details>
         <button class="qb-btn" id="${prefix}-range" aria-haspopup="dialog">${calendar}<span id="${prefix}-range-label">${rangeLabel(from, to)}</span>${chevron}</button>
+        ${prefix === 'hr' ? '<select class="qb-field" id="hr-export" aria-label="Export current report"><option value="">Export</option><option value="csv">CSV</option><option value="json">JSON</option></select>' : ''}
         ${reload ? `<button id="${prefix}-load-btn" class="qb-btn hr-reload" aria-label="Reload" data-tip="Reload">${reloadIcon}</button>` : ''}
       </div>
     </div>

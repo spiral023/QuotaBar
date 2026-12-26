@@ -57,10 +57,24 @@ app.whenReady().then(async () => {
   };
   await global.smokeSetState('ready');
   // Native dialogs are deliberately cancelled; archive bytes and rollback are tested separately.
-  dialog.showSaveDialog = async () => ({ canceled: true, filePath: undefined });
+  let reportFile;
+  global.smokeExport = format => { reportFile = path.join(fixtureRoot, format === 'csv' ? 'test.csv' : 'test.json'); };
+  global.smokeExportContent = async () => {
+    const data = await require('node:fs/promises').readFile(reportFile, 'utf8');
+    reportFile = undefined;
+    return data;
+  };
+  dialog.showSaveDialog = async options => options.title === 'Export usage report' && reportFile
+    ? { canceled: false, filePath: reportFile } : { canceled: true, filePath: undefined };
   dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
   await initializeUpdater();
-  global.smokeController = new DetailsWindowController(() => null);
+  global.smokeController = new DetailsWindowController(() => null, undefined, undefined, {
+    readAccounts: async settings => [
+      ...(settings.additionalAccounts ? [{ provider: 'codex', label: 'Codex · Account 2', metrics: ['5h 10.0% used', 'Week 28.0% used'], status: 'ok' }] : []),
+      ...(settings.openRouterEnabled ? [{ provider: 'openrouter', label: 'OpenRouter', metrics: ['Key limit left $25.00', 'Today $1.00'], status: 'ok' }] : []),
+      ...(settings.deepSeekEnabled ? [{ provider: 'deepseek', label: 'DeepSeek', metrics: ['Balance USD 12.30'], status: 'ok' }] : []),
+    ],
+  });
   global.smokeController.setNotificationService({
     history: { getRecent: () => [{
       ruleId: 'highUsage', provider: 'claude', firedAt: new Date().toISOString(),
@@ -82,6 +96,21 @@ app.whenReady().then(async () => {
     windows: [{ name: 'fiveHour', usedPercent: 25, windowSeconds: 18000 }, { name: 'weekly', usedPercent: 40, windowSeconds: 604800 }],
   }));
   global.smokeController.notifyUpdate(snapshots);
+  global.smokePlanner = enabled => {
+    if (!enabled) return global.smokeController.notifyUpdate(snapshots);
+    const at = Date.now();
+    const later = hours => new Date(at + hours * 3600000).toISOString();
+    global.smokeController.notifyUpdate(snapshots.map((snap, index) => ({
+      ...snap, status: 'ok', updatedAt: later(0), measuredAt: undefined,
+      dailyBaseline: { usedPercent: index ? 20 : 74, at: later(0) },
+      resetInventory: index ? { count: 2, expiries: [later(48), later(144)] } : { count: 0, expiries: [] },
+      windows: [
+        { name: 'fiveHour', usedPercent: 25, windowSeconds: 18000, resetsAt: later(2) },
+        { name: 'weekly', usedPercent: index ? 23 : 88, windowSeconds: 604800, resetsAt: later(72),
+          pace: index ? null : { stage: 'ahead', etaSeconds: 7200, willLastToReset: false } },
+      ],
+    })));
+  };
   const { TrayMenuWindow } = require('../dist/main/trayMenuWindow');
   const { buildTrayMenu } = require('../dist/main/menu');
   const popup = new TrayMenuWindow(() => { global.smokeFallback = true; });

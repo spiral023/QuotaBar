@@ -1,4 +1,11 @@
 /* History */
+#hr-export { padding-inline: 8px; min-height: 32px; font-size: 12px; }
+#hr-export-status:not(:empty) { padding-bottom: 10px; }
+#hr-clear-project { max-width: 100%; overflow-wrap: anywhere; margin-bottom: 10px; }
+.hr-comparison-body { padding-left: 20px; }
+.hr-comparison-body .muted > span:first-child { padding-left: 14px; }
+.hr-comparison-body .qb-link { margin-block: 10px; }
+.hr-comparison-item[open] > summary { color: var(--green); }
 .hr-summary-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding-block: 17px; }
 .hr-kpi + .hr-kpi { border-left: 1px solid var(--border); padding-left: 20px; }
 .hr-kpi-lbl, .hr-chart-legend, .hr-day-note, .hr-day-stats, .hr-tok-tip-row, .hr-day-head, .hr-pager, .hr-table { font-size: 12px; }

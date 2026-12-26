@@ -25,6 +25,7 @@ const RULE_GROUPS = [
       { id: 'unexpectedReset', sev: 'watch',    label: 'Unexpected reset',   tooltip: 'A reset outside the normal cycle was detected, e.g. after a plan change.' },
       { id: 'resetSoon',       sev: 'info',     label: 'Reset soon',         tooltip: 'Quota will reset soon.',
         extras: [{ key: 'minutesBeforeReset', label: 'Min. before reset', type: 'number', min: 1, max: 120 }] },
+      { id: 'resetCreditExpiry', sev: 'watch', label: 'Reset credit expiring', tooltip: 'Remind me once per upcoming expiry within 72 hours. Requires reset credit tracking in Settings.' },
       { id: 'highUsage',       sev: 'warning',  label: 'High usage',         tooltip: 'A high usage threshold has been exceeded.',
         extras: [{ key: 'thresholdPercent', label: 'Threshold %', type: 'number', min: 50, max: 99 }] },
       { id: 'criticalUsage',   sev: 'critical', label: 'Critical usage',     tooltip: 'Critical threshold reached – quota will be exhausted soon.',
@@ -42,9 +43,7 @@ const RULE_GROUPS = [
     ],
   },
   {
-    // Phase 3 — history-based rules. These have config shape but no engine
-    // implementation yet, so they render as disabled "Soon" cards (pending: true)
-    // instead of toggles that would do nothing when enabled.
+    // Pending rules remain read-only until their detectors are available.
     label: 'Historical usage',
     rules: [
       { id: 'freshQuotaWorkWindow',     sev: 'info',    label: 'Fresh quota (work hours)',  pending: true, tooltip: 'A fresh work window is available after a reset.' },
@@ -52,14 +51,17 @@ const RULE_GROUPS = [
       { id: 'weeklyReserveOpportunity', sev: 'info',    label: 'Weekly reserve',            pending: true, tooltip: 'Weekly remaining budget can still be used before the cycle ends.' },
       { id: 'rolling5hOutputSpike',     sev: 'watch',   label: 'Output token spike (5h)',   pending: true, tooltip: 'Unusually high output token surge in the rolling 5h window.' },
       { id: 'rolling5hProxyLimit',      sev: 'warning', label: 'Proxy limit (5h)',          pending: true, tooltip: 'Output token proxy threshold reached in the 5h window.' },
-      { id: 'burnRateSpike',            sev: 'warning', label: 'Burn rate unusually high',  pending: true, tooltip: 'Token consumption rate per hour is unusually high.' },
+      { id: 'burnRateSpike',            sev: 'warning', label: 'Session token spike', tooltip: 'Total tokens per minute over 5 minutes vs. the previous 15. Requires sustained activity and at least 25,000 recent tokens including cache.',
+        extras: [{ key: 'factor', label: 'Rate multiplier', min: 1.1, max: 100, step: 0.1 }] },
     ],
   },
   {
     label: 'Cost efficiency',
     rules: [
       { id: 'missingPlan',       sev: 'info',    label: 'Missing plan',             tooltip: 'Local provider usage data exists, but no active subscription plan is configured for ROI calculation.' },
-      { id: 'cacheHitDrop',        sev: 'watch',   label: 'Cache hit rate dropped',  pending: true, tooltip: 'Prompt cache hit rate has dropped. Higher costs possible.' },
+      { id: 'cacheHitDrop',        sev: 'watch',   label: 'Cache hit rate dropped', tooltip: 'Cache hits fall below the provider threshold and drop by at least 5 percentage points. Last 5 minutes vs. previous 15.',
+        extras: [{ key: 'claudeThresholdPercent', label: 'Claude %', min: 1, max: 100 },
+          { key: 'codexThresholdPercent', label: 'Codex %', min: 1, max: 100 }] },
       { id: 'expensiveModelShare', sev: 'watch',   label: 'Expensive models (spike)', pending: true, tooltip: 'Sudden spike in expensive model usage (e.g. Opus).' },
       { id: 'roiMilestone',        sev: 'info',    label: 'ROI milestone',            pending: true, tooltip: 'An ROI milestone was reached based on usage patterns.' },
     ],
@@ -90,6 +92,11 @@ let currentView = 'rules';
 QB.renderNotifications = async function (section, discard = false) {
   const wrap = document.getElementById('notifications-content');
   if (!wrap) return;
+  if (section === 'activity') {
+    groupIndex = RULE_GROUPS.findIndex(group => group.rules.some(rule => rule.id === 'burnRateSpike'));
+    currentView = 'rules';
+    if (dirty || saving) selectGroup(wrap, groupIndex);
+  }
   if (section === 'history' || section === 'rules') currentView = section;
   if (!discard && (dirty || saving)) {
     selectView(wrap, currentView);
@@ -216,23 +223,23 @@ function buildRuleGroup(group, index) {
   </section>`;
 }
 
-const suffixes = { cooldownMinutes: 'min', minutesBeforeReset: 'min before', thresholdPercent: '%', minDeltaPercent: '% delta', staleMinutes: 'min stale' };
+const suffixes = { factor: '×', claudeThresholdPercent: '% Claude', codexThresholdPercent: '% Codex', cooldownMinutes: 'min', minutesBeforeReset: 'min before', thresholdPercent: '%', minDeltaPercent: '% delta', staleMinutes: 'min stale' };
 function ruleField(def, cfg, ex) {
   const cls = ex.key === 'cooldownMinutes' ? 'notif-cooldown-field' : 'notif-extra-field';
   const fallback = cls === 'notif-cooldown-field' ? 60 : ex.min;
   return `<label class="notif-field">
     <span class="notif-field-label">${ex.label}</span>
     <span class="qb-field notif-field-box">
-      <input class="${cls}" type="number" min="${ex.min}" max="${ex.max}" required
+      <input class="${cls}" type="number" min="${ex.min}" max="${ex.max}" step="${ex.step ?? 1}" required
         aria-label="${def.label} · ${ex.label}" data-rule="${def.id}" data-key="${ex.key}"
-        style="width:${String(ex.max).length + .5}ch" value="${QB.esc(cfg[ex.key] ?? fallback)}">
+        style="width:${String(ex.max).length + (ex.step ? 2 : .5)}ch" value="${QB.esc(cfg[ex.key] ?? fallback)}">
       ${suffixes[ex.key]}
     </span>
   </label>`;
 }
 
 function buildRuleCard(def, cfg) {
-  const extra = def.extras?.[0];
+  const fields = def.extras?.map(extra => ruleField(def, cfg, extra)) ?? [];
   return `
     <div class="notif-rule notif-columns" data-rule-id="${def.id}">
       <div class="notif-rule-name">
@@ -241,7 +248,7 @@ function buildRuleCard(def, cfg) {
       </div>
       <span class="notif-value muted"></span>
       <div class="notif-rule-config">
-        ${extra ? ruleField(def,cfg,extra) : '<span class="notif-no-threshold muted">—</span>'}
+        ${fields.length > 1 ? '<div class="notif-thresholds">' + fields.join('') + '</div>' : fields[0] || '<span class="notif-no-threshold muted">—</span>'}
         ${ruleField(def,cfg,{ key:'cooldownMinutes', label:'Cooldown', min:0, max:10080 })}
       </div>
       ${toggle('', cfg.enabled, def.label, `data-rule="${def.id}"`)}
@@ -329,8 +336,9 @@ function refreshCounts(wrap) {
     count.textContent = total ? `${on}/${total}` : 'Soon';
   });
   wrap.querySelectorAll('.notif-rule:not(.is-pending)').forEach(rule => {
-    const field = rule.querySelector('input[type=number]');
-    rule.querySelector('.notif-value').textContent = field.value + ' ' + suffixes[field.dataset.key];
+    const fields = Array.from(rule.querySelectorAll('.notif-extra-field'));
+    if (!fields.length) fields.push(rule.querySelector('input[type=number]'));
+    rule.querySelector('.notif-value').textContent = fields.map(field => field.value + ' ' + suffixes[field.dataset.key]).join(' · ');
   });
 }
 

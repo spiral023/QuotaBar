@@ -25,6 +25,8 @@
         button.setAttribute('aria-pressed', String(active));
       }
       document.getElementById('view-settings').hidden = !inSettings;
+      QB.refreshAgents?.();
+      QB.refreshAccounts?.();
       const settings = document.getElementById('btn-settings');
       settings.classList.toggle('active', inSettings);
       settings.setAttribute('aria-pressed', String(inSettings));
@@ -44,6 +46,10 @@
     }
 
     QB.openTab = switchTab;
+    document.getElementById('planner-settings').onclick = () => {
+      document.getElementById('btn-settings').click();
+      document.getElementById('inp-reserve').focus();
+    };
     for (const tab of TAB_ORDER) {
       const button = document.getElementById('tab-' + tab);
       button.addEventListener('click', () => switchTab(tab));
@@ -67,6 +73,7 @@
       // Models-Tab-Cache invalidieren — beim nächsten Tab-Besuch frisch laden
       if (QB.clearModelsCache) QB.clearModelsCache();
       render(data.snapshots);
+      QB.refreshAccounts?.();
       // Joins an in-progress cost-window switch (the skeleton then stays
       // until this fresher recompute lands too); a plain background refresh
       // updates the values silently without flashing a skeleton.
@@ -86,6 +93,8 @@
       document.body.classList.toggle('view-compact',   data.viewMode !== 'dashboard');
       const s = await QB.ipc.invoke('settings:get');
       QB.settings = s;
+      QB.refreshAgents?.();
+      QB.refreshAccounts?.();
       const compact = data.viewMode !== 'dashboard';
       for (const button of document.querySelectorAll('.tab-btn')) {
         const name = button.querySelector('.tab-lbl')?.textContent;
@@ -236,6 +245,12 @@
         document.getElementById('tog-offline').checked   = !!s.pricingOfflineMode;
         document.getElementById('tog-anonymize').checked = !!s.anonymizeAccounts;
         document.getElementById('inp-min-share').value   = s.minModelTokenSharePct ?? 0;
+        document.getElementById('inp-reserve').value = s.budgetReservePercent ?? 0;
+        document.getElementById('inp-weekend').value = s.weekendWeightPercent ?? 100;
+        document.getElementById('tog-resets').checked = s.trackResetCredits !== false;
+        document.getElementById('tog-accounts').checked = !!s.additionalAccounts;
+        document.getElementById('tog-openrouter').checked = !!s.openRouterEnabled;
+        document.getElementById('tog-deepseek').checked = !!s.deepSeekEnabled;
         const proxy = s.proxy || { mode: 'auto', url: '' };
         document.getElementById('inp-proxy-url').value = proxy.url || '';
         applyProxyModeUI(['off', 'auto', 'manual'].includes(proxy.mode) ? proxy.mode : 'auto');
@@ -256,6 +271,9 @@
     // ── Settings: save ───────────────────────────────────────────
 
     document.getElementById('btn-save').addEventListener('click', async () => {
+      for (const id of ['inp-reserve', 'inp-weekend']) {
+        if (!document.getElementById(id).reportValidity()) return;
+      }
       const btn = document.getElementById('btn-save');
       btn.disabled = true;
       btn.textContent = 'Saving…';
@@ -263,6 +281,12 @@
       const rawShare = Number(document.getElementById('inp-min-share').value);
       const payload = {
         pollIntervalSeconds: activePillVal,
+        budgetReservePercent: Number(document.getElementById('inp-reserve').value),
+        weekendWeightPercent: Number(document.getElementById('inp-weekend').value),
+        trackResetCredits: document.getElementById('tog-resets').checked,
+        additionalAccounts: document.getElementById('tog-accounts').checked,
+        openRouterEnabled: document.getElementById('tog-openrouter').checked,
+        deepSeekEnabled: document.getElementById('tog-deepseek').checked,
         pricingOfflineMode:  document.getElementById('tog-offline').checked,
         anonymizeAccounts:   document.getElementById('tog-anonymize').checked,
         minModelTokenSharePct: Number.isFinite(rawShare) ? Math.min(100, Math.max(0, rawShare)) : 0,
@@ -279,7 +303,12 @@
         clearDashboardDataCache();
         if (QB.clearAnalyticsCache) QB.clearAnalyticsCache();
         if (QB.clearModelsCache) QB.clearModelsCache();
+        const privacyChanged = QB.settings?.anonymizeAccounts !== payload.anonymizeAccounts;
         QB.settings = { ...(QB.settings || {}), ...payload };
+        if (privacyChanged) {
+          QB.resetHistoryPrivacy?.();
+          QB.refreshAgents?.();
+        }
         if (!inSettings && activeTab === 'models') QB.renderModels();
         QB.closeHistoryDay?.();
         if (_lastSnapshots) render(_lastSnapshots);
@@ -295,6 +324,7 @@
     function render(snapshots) {
       _lastSnapshots = snapshots;
       QB.renderLive(snapshots);
+      QB.planner?.update({ snapshots });
     }
 
     async function loadAppChromeMeta() {

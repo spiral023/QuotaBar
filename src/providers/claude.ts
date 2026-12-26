@@ -1,3 +1,4 @@
+import { claudeResetInventory } from "./resetInventory";
 import { spawn } from "node:child_process";
 import { isClaudeTokenExpired, loadClaudeCredentials, ClaudeCredentials } from "../auth/claudeAuth";
 import { fetchClaudeProfile } from "../auth/claudeProfile";
@@ -28,7 +29,8 @@ export class ClaudeProvider implements UsageProvider {
 
   async fetchUsage(signal?: AbortSignal): Promise<UsageSnapshot> {
     try {
-      let credentials = await loadClaudeCredentials(await this.pathContext());
+      const settings = await this.settingsLoader?.();
+      let credentials = await loadClaudeCredentials({ claudeRoots: settings?.claudeRoots ?? [] });
       if (!credentials) {
         throw new NotAuthenticatedError("Claude OAuth credentials not found");
       }
@@ -37,10 +39,10 @@ export class ClaudeProvider implements UsageProvider {
         credentials = await refreshClaudeToken(credentials, this.timeoutMs, { signal });
       }
 
-      let response = await requestClaudeUsage(credentials, this.timeoutMs, signal);
+      let response = await requestClaudeUsage(credentials, this.timeoutMs, signal, settings?.trackResetCredits);
       if (response.status === 401 && credentials.refreshToken) {
         credentials = await refreshClaudeToken(credentials, this.timeoutMs, { signal });
-        response = await requestClaudeUsage(credentials, this.timeoutMs, signal);
+        response = await requestClaudeUsage(credentials, this.timeoutMs, signal, settings?.trackResetCredits);
       }
 
       if (response.status === 401 || response.status === 403) {
@@ -55,10 +57,15 @@ export class ClaudeProvider implements UsageProvider {
         throw new Error(`Claude usage returned HTTP ${response.status}`);
       }
 
-      const snapshot = normalizeClaudeUsageResponse(await response.json(), {
+      const payload = await response.json();
+      const snapshot = normalizeClaudeUsageResponse(payload, {
         rateLimitTier: credentials.rateLimitTier
       });
       const profile = await fetchClaudeProfile(credentials.accessToken, this.timeoutMs, signal);
+      if (settings?.trackResetCredits && snapshot.status === "ok") {
+        const inventory = claudeResetInventory(asRecord(payload)?.cedar_ember);
+        if (inventory) snapshot.resetInventory = inventory;
+      }
       if (profile?.email || profile?.accountUuid) {
         snapshot.identity = { email: profile.email, accountId: profile.accountUuid };
       }
@@ -134,9 +141,21 @@ export function openClaudeLoginTerminal(): void {
   }).unref();
 }
 
-async function requestClaudeUsage(credentials: ClaudeCredentials, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
+/** Additional accounts never rotate or write CLI credentials. */
+export async function readClaudeAccount(credentials: ClaudeCredentials, signal: AbortSignal): Promise<UsageSnapshot> {
+  const response = await requestClaudeUsage(credentials, 8000, signal);
+  if (response.status === 429) throw new RateLimitError(parseRetryAfterMs(response.headers.get("Retry-After")));
+  if (!response.ok) return errorSnapshot("claude", "Account unavailable", response.status === 401 || response.status === 403 ? "not_authenticated" : "error");
+  const snapshot = normalizeClaudeUsageResponse(await response.json(), credentials);
+  const profile = await fetchClaudeProfile(credentials.accessToken, 3000, signal);
+  if (profile) snapshot.identity = { email: profile.email, accountId: profile.accountUuid };
+  return snapshot;
+}
+
+async function requestClaudeUsage(credentials: ClaudeCredentials, timeoutMs: number, signal?: AbortSignal, inventory = false): Promise<Response> {
   // Unofficial/fragile: Claude Code OAuth endpoint; schema and scope rules can change without notice.
-  return httpFetch(CLAUDE_USAGE_URL, {
+  const response = await httpFetch(inventory ? CLAUDE_USAGE_URL + "?cedar_ember=1" : CLAUDE_USAGE_URL, {
+    cache: "no-store",
     headers: {
       "Accept": "application/json",
       "Content-Type": "application/json",
@@ -146,6 +165,10 @@ async function requestClaudeUsage(credentials: ClaudeCredentials, timeoutMs: num
     },
     signal: requestSignal(timeoutMs, signal)
   });
+  if (inventory && [400, 403, 404, 422].includes(response.status) && !signal?.aborted) {
+    return requestClaudeUsage(credentials, timeoutMs, signal, false);
+  }
+  return response;
 }
 
 function toClaudeWindow(window: Record<string, unknown>, name: UsageWindow["name"], windowSeconds: number): UsageWindow {

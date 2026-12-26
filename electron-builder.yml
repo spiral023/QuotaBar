@@ -22,6 +22,8 @@ files:
   - src/renderer/**
   - src/config/**
 extraResources:
+  - from: tools/quotabar-status.ps1
+    to: quotabar-status.ps1
   # Toast notifications need real files outside the asar archive.
   - from: logos
     to: logos

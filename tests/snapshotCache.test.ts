@@ -30,6 +30,17 @@ describe("snapshot cache", () => {
     expect(await loadCachedSnapshots(cachePath)).toEqual(snapshots);
   });
 
+  it("keeps the day baseline across restarts without persisting reset inventory", async () => {
+    const cachePath = path.join(tmpRoot, "usage-snapshots.json");
+    const reading = snapshot("codex");
+    reading.dailyBaseline = { at: reading.updatedAt, usedPercent: 12 };
+    reading.resetInventory = { count: 1, expiries: ["2026-05-27T10:00:00.000Z"] };
+    await saveCachedSnapshots(cachePath, [reading]);
+    const [cached] = await loadCachedSnapshots(cachePath);
+    expect(cached.dailyBaseline).toEqual(reading.dailyBaseline);
+    expect(cached.resetInventory).toBeUndefined();
+  });
+
   it("returns an empty list for missing or invalid cache files", async () => {
     const missingPath = path.join(tmpRoot, "missing.json");
     const invalidPath = path.join(tmpRoot, "invalid.json");

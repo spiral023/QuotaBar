@@ -18,6 +18,9 @@
   <script src="shared/charts.js"></script>
   <script src="shared/provider-order.js"></script>
   <script src="tabs/live.js"></script>
+  <script src="tabs/planner.js"></script>
+  <script src="tabs/agents.js"></script>
+  <script src="tabs/accounts.js"></script>
   <script src="tabs/analytics-helpers.js"></script>
   <script src="tabs/analytics-activity.js"></script>
   <script src="tabs/analytics-data.js"></script>
@@ -157,6 +160,30 @@
       <div class="empty"><div class="spinner"></div><span>Loading…</span></div>
     </div>
     <div id="live-notices" class="qb-pair"></div>
+    <section class="qb-panel" id="linked-accounts" hidden>
+      <div class="qb-row">
+        <strong>Additional accounts</strong>
+        <button class="qb-link" id="linked-roots">Data roots<i class="qb-chevron"></i></button>
+      </div>
+      <div id="linked-readings" aria-live="polite"></div>
+      <p class="muted">Live readings only · Claude and Codex history combines all roots.</p>
+    </section>
+    <section class="qb-panel" id="workload-planner" hidden>
+      <div class="qb-row planner-head">
+        <strong>Workload advisor</strong>
+        <button class="qb-link" id="planner-settings">Daily budget<i class="qb-chevron"></i></button>
+      </div>
+      <div id="planner-budgets"></div>
+      <div id="planner-advice"></div>
+    </section>
+    <details id="agent-monitor" class="qb-panel">
+      <summary class="qb-row"><strong>Live agent monitor</strong><span id="agent-summary" class="muted">Checking activity…</span><i class="qb-chevron down"></i></summary>
+      <div id="agent-list"></div>
+      <div class="qb-row agent-foot">
+        <span class="muted">Last 30 min · Local usage logs · Rates over 5 min, including cache</span>
+        <button class="qb-link" id="agent-alerts">Alert rules<i class="qb-chevron"></i></button>
+      </div>
+    </details>
 
     <section class="insights-panel" id="insights-panel">
       <button class="qb-row" id="insights-toggle" aria-expanded="false" aria-controls="insights-body">
@@ -260,6 +287,16 @@
           <h2>Options</h2>
           <label class="s-row">Pricing offline mode<input type="checkbox" class="qb-switch" id="tog-offline"></label>
           <label class="s-row">Anonymize email addresses<input type="checkbox" class="qb-switch" id="tog-anonymize"></label>
+          <h2 id="budget-settings">Daily budget</h2>
+          <label class="s-row">Weekly reserve
+            <span class="qb-field"><input type="number" id="inp-reserve" min="0" max="100" step="any" required>%</span>
+          </label>
+          <label class="s-row">Weekend weight
+            <span class="qb-field"><input type="number" id="inp-weekend" min="0" max="100" step="any" required>%</span>
+          </label>
+          <p>Keep part of each weekly quota in reserve. Set weekends to 100% for equal days or 0% for weekdays only. Unused quota carries forward until reset.</p>
+          <label class="s-row">Track saved resets<input type="checkbox" class="qb-switch" id="tog-resets"></label>
+          <p>Request reset availability from Claude and Codex during refresh. QuotaBar never redeems a reset.</p>
           <h2>Models</h2>
           <label class="s-row">Minimum token share
             <span class="qb-field"><input type="number" id="inp-min-share" min="0" max="100" step="1" inputmode="decimal">%</span>
@@ -282,6 +319,12 @@
           </div>
           <div class="qb-notice">Auto checks HTTPS_PROXY and the local proxy on 127.0.0.1:3128. Manual uses the specified URL. Off connects directly.</div>
           <p>QuotaBar uses the system certificate store. Network changes apply immediately after saving.</p>
+          <h2>Additional accounts</h2>
+          <label class="s-row">Claude and Codex accounts<input class="qb-switch" type="checkbox" id="tog-accounts"></label>
+          <p>Show up to four additional logins per provider from known data roots. Sign in through the corresponding CLI to renew an expired login.</p>
+          <label class="s-row">OpenRouter key usage<input class="qb-switch" type="checkbox" id="tog-openrouter"></label>
+          <label class="s-row">DeepSeek balance<input class="qb-switch" type="checkbox" id="tog-deepseek"></label>
+          <p>Read-only requests use OPENROUTER_API_KEY or DEEPSEEK_API_KEY from the app environment. Restart after changing environment variables.</p>
         </section>
       </div>
       <div class="s-save qb-row"><span class="muted">Applies to this Windows profile.</span><button class="qb-btn primary" id="btn-save">Save settings</button></div>

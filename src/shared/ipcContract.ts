@@ -1,7 +1,7 @@
 /** Channels are shared by the bundled preload and the privileged receiver. */
 export const invokeChannels = [
   "settings:get", "settings:save", "settings:test-proxy", "app:meta",
-  "reports:get", "reports:get-batch", "analytics:summary", "analytics:get",
+  "accounts:get", "agents:get", "reports:export", "reports:get", "reports:get-batch", "analytics:summary", "analytics:get",
   "plans:get", "plans:save", "fx:status", "dataSources:get", "models:get",
   "windowBudget:get", "windowHistory:get", "system:get", "system:portable-status",
   "system:export-portable-data", "system:import-portable-data",
@@ -36,7 +36,7 @@ function boundedJson(value: unknown, depth = 0): boolean {
 
 const objectChannels = new Set([
   "settings:save", "settings:test-proxy", "notification:settings:save",
-  "reports:get", "reports:get-batch", "analytics:get", "analytics:summary", "onboarding:complete",
+  "reports:export", "reports:get", "reports:get-batch", "analytics:get", "analytics:summary", "onboarding:complete",
 ]);
 const optionalObjectChannels = new Set(["analytics:get", "analytics:summary"]);
 
@@ -51,6 +51,16 @@ export function validIpcArguments(channel: string, args: unknown[]): boolean {
     if (channel === "onboarding:complete") return Object.keys(args[0]).every(key => key === "autostart") && typeof args[0].autostart === "boolean";
     if (channel === "analytics:summary") return args[0].costWindow === undefined || ["7d", "30d", "all"].includes(String(args[0].costWindow));
     if (channel === "analytics:get" || channel.startsWith("reports:")) {
+      if (channel === "reports:export") {
+        const q = args[0];
+        if (!Object.keys(q).every(key => ["view", "type", "provider", "format", "since", "until", "timezone", "projectLabel"].includes(key))
+          || (q.format !== "csv" && q.format !== "json") || typeof q.timezone !== "string"
+          || !["periods", "projects", "sessions"].some(value => q.view === value)
+          || !["hourly", "daily", "weekly", "monthly"].some(value => q.type === value)
+          || !["claude", "codex", "all"].some(value => q.provider === value)
+          || (typeof q.since === "string" && typeof q.until === "string" && q.since > q.until)) return false;
+      }
+      if (args[0].projectLabel !== undefined && (typeof args[0].projectLabel !== "string" || !args[0].projectLabel)) return false;
       for (const key of ["since", "until"]) {
         const value = args[0][key];
         if (value !== undefined && (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(`${value}T00:00:00Z`)) || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value)) return false;

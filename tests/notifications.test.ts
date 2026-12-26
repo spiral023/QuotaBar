@@ -61,10 +61,9 @@ describe("normalizeNotificationSettings", () => {
     expect(result.rules.criticalUsage.enabled).toBe(true); // unchanged
   });
 
-  it("disables not-yet-implemented (history-based) rules by default", () => {
+  it("keeps historical usage rules opt-in", () => {
     const r = normalizeNotificationSettings(undefined).rules;
-    // These rules have UI toggles but no engine implementation yet (Phase 3).
-    // They must default to off so the UI does not claim inactive protection.
+    expect(r.cacheHitDrop.enabled).toBe(false);
     expect(r.freshQuotaWorkWindow.enabled).toBe(false);
     expect(r.rolling5hOutputSpike.enabled).toBe(false);
     expect(r.rolling5hProxyLimit.enabled).toBe(false);

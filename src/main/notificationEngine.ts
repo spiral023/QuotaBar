@@ -1,5 +1,6 @@
 import type { UsageSnapshot, UsageWindow } from "../providers/types";
 import type { NotificationSettings } from "../config/settings";
+import type { AgentActivity } from "../usage/agentActivity";
 import type { PaceStage } from "../usage/usagePace";
 import { localISOString } from "./logging";
 import { identityConflict } from "../usage/usageStore";
@@ -198,6 +199,38 @@ export class NotificationStateStore {
 // ── Engine ────────────────────────────────────────────────────────────────────
 
 export class NotificationEngine {
+  /** Only fresh observations after startup can alert. Prefer one actionable
+   * warning over multiple toasts from the same ingestion pass. */
+  evaluateActivity(agents: AgentActivity[], settings: NotificationSettings, state: NotificationStateStore,
+    since: number, now: Date): NotificationEvent[] {
+    if (!settings.enabled || isQuietHours(settings.quietHours, now)
+      || (settings.minimumGapMinutes > 0 && now.getTime() - state.getLastGlobalFiredAt() < settings.minimumGapMinutes * 60_000)) return [];
+    for (const ruleId of ["burnRateSpike", "cacheHitDrop"] as const) {
+      const rule = settings.rules[ruleId];
+      if (!rule.enabled) continue;
+      for (const agent of agents) {
+        const { provider, last, burnFactor, cacheDrop } = agent;
+        if (last <= since || now.getTime() - last > 120_000 || last > now.getTime()
+          || !state.canFire(ruleId, provider, rule.cooldownMinutes)) continue;
+        const burn = ruleId === "burnRateSpike";
+        const detail = burn
+          ? burnFactor && `Token rate is ${burnFactor.toFixed(1)}× the previous rate.`
+          : cacheDrop && `Cache hits fell from ${cacheDrop.before.toFixed(1)}% to ${cacheDrop.after.toFixed(1)}%.`;
+        if (!detail) continue;
+        state.recordFired(ruleId, provider);
+        state.recordGlobalFired();
+        return [{
+          ruleId, provider, severity: burn ? "warning" : "watch", firedAt: localISOString(now),
+          title: `${cap1(provider)} · ${burn ? "Token rate spike" : "Cache hit rate dropped"}`,
+          body: `${detail} Check the live agent monitor.`,
+          reason: "One session, last 5 minutes compared with the preceding 15 minutes.",
+          openTab: "live",
+        }];
+      }
+    }
+    return [];
+  }
+
   evaluate(ctx: NotificationContext, state: NotificationStateStore): NotificationEvent[] {
     const { current, previous, settings } = ctx;
     const now = ctx.now ?? new Date();
@@ -222,6 +255,32 @@ export class NotificationEngine {
     const gapMs = settings.minimumGapMinutes * 60_000;
     if (gapMs > 0 && now.getTime() - lastGlobalFiredAt < gapMs) {
       result = result.filter(e => e.severity === "critical");
+    }
+
+    // Defer reminders behind quota warnings and only mark an expiry after delivery.
+    const reminder = settings.rules.resetCreditExpiry;
+    if (!result.length && settings.enabled && reminder.enabled && !quietNow
+        && (gapMs === 0 || now.getTime() - lastGlobalFiredAt >= gapMs)) {
+      for (const snapshot of current) {
+        const { provider, resetInventory } = snapshot;
+        const age = now.getTime() - Date.parse(snapshot.updatedAt);
+        if (snapshot.status !== "ok" || !resetInventory?.count || !(age >= 0 && age < 600_000)) continue;
+        const expiry = resetInventory.expiries.find(value => {
+          const left = Date.parse(value) - now.getTime();
+          return left > 0 && left <= 72 * 3600_000;
+        });
+        if (!expiry || expiry === state.getLastResetsAt(provider, "resetCreditExpiry")
+            || !state.canFire("resetCreditExpiry", provider, reminder.cooldownMinutes)) continue;
+        result.push({
+          provider, severity: "watch", ruleId: "resetCreditExpiry", openTab: "live",
+          title: `${cap1(provider)} · Reset credit expiring`,
+          body: `A saved reset expires on ${new Date(expiry).toLocaleString("en-US")}. Review your plan before it expires.`,
+          firedAt: localISOString(now), reason: "Saved reset expires within 72 hours.",
+        });
+        state.setLastResetsAt(provider, "resetCreditExpiry", expiry);
+        state.recordFired("resetCreditExpiry", provider);
+        break;
+      }
     }
 
     if (result.length > 0) state.recordGlobalFired();

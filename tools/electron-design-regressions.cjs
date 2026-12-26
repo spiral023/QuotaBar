@@ -10,7 +10,35 @@ async function select(page, tab, section) {
   assert.equal(await view.evaluate(el => el.scrollWidth > el.clientWidth + 1), false, `${tab}/${section} overflows`);
 }
 
-async function live(page) {
+async function live(page, output) {
+  await page.click('#tab-live');
+  await page.click('#agent-monitor summary');
+  await page.waitForSelector('#agent-list .agent-grid strong');
+  assert.match(await page.textContent('#agent-list'), /Project \d+/);
+  assert.doesNotMatch(await page.innerHTML('#agent-monitor'), /private-alpha|private-beta|synthetic-/);
+  await page.locator('#agent-monitor').evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture(page, output, 'live-agents');
+  // Simulate malformed project labels and a session with both anomalies.
+  const alertRow = await page.evaluate(async () => {
+    const ipc = QB.ipc;
+    const [agent] = await ipc.invoke('agents:get');
+    try {
+      QB.ipc = { ...ipc, invoke: async () => [{
+        ...agent, project: 'fixture-private', burnFactor: 3.2, cacheDrop: { before: 99, after: 68 },
+      }] };
+      await QB.refreshAgents();
+      return document.getElementById('agent-monitor').innerHTML;
+    } finally {
+      QB.ipc = ipc;
+      await QB.refreshAgents();
+    }
+  });
+  assert.doesNotMatch(alertRow, /fixture-private/);
+  assert.match(alertRow, /3.2× token rate/);
+  assert.match(alertRow, /Cache 99% → 68%/);
+  await page.click('#agent-alerts');
+  await page.waitForSelector('#notif-count');
+  await page.waitForSelector('[data-rule-id="burnRateSpike"]');
   await page.click('#tab-live');
   const card = page.locator('#content [data-provider-card][data-provider="claude"]');
   await card.press('Alt+ArrowRight');
@@ -29,7 +57,44 @@ async function live(page) {
   assert.equal(await page.locator('[data-provider-card]:visible').count(), 2);
 }
 
-async function analysis(page) {
+async function planner(page, output, electron) {
+  await page.click('#tab-live');
+  await electron.evaluate(() => global.smokePlanner(true));
+  await page.waitForFunction(() => document.getElementById('planner-advice').textContent.includes('Consider Codex'));
+  const panel = page.locator('#workload-planner');
+  assert.match(await panel.textContent(), /Saved resets · 2/);
+  assert.match(await panel.textContent(), /within 72 hours/);
+  assert.match(await panel.textContent(), /14\.0% used today/);
+  await panel.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture(page, output, 'workload-advisor');
+  await page.click('#planner-settings');
+  await page.waitForFunction(() => document.getElementById('inp-weekend').value === '100');
+  await page.fill('#inp-reserve', '12');
+  await page.fill('#inp-weekend', '50');
+  await page.uncheck('#tog-resets');
+  await page.check('#tog-accounts');
+  await page.check('#tog-openrouter');
+  await page.check('#tog-deepseek');
+  await page.click('#btn-save');
+  await page.waitForFunction(() => document.getElementById('btn-save').textContent.includes('Saved'));
+  const saved = await page.evaluate(() => QB.ipc.invoke('settings:get'));
+  assert.equal(saved.budgetReservePercent, 12);
+  assert.equal(saved.weekendWeightPercent, 50);
+  assert.equal(saved.trackResetCredits, false);
+  await page.click('#btn-back');
+  assert.doesNotMatch(await panel.textContent(), /Saved resets|within 72 hours/);
+  await page.waitForSelector('#linked-readings .linked-ok');
+  const accounts = await page.textContent('#linked-readings');
+  assert.match(accounts, /Codex · Account 2/);
+  assert.match(accounts, /OpenRouter/);
+  assert.match(accounts, /DeepSeek/);
+  await page.locator('#linked-accounts').evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await capture(page, output, 'additional-accounts');
+  await electron.evaluate(() => global.smokePlanner(false));
+  await page.waitForFunction(() => !document.querySelector('[data-plan-provider="codex"]'));
+}
+
+async function analysis(page, output, electron) {
   await page.click('#tab-analytics');
   await select(page, 'analytics', 'overview');
   const plot = () => page.evaluate(() => Chart.getChart(document.getElementById('an-line-canvas')).config.type);
@@ -88,6 +153,43 @@ async function analysis(page) {
   await page.click('#btn-back');
   await page.waitForFunction(() => document.getElementById('mod-stack-source')?.textContent.includes('1%'));
   await page.click('#tab-history');
+  await select(page, 'history', 'projects');
+  await page.waitForSelector('.hr-comparison-item');
+  assert.equal(await page.locator('.hr-comparison-item').count(), 2);
+  assert.doesNotMatch(await page.innerHTML('#hr-comparison'), /private-alpha|private-beta|synthetic-/);
+  const project = page.locator('.hr-comparison-item').first();
+  const amount = await project.locator('summary > span:last-child').textContent();
+  await project.locator('summary').click();
+  assert.match(await project.textContent(), /Claude/);
+  assert.match(await project.textContent(), /Codex/);
+  await capture(page, output, 'project-costs');
+  await page.selectOption('#hr-export', 'json');
+  await page.waitForFunction(() => !document.getElementById('hr-export').disabled);
+  assert.equal(await page.textContent('#hr-export-status'), '');
+  await electron.evaluate(() => global.smokeExport('json'));
+  await page.selectOption('#hr-export', 'json');
+  await page.waitForFunction(() => document.getElementById('hr-export-status').textContent.includes('JSON report saved'));
+  const text = await electron.evaluate(() => global.smokeExportContent());
+  assert.doesNotMatch(text, /private-alpha|private-beta|synthetic-/);
+  const report = JSON.parse(text);
+  assert.equal(report.rows.length, 4);
+  assert.equal(report.totals.partialPricing, true);
+  assert.equal(report.view, 'projects');
+  await project.locator('button').click();
+  await page.waitForSelector('#hr-kpi-tokens');
+  assert.equal(await page.locator('.hr-kpi-val').first().textContent(), amount);
+  await select(page, 'history', 'sessions');
+  await page.waitForSelector('#hr-day .hr-project');
+  assert.equal(await page.locator('#hr-day .hr-project').count(), 1);
+  await electron.evaluate(() => global.smokeExport('csv'));
+  await page.selectOption('#hr-export', 'csv');
+  await page.waitForFunction(() => document.getElementById('hr-export-status').textContent.includes('CSV report saved'));
+  const csv = await electron.evaluate(() => global.smokeExportContent());
+  assert.match(csv, /"Session 1"/);
+  assert.doesNotMatch(csv, /private-alpha|private-beta|synthetic-/);
+  assert.equal(new Set(csv.match(/Project \d+/g)).size, 1);
+  await page.click('#hr-clear-project');
+  await page.waitForSelector('#hr-day .hr-project');
   await select(page, 'history', 'table');
   await page.locator('[data-token-row]').first().focus();
   await page.waitForFunction(() => document.getElementById('qb-portal-tip')?.textContent.includes('Cache Create'));
@@ -97,6 +199,10 @@ async function analysis(page) {
   await page.click('#hr-dialog [data-provider="claude"]');
   await page.click('#hr-apply');
   await page.waitForSelector('#hr-agg-pills [data-agg=weekly][aria-pressed=true]');
+  await select(page, 'history', 'projects');
+  await page.waitForSelector('.hr-comparison-item');
+  assert.doesNotMatch(await page.textContent('#hr-comparison'), /Codex|private-alpha|private-beta/);
+  await select(page, 'history', 'table');
   assert.equal(await page.textContent('#hr-provider-label'), 'Claude');
   await page.click('#hr-range');
   await page.keyboard.press('Escape');
@@ -107,7 +213,15 @@ async function alerts(page) {
   await page.click('#tab-notifications');
   await page.click('[data-category="0"]');
   const threshold = page.locator('.notif-extra-field[data-rule="highUsage"]');
-  assert.equal(await page.locator('.notif-rule-toggle').count(), 10);
+  assert.equal(await page.locator('.notif-rule-toggle').count(), 13);
+  await page.click('[data-category="2"]');
+  await page.check('.notif-rule-toggle[data-rule="burnRateSpike"]');
+  await page.fill('input[data-key="factor"]', '2.5');
+  await page.click('[data-category="3"]');
+  await page.check('.notif-rule-toggle[data-rule="cacheHitDrop"]');
+  await page.fill('input[data-key="codexThresholdPercent"]', '84');
+  await page.click('[data-category="0"]');
+  await page.check('.notif-rule-toggle[data-rule="resetCreditExpiry"]');
   await threshold.fill('87');
   // Simulate a Windows toast muting another rule while a draft is open.
   await page.evaluate(() => QB.ipc.invoke('notification:settings:save', {
@@ -125,6 +239,12 @@ async function alerts(page) {
   await page.waitForFunction(() => document.getElementById('notif-save-btn').textContent === 'Saved');
   const saved = await page.evaluate(async () => (await QB.ipc.invoke('settings:get')).notifications);
   assert.equal(saved.rules.highUsage.thresholdPercent, 87);
+  assert.equal(saved.rules.resetCreditExpiry.enabled, true);
+  assert.equal(saved.rules.burnRateSpike.factor, 2.5);
+  assert.equal(saved.rules.burnRateSpike.enabled, true);
+  assert.equal(saved.rules.cacheHitDrop.codexThresholdPercent, 84);
+  assert.equal(saved.rules.cacheHitDrop.claudeThresholdPercent, 98);
+  assert.equal(saved.rules.cacheHitDrop.enabled, true);
   assert.equal(saved.rules.unexpectedReset.minPreviousPercent, 47);
   assert.equal(saved.rules.unexpectedReset.enabled, false);
   assert.equal(await page.isChecked('.notif-rule-toggle[data-rule="unexpectedReset"]'), false);
@@ -243,8 +363,8 @@ async function portable(electron, page, output) {
 }
 
 exports.dashboard = async (electron, page, output) => {
-  for (const test of [live, analysis, alerts, plans]) {
-    await test(page, output);
+  for (const test of [live, analysis, alerts, plans, planner]) {
+    await test(page, output, electron);
     process.stdout.write(`Design flow verified: ${test.name}\n`);
   }
   assert.ok(await electron.evaluate(() => global.smokePlanRecomputes) >= 2);
@@ -263,7 +383,7 @@ exports.compact = async page => {
   for (const [tab, sections] of Object.entries({
     analytics: ['overview', 'activity', 'patterns', 'efficiency', 'windows'],
     models: ['distribution', 'benchmarks', 'tokens', 'details'],
-    history: ['chart', 'table', 'projects'],
+    history: ['chart', 'table', 'projects', 'sessions'],
     system: ['overview', 'paths', 'roots', 'portable', 'updates'],
   })) {
     await page.click('#tab-' + tab);

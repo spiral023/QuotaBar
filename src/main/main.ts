@@ -251,7 +251,7 @@ if (!app.requestSingleInstanceLock()) {
         });
         if (portableReady && !portableStartupStop.signal.aborted) {
           portableIngestionLifecycle = createPortableIngestionLifecycle(createPortableIngestionRunner(async () => {
-            await refreshPortableData({
+            const refresh = await refreshPortableData({
               readCompleteRevision: () => readCompleteMigrationRevision(getPortableMigrationPath()),
               readStoreRevision: () => portableUsageStore.getRevision(),
               recoverRefresh: () => beginMigrationRefreshRecovery(getPortableMigrationPath()),
@@ -282,6 +282,11 @@ if (!app.requestSingleInstanceLock()) {
                 log.info(`Portable data refresh stage=${stage} count=${count} durationMs=${durationMs}`);
               },
             });
+            if (refresh.status === "complete" && refresh.ingested > 0 && !shutdownStarted) {
+              await notificationService.onActivity(detailsWindow.agentMonitor).catch(() => {
+                log.warn("Could not evaluate agent activity alerts");
+              });
+            }
           }, (diagnostic) => log.warn(diagnostic)), undefined, {
             shouldRun: () => sourceChangeWatcher?.consume() ?? true,
           });

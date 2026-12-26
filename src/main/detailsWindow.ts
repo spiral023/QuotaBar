@@ -39,6 +39,8 @@ import type { NotificationService } from "./notifications";
 import { formatPathListForLog } from "./pathDiagnostics";
 import { QuickStatsLoadMetric } from "./quickStatsLoadMetric";
 import { hardenRendererWindow, rendererIpc } from "./rendererSecurity";
+import { LinkedAccounts } from "../providers/linkedAccounts";
+import { AgentMonitor } from "../usage/agentActivity";
 import { registerReportIpc } from "./reportsIpc";
 import { mergeAndSaveSettings } from "./settingsSave";
 import { registerSystemIpc } from "./systemIpc";
@@ -170,6 +172,7 @@ export async function portableDataIsReady(
 }
 
 export interface DetailsWindowDependencies {
+  readAccounts: LinkedAccounts["read"];
   portableDataIsReady: () => Promise<boolean>;
   runAnalyticsWorker: (data: Record<string, unknown>) => Promise<unknown>;
   loadRuntimeSettings: () => Promise<Settings>;
@@ -190,6 +193,8 @@ export class DetailsWindowController {
   private readonly modelsDataCache = new AsyncResultCache<ModelsData>();
   private readonly windowBudgetCache = new AsyncResultCache<WindowBudgetData>();
   private readonly windowHistoryCache = new AsyncResultCache<WindowHistoryData>();
+  private readonly linkedAccounts = new LinkedAccounts();
+  readonly agentMonitor = new AgentMonitor(range => getSharedUsageStore().read(range));
   private notificationService: NotificationService | null = null;
   private readonly quickStatsLoadMetric = new QuickStatsLoadMetric();
 
@@ -312,6 +317,7 @@ export class DetailsWindowController {
 
   /** Usage data itself changed (settings, plans, ingestion) — drop everything. */
   private clearAnalyticsCaches(): void {
+    this.agentMonitor.invalidate();
     this.analyticsSummaryCache.clear();
     this.analyticsDataCache.clear();
     this.modelsDataCache.clear();
@@ -415,8 +421,12 @@ export class DetailsWindowController {
   }
 
   private registerIpcHandlers(): void {
-    registerReportIpc(() => this.isPortableDataReady(), loadRuntimeSettings);
+    registerReportIpc(() => this.isPortableDataReady(), () => this.runtimeSettings(), this.agentMonitor);
     registerSystemIpc(() => this.quickStatsLoadMetric.valueMs);
+    rendererIpc.handle("accounts:get", async () =>
+      (this.dependencies.readAccounts ?? this.linkedAccounts.read.bind(this.linkedAccounts))(
+        await this.runtimeSettings(), this.lastSnapshots ?? [],
+      ));
     rendererIpc.on("quota:ready", async () => {
       log.debug("Dashboard window ready, pushing current data");
       if (this.win && !this.win.isDestroyed()) {

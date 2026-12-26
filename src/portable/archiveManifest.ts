@@ -310,6 +310,13 @@ export function sanitizeImportedSettings(imported: unknown, _targetHome: string)
   } as unknown as Settings);
   const rules = normalized.notifications.rules;
   return {
+    // Never enable new account requests on a different machine through an import.
+    additionalAccounts: false,
+    openRouterEnabled: false,
+    deepSeekEnabled: false,
+    budgetReservePercent: normalized.budgetReservePercent,
+    weekendWeightPercent: normalized.weekendWeightPercent,
+    trackResetCredits: normalized.trackResetCredits,
     pollIntervalSeconds: normalized.pollIntervalSeconds,
     providerTimeoutMs: normalized.providerTimeoutMs,
     providerOrder: [...normalized.providerOrder],
@@ -419,6 +426,7 @@ export function sanitizeImportedSettings(imported: unknown, _targetHome: string)
           staleMinutes: rules.providerDataHealth.staleMinutes,
           notifyRecovered: rules.providerDataHealth.notifyRecovered,
         },
+        resetCreditExpiry: copyRuleBase(rules.resetCreditExpiry),
         missingPlan: copyRuleBase(rules.missingPlan),
       },
     },

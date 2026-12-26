@@ -14,7 +14,8 @@ export async function loadCachedSnapshots(cachePath: string): Promise<UsageSnaps
 
 export async function saveCachedSnapshots(cachePath: string, snapshots: UsageSnapshot[]): Promise<void> {
   await fs.mkdir(path.dirname(cachePath), { recursive: true });
-  await fs.writeFile(cachePath, `${JSON.stringify(snapshots, null, 2)}\n`, "utf8");
+  const persisted = snapshots.map(({ resetInventory: _liveOnly, ...snapshot }) => snapshot);
+  await fs.writeFile(cachePath, `${JSON.stringify(persisted, null, 2)}\n`, "utf8");
 }
 
 export function markSnapshotsFromCache(snapshots: UsageSnapshot[], nowIso = new Date().toISOString()): UsageSnapshot[] {

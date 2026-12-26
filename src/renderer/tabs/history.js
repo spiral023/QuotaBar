@@ -17,8 +17,14 @@ let _minDate      = null;
 let _activePreset = null;
 let _showEmpty    = true;
 let _reportRequest = 0;
-const sections = QB.sections('History views', [['chart', 'Chart'], ['table', 'Table'], ['projects', 'Projects']]);
+const sections = QB.sections('History views', [['chart', 'Chart'], ['table', 'Table'], ['projects', 'Projects'], ['sessions', 'Sessions']]);
 let _filters;
+let _projectLabel;
+
+QB.resetHistoryPrivacy = function () {
+  _projectLabel = undefined;
+  if (_initialized) void _loadAndRender();
+};
 
 QB.renderHistory = async function renderHistory() {
   const container = document.getElementById('history-content');
@@ -63,10 +69,17 @@ function _buildControls(container) {
   if (_activePreset === null) _activePreset = '30d';
   _filters = { ..._presetDates(_activePreset), preset: _activePreset, agg: 'daily', provider: 'all', showEmpty: _showEmpty };
   container.innerHTML = QB.filterBar.html({ prefix: 'hr', title: 'Usage history', sections, reload: true, ..._filters })
-    + '<div id="hr-results"></div>';
+    + '<div id="hr-export-status" role="status" class="muted"></div>'
+    + '<button id="hr-clear-project" class="qb-btn" hidden></button><div id="hr-results"></div>';
+  document.getElementById('hr-export').onchange = exportHistory;
+  document.getElementById('hr-clear-project').onclick = () => {
+    _projectLabel = undefined;
+    void _loadAndRender();
+  };
   sections.bind(container, () => {
     container.scrollTop = 0;
-    if (sections.current === 'projects') openFirstDay();
+    if (sections.current === 'projects') void loadComparison();
+    if (sections.current === 'sessions') openFirstDay();
     else {
       QB.closeHistoryDay();
       if (sections.current === 'chart') _barChart?.resize?.();
@@ -84,11 +97,46 @@ function _buildControls(container) {
   document.getElementById('hr-load-btn').addEventListener('click', _loadAndRender);
 }
 
+async function exportHistory(event) {
+  const select = event.target;
+  const format = select.value;
+  select.value = '';
+  if (!format) return;
+  const status = document.getElementById('hr-export-status');
+  const view = ['sessions', 'projects'].includes(sections.current) ? sections.current : 'periods';
+  const day = view === 'sessions' ? _currentDay : null;
+  if (view === 'sessions' && !day) {
+    status.textContent = 'Select a day to export sessions.';
+    return;
+  }
+  select.disabled = true;
+  status.textContent = 'Preparing export…';
+  try {
+    const result = await QB.ipc.invoke('reports:export', {
+      view, format, type: _filters.agg, provider: _filters.provider, projectLabel: _projectLabel,
+      since: day || _filters.from || undefined, until: day || _filters.to || undefined,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    status.textContent = { saved: format.toUpperCase() + ' report saved.', cancelled: '',
+      empty: 'No usage to export for these filters.',
+      preparing: 'Usage data is still being prepared.', busy: 'Another export is running.' }[result.status]
+      ?? 'Could not save report. Check the file extension and folder.';
+  } catch {
+    status.textContent = 'Could not export report.';
+  } finally {
+    select.disabled = false;
+  }
+}
+
 async function _loadAndRender() {
   const container = document.getElementById('history-content');
   const results   = document.getElementById('hr-results');
   if (!results || !container) return;
   const requestId = ++_reportRequest;
+  document.getElementById('hr-export-status').textContent = '';
+  const clear = document.getElementById('hr-clear-project');
+  clear.hidden = !_projectLabel;
+  clear.textContent = _projectLabel ? 'Clear project filter · ' + _projectLabel + ' ×' : '';
   QB.closeHistoryDay();
   if (_barChart) { _barChart.destroy(); _barChart = null; }
 
@@ -103,6 +151,7 @@ async function _loadAndRender() {
     const isHourly = agg === 'hourly';
     const report = await QB.ipc.invoke('reports:get', {
       type:      agg,
+      projectLabel: _projectLabel,
       provider:  prov === 'all' ? undefined : prov,
       since:     from || undefined,
       until:     to   || undefined,
@@ -240,27 +289,34 @@ QB.closeHistoryDay = function closeHistoryDay() {
   _currentDay = null;
 };
 
-function dayProjectRows(rows) {
+function projectGroups(rows) {
   const groups = new Map();
-  const clock = new Intl.DateTimeFormat('en-GB', {
-    timeZone: _lastReport?.request?.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
   for (const row of rows) {
-    const raw = row.project || row.directory || 'Unknown project';
-    const name = raw === '.' ? 'Unknown project' : raw;
+    const name = QB.projectLabel(row.project || row.directory);
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push(row);
   }
-  const projects = Array.from(groups, ([name, sessions]) => ({ name, sessions, ..._sumRows(sessions) }));
-  const byCost = (a, b) => b.costUSD - a.costUSD || b.totalTokens - a.totalTokens;
+  return Array.from(groups, ([name, sessions]) => ({ name, sessions, ..._sumRows(sessions) }))
+    .sort(byCost);
+}
+
+function byCost(a, b) {
+  return b.costUSD - a.costUSD || b.totalTokens - a.totalTokens;
+}
+
+function dayProjectRows(rows) {
+  const projects = projectGroups(rows);
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: _lastReport?.request?.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
   const cells = row => {
     const cache = row.cacheTokens ?? cacheTokens(row);
     const share = row.totalTokens ? (cache * 100 / row.totalTokens).toFixed(0) + '%' : '—';
     return `<span>${QB.fmtTokens(row.totalTokens)}</span><span>${QB.fmtTokens(cache)}<small> ${share}</small></span>
       <span>${displayCost(row.costUSD, row.partialPricing, 3)}</span>`;
   };
-  return projects.sort(byCost).map((project, index) => {
-    const label = QB.settings?.anonymizeAccounts === false ? project.name : 'Project ' + (index + 1);
+  return projects.map(project => {
+    const label = project.name;
     const sessions = project.sessions.sort(byCost).map((row, i) => {
       const provider = row.provider === 'claude' ? 'Claude' : 'Codex';
       const last = Date.parse(row.lastActivity);
@@ -289,12 +345,12 @@ async function openHistoryDay(day, trigger) {
   const panel = document.getElementById('hr-day');
   if (!panel || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
   const requestId = ++_dayRequest;
-  if (sections.current !== 'projects' || !_currentDay) {
-    _returnSection = sections.current === 'projects' ? 'chart' : sections.current;
-    _dayTrigger = sections.current === 'projects' ? null : trigger;
+  if (sections.current !== 'sessions' || !_currentDay) {
+    _returnSection = sections.current === 'sessions' ? 'chart' : sections.current;
+    _dayTrigger = sections.current === 'sessions' ? null : trigger;
   }
   _currentDay = day;
-  sections.select('projects');
+  sections.select('sessions');
   const index = _days.findIndex(d => d.day === day);
   if (index >= 0 && _datePage !== Math.floor(index / 7)) {
     _datePage = Math.floor(index / 7);
@@ -329,7 +385,7 @@ async function openHistoryDay(day, trigger) {
   panel.scrollIntoView({ block: 'nearest' });
   try {
     const report = await QB.ipc.invoke('reports:get', {
-      type: 'session', provider, since: day, until: day, breakdown: true,
+      type: 'session', projectLabel: _projectLabel, provider, since: day, until: day, breakdown: true,
       timezone: _lastReport?.request?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
     if (requestId !== _dayRequest) return;
@@ -353,6 +409,72 @@ async function openHistoryDay(day, trigger) {
     panel.scrollIntoView({ block: 'nearest' });
   } catch {
     if (requestId === _dayRequest) body.textContent = 'Could not load sessions. Select the day again to retry.';
+  }
+}
+
+async function loadComparison() {
+  const panel = document.getElementById('hr-comparison');
+  if (!panel || panel.dataset.loaded) return;
+  panel.dataset.loaded = 'true';
+  panel.textContent = 'Comparing projects…';
+  try {
+    const { from, to, provider } = _filters;
+    const report = await QB.ipc.invoke('reports:get', {
+      type: 'session', provider, since: from || undefined, until: to || undefined,
+      timezone: _lastReport.request.timezone, projectLabel: _projectLabel, breakdown: true,
+    });
+    if (!panel.isConnected) return;
+    if (QB.isPortableDataPreparing(report)) {
+      delete panel.dataset.loaded;
+      panel.textContent = 'Preparing data…';
+      QB.schedulePortableDataRetry('history', loadComparison);
+      return;
+    }
+    QB.clearPortableDataRetry('history');
+    const projects = projectGroups(report.rows);
+    const total = _sumRows(report.rows);
+    const money = row => displayCost(row.costUSD, row.partialPricing, 2);
+    panel.innerHTML = `
+      <div class="qb-row hr-section-head"><h2>Project costs · ${projects.length}</h2>
+        <strong>${money(total)} API equivalent</strong></div>
+      <div class="hr-day-grid hr-day-head"><span>Project / provider</span><span>Tokens</span><span>Cost share</span><span>API cost</span></div>
+      ${projects.map((project, index) => {
+        const cells = row => {
+          const share = total.costUSD ? row.costUSD / total.costUSD * 100 : null;
+          return `<span>${QB.fmtTokens(row.totalTokens)}</span>
+            <span>${share === null ? '—' : share.toFixed(1) + '%'}</span><span>${money(row)}</span>`;
+        };
+        const providers = ['claude','codex'].map(id => {
+          const rows = project.sessions.filter(row => row.provider === id);
+          if (!rows.length) return '';
+          const models = new Map();
+          for (const model of rows.flatMap(row => row.modelBreakdowns || [])) {
+            if (!models.has(model.model)) models.set(model.model, []);
+            models.get(model.model).push(model);
+          }
+          return `<div class="hr-day-grid"><span><i class="model-dot" style="background:${QB.providerColor(id)}"></i>${id === 'claude' ? 'Claude' : 'Codex'}</span>${cells(_sumRows(rows))}</div>
+            ${Array.from(models, ([model, entries]) => ({ model, ..._sumRows(entries) }))
+              .sort(byCost)
+              .map(row => `<div class="hr-day-grid muted"><span>${QB.esc(row.model)}</span>${cells(row)}</div>`).join('')}`;
+        }).join('');
+        return `<details class="hr-comparison-item"${projects.length === 1 ? ' open' : ''}>
+          <summary class="hr-day-grid"><span>${QB.esc(project.name)} <small>· ${project.sessions.length} session${project.sessions.length === 1 ? '' : 's'}</small></span>${cells(project)}</summary>
+          <div class="hr-comparison-body">${providers}
+            <button class="qb-link" data-filter-project="${index}">View project history<i class="qb-chevron"></i></button>
+          </div></details>`;
+      }).join('')}
+      <div class="hr-day-note">Matching folder names are grouped across the selected period. Shares use known costs.${total.partialPricing ? ' * Partial pricing.' : ''}</div>`;
+    panel.onclick = event => {
+      const button = event.target.closest('[data-filter-project]');
+      if (!button) return;
+      _projectLabel = projects[Number(button.dataset.filterProject)].name;
+      sections.select('chart');
+      void _loadAndRender();
+      document.getElementById('hr-clear-project').focus();
+    };
+  } catch {
+    delete panel.dataset.loaded;
+    panel.textContent = 'Could not load projects. Reload to try again.';
   }
 }
 
@@ -440,7 +562,7 @@ function _renderResults(report, agg) {
         </div>
         <div class="hr-chart-wrap"><canvas id="hr-bar-canvas" ${daily ? 'class="hr-interactive-chart" tabindex="-1"' : ''}></canvas></div>
         <div class="qb-row muted hr-chart-foot">
-          ${daily ? 'Select a bar to see projects, sessions and models.' : `Grouped by ${unit}. Switch to Day for projects.`}
+          ${daily ? 'Select a bar to see projects, sessions and models.' : `Grouped by ${unit}. Switch to Day for sessions.`}
           <button id="hr-detail-link" class="qb-link">Detail table<i class="qb-chevron"></i></button>
         </div>
       </section>
@@ -469,7 +591,8 @@ function _renderResults(report, agg) {
       </div>
       ${partial ? '<div class="hr-day-note">* Partial pricing. Only known costs are included.</div>' : ''}
     </section>
-    <div class="hr-projects qb-pair" data-pane="projects" hidden>
+    <section class="qb-panel" data-pane="projects" id="hr-comparison" aria-live="polite" hidden></section>
+    <div class="hr-projects qb-pair" data-pane="sessions" hidden>
       ${daily ? `<section class="qb-panel hr-dates">
         <h2>Daily usage</h2><div id="hr-day-options"></div>
         <div class="qb-row hr-pager">
@@ -480,10 +603,11 @@ function _renderResults(report, agg) {
       </section>
       <section class="qb-panel" id="hr-day" aria-label="Daily project details" hidden></section>
       <div class="qb-notice" id="hr-day-help">Select a day to see projects and sessions.</div>`
-      : '<div class="qb-panel"><h2>Daily usage</h2><p>Project details are available for individual days.</p><button class="qb-btn" id="hr-daily">Switch to Day</button></div>'}
+      : '<div class="qb-panel"><h2>Daily usage</h2><p>Session details are available for individual days.</p><button class="qb-btn" id="hr-daily">Switch to Day</button></div>'}
     </div>`;
 
   sections.sync();
+  if (sections.current === 'projects') void loadComparison();
   _renderChart();
   _bindChartToggles();
   _bindTokenKpiTooltip();
@@ -508,7 +632,7 @@ function _renderResults(report, agg) {
     document.getElementById('hr-date-prev').addEventListener('click', () => { _datePage--; renderDays(); });
     document.getElementById('hr-date-next').addEventListener('click', () => { _datePage++; renderDays(); });
     renderDays();
-    if (sections.current === 'projects') openFirstDay();
+    if (sections.current === 'sessions') openFirstDay();
   } else {
     document.getElementById('hr-daily').addEventListener('click', () =>
       document.querySelector('#hr-agg-pills [data-agg="daily"]').click());

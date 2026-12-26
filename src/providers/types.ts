@@ -52,7 +52,15 @@ export interface UsageWindow {
   safetyGapSeconds?: number | null;
 }
 
+export interface ResetInventory {
+  count: number;
+  /** One timestamp per saved reset with a known expiry. Never retain grant IDs. */
+  expiries: string[];
+}
+
 export interface UsageSnapshot {
+  resetInventory?: ResetInventory;
+  dailyBaseline?: { at: string; usedPercent: number };
   provider: string;
   status: UsageStatus;
   planType?: string;
