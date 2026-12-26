@@ -8,7 +8,8 @@ import { getSharedUsageStore, PortableUsageStore } from "../portable/usageStore"
 import { makeFxLookup } from "../pricing/fx-fetcher";
 import { dailySubCostUSD, periodSubCostUSD, planChangePoints, type PlanChangePoint } from "../pricing/plan-cost";
 import { generateUsageReport } from "../reports/reportService";
-import type { BackfillDayRecord } from "../reports/types";
+import { exportQuery, groupProjectRows, type ExportRequest } from "../reports/exportReport";
+import type { BackfillDayRecord, ReportResult } from "../reports/types";
 import { isIgnoredModel, normalizeModelName } from "../shared/modelNames";
 import { nextDateKey, zonedDayKey, zonedMidnightMs } from "../shared/zonedDate";
 import type { UsagePace } from "../usage/usagePace";
@@ -144,7 +145,8 @@ export interface WindowHistoryData {
   entries: WindowHistoryEntry[];
 }
 
-export type WorkerInput = AnalyticsTaskInput | ModelsTaskInput | WindowBudgetTaskInput | WindowHistoryTaskInput | PrewarmTaskInput;
+type ProjectExportTask = { task: "projectExport"; query: ExportRequest };
+export type WorkerInput = ProjectExportTask | AnalyticsTaskInput | ModelsTaskInput | WindowBudgetTaskInput | WindowHistoryTaskInput | PrewarmTaskInput;
 
 // Must be the same instance the report layer falls back to, so the worker keeps
 // one partition cache instead of two.
@@ -178,6 +180,7 @@ function combinePressure(a: PressureDist, b: PressureDist): PressureDist {
 }
 
 export type WorkerResult<T extends WorkerInput> =
+  T extends ProjectExportTask ? ReportResult :
   T extends { task: "summary" } ? AnalyticsSummary :
   T extends { task: "get" } ? AnalyticsData :
   T extends { task: "models" } ? ModelsData :
@@ -188,7 +191,17 @@ export function runAnalyticsTask<T extends WorkerInput>(input: T, deps?: Analyti
 export async function runAnalyticsTask(
   input: WorkerInput,
   deps: AnalyticsWorkerDependencies = {},
-): Promise<AnalyticsSummary | AnalyticsData | ModelsData | WindowBudgetData | WindowHistoryData | { prewarmed: true }> {
+): Promise<ReportResult | AnalyticsSummary | AnalyticsData | ModelsData | WindowBudgetData | WindowHistoryData | { prewarmed: true }> {
+  if (input.task === "projectExport") {
+    if (input.query.view !== "projects" || input.query.projectLabel !== undefined) {
+      throw new Error("Project filters require the dashboard catalog");
+    }
+    const report = await generateUsageReport({ ...exportQuery(input.query), source: "portable" }, {
+      usageStore: getUsageStore(deps), usageEvents: deps.usageEvents,
+      settings: { ...defaultSettings, pricingOfflineMode: true },
+    });
+    return { ...report, rows: groupProjectRows(report.rows) };
+  }
   if (input.task === "prewarm") {
     await Promise.all([
       getUsageStore(deps).read(input.usageRange),

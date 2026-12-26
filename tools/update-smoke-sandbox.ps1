@@ -6,21 +6,38 @@ try {
   Register-WmiEvent -Class Win32_ProcessStopTrace -SourceIdentifier 'QuotaBarTraceStop' | Out-Null
 } catch { }
 try {
+  $versions = Get-Content -Raw -LiteralPath 'C:\QuotaBarBuilds\versions.json' | ConvertFrom-Json
+  $result.baseline = $versions.baseline
+  $result.target = $versions.target
   $installDir = 'C:\QuotaBarUpdateTest'
   $exe = Join-Path $installDir 'QuotaBar.exe'
-  $setup = Start-Process -FilePath 'C:\QuotaBarBuilds\old\QuotaBar-2.3.1-setup.exe' -ArgumentList @('/S', '/D=C:\QuotaBarUpdateTest') -Wait -PassThru -WindowStyle Hidden
+  $setup = Start-Process -FilePath "C:\QuotaBarBuilds\old\QuotaBar-$($versions.baseline)-setup.exe" -ArgumentList @('/S', '/D=C:\QuotaBarUpdateTest') -Wait -PassThru -WindowStyle Hidden
   if ($setup.ExitCode -notin @(0,3010)) { throw 'Baseline installer failed' }
-  if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '2.3.1*') { throw 'Wrong baseline version' }
+  if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike "$($versions.baseline)*") { throw 'Wrong baseline version' }
   $result.installed = $true
   Get-Process -Name QuotaBar -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep -Seconds 2
   $appData = Join-Path $env:USERPROFILE '.quotabar-win'
   New-Item -ItemType Directory -Force -Path $appData | Out-Null
+  if ($versions.published) {
+    # Only redirect discovery in the isolated guest. Leave the released ASAR intact.
+    Copy-Item -LiteralPath 'C:\QuotaBarBuilds\new\win-unpacked\resources\app-update.yml' -Destination (Join-Path $installDir 'resources\app-update.yml') -Force
+  }
+  function Get-QuotaBarStartupEntry {
+    $run = Get-Item -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    @($run.GetValueNames() | Where-Object { ([string]$run.GetValue($_)).Contains($exe) } | ForEach-Object { "$_=$($run.GetValue($_))" })
+  }
   # The driver seeds only synthetic portable events, without provider credentials.
   & 'C:\QuotaBarBuilds\node.exe' 'C:\QuotaBarBuilds\driver.cjs' '--seed'
   if ($LASTEXITCODE -ne 0) { throw 'Synthetic data setup failed' }
-  $initial = Start-Process -FilePath $exe -ArgumentList @('--open-window', '--remote-debugging-port=18766') -PassThru -WindowStyle Hidden
+  $initial = Start-Process -FilePath $exe -ArgumentList @('--open-window', '--install-startup', '--remote-debugging-port=18766') -PassThru -WindowStyle Hidden
   $initialStartedAt = $initial.StartTime
+  $startupDeadline = (Get-Date).AddSeconds(30)
+  do {
+    Start-Sleep -Milliseconds 250
+    $beforeStartup = @(Get-QuotaBarStartupEntry)
+  } until ($beforeStartup.Count -gt 0 -or (Get-Date) -gt $startupDeadline)
+  if ($beforeStartup.Count -ne 1) { throw 'Baseline did not register a unique startup entry' }
   $result.phase = 'baseline-driver'
   $driver = Start-Process -FilePath 'C:\QuotaBarBuilds\node.exe' -ArgumentList 'C:\QuotaBarBuilds\driver.cjs' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput 'C:\QuotaBarResults\driver.log' -RedirectStandardError 'C:\QuotaBarResults\driver-error.log'
   if ($driver.ExitCode -ne 0) { throw 'Installed updater driver failed' }
@@ -42,24 +59,39 @@ try {
       $_.ExecutablePath -eq $exe -and $_.ProcessId -ne $initial.Id -and $_.CreationDate -gt $initialStartedAt -and $_.CommandLine -and $_.CommandLine -notmatch '--type='
     })
     if ($oldExited -and $running.Count -eq 0 -and -not $result.shutdownLockChecked) {
-      if ($lockPresent) { throw 'Application lock remained after the old process exited' }
+      $result.baselineLockPresent = $lockPresent
+      if ($lockPresent -and -not $versions.published) { throw 'Application lock remained after the old process exited' }
       $result.shutdownLockChecked = $true
     }
     $startupConfirmed = $false
     if (Test-Path -LiteralPath $guestLog) {
       try {
         $startupLog = Get-Content -Raw -LiteralPath $guestLog
-        $newSession = $startupLog.LastIndexOf('QuotaBar startup: version=2.3.2 ')
+        $newSession = $startupLog.LastIndexOf("QuotaBar startup: version=$($versions.target) ")
         $startupConfirmed = $newSession -ge 0 -and $startupLog.Substring($newSession).Contains('QuotaBar started;')
       } catch { $startupConfirmed = $false }
     }
     if (-not $startupConfirmed) { Start-Sleep -Milliseconds 500 }
-  } until (($version -like '2.3.2*' -and $running.Count -gt 0 -and $startupConfirmed -and -not (Get-Process -Id $initial.Id -ErrorAction SilentlyContinue)) -or (Get-Date) -gt $deadline)
-  $result.updated = $version -like '2.3.2*'
+  } until (($version -like "$($versions.target)*" -and $running.Count -gt 0 -and $startupConfirmed -and -not (Get-Process -Id $initial.Id -ErrorAction SilentlyContinue)) -or (Get-Date) -gt $deadline)
+  $result.updated = $version -like "$($versions.target)*"
   $result.relaunched = $running.Count -gt 0 -and $startupConfirmed -and -not (Get-Process -Id $initial.Id -ErrorAction SilentlyContinue)
   if (-not $result.updated -or -not $result.relaunched) { throw 'Update did not install and relaunch automatically' }
   if (-not $result.shutdownLockChecked) { throw 'Could not verify the app lock between shutdown and relaunch' }
-  @{ mainProcessIds = @($running.ProcessId); startupVersion = '2.3.2' } | ConvertTo-Json | Set-Content -LiteralPath 'C:\QuotaBarResults\relaunch.json' -Encoding utf8
+  $result.phase = 'verify-handoff'
+  Start-Sleep -Seconds 2
+  $stable = @(Get-CimInstance Win32_Process -Filter "Name = 'QuotaBar.exe'" | Where-Object {
+    $_.ExecutablePath -eq $exe -and $_.CommandLine -and $_.CommandLine -notmatch '--type='
+  })
+  if ($running.Count -ne 1 -or $stable.Count -ne 1 -or $stable[0].ProcessId -ne $running[0].ProcessId) { throw 'Expected one stable main process' }
+  $result.singleInstance = $true
+  $afterStartup = @(Get-QuotaBarStartupEntry)
+  if ($afterStartup.Count -ne 1 -or $beforeStartup[0] -ne $afterStartup[0]) { throw 'Startup registration changed' }
+  $result.startupRetained = $true
+  $lockDeadline = (Get-Date).AddSeconds(15)
+  while ((Test-Path -LiteralPath $appLock) -and (Get-Date) -lt $lockDeadline) { Start-Sleep -Milliseconds 100 }
+  if (Test-Path -LiteralPath $appLock) { throw 'Application lock remained after relaunch' }
+  $result.lockCleared = $true
+  @{ mainProcessIds = @($running.ProcessId); startupVersion = $versions.target } | ConvertTo-Json | Set-Content -LiteralPath 'C:\QuotaBarResults\relaunch.json' -Encoding utf8
   # Reopen with CDP only after observing the updater's own automatic relaunch.
   Get-Process -Name QuotaBar -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   $stopDeadline = (Get-Date).AddSeconds(30)

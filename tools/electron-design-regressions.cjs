@@ -89,9 +89,75 @@ async function planner(page, output, electron) {
   assert.match(accounts, /OpenRouter/);
   assert.match(accounts, /DeepSeek/);
   await page.locator('#linked-accounts').evaluate(el => el.scrollIntoView({ block: 'center' }));
+  assert.match(accounts, /Last success/);
+  const buttons = page.locator('#linked-readings [data-refresh-account]');
+  assert.equal(await buttons.count(), 3);
+  await buttons.first().click();
+  await page.waitForFunction(() => document.getElementById('linked-readings').textContent.includes('Stale'));
+  assert.equal(await page.locator('#linked-readings .linked-ok').count(), 2);
+  assert.match(await page.textContent('#linked-readings'), /5h 10.0% used/);
   await capture(page, output, 'additional-accounts');
   await electron.evaluate(() => global.smokePlanner(false));
   await page.waitForFunction(() => !document.querySelector('[data-plan-provider="codex"]'));
+}
+
+async function layout(page, output, electron) {
+  await page.click('#tab-live');
+  await page.click('#live-customize');
+  await page.waitForSelector('#live-layout-dialog[open]');
+  await capture(page, output, 'live-customize');
+  await page.uncheck('#layout-costs');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.isVisible('#content .b-cost >> nth=0'), true);
+  await page.click('#live-customize');
+  await page.uncheck('#layout-costs');
+  for (const key of ['accounts', 'advisor', 'agents', 'stats']) await page.uncheck('[data-panel="' + key + '"]');
+  await page.click('#layout-save');
+  await page.waitForFunction(async () => (await QB.ipc.invoke('settings:get')).liveLayout.hidden.length === 4);
+  for (const selector of ['#linked-accounts', '#workload-planner', '#agent-monitor', '#right-panel', '#content .b-cost']) {
+    assert.equal(await page.locator(selector).first().isVisible(), false, selector);
+  }
+  assert.equal(await page.locator('[data-provider-card]:visible').count(), 2);
+  assert.equal(await page.isVisible('#live-notices'), true);
+  const inactive = await page.evaluate(async () => {
+    const calls = [];
+    const old = QB.ipc;
+    try {
+      QB.ipc = { ...old, invoke: async channel => { calls.push(channel); return []; } };
+      await QB.refreshAgents();
+      await QB.refreshAccounts();
+      QB.refreshLiveStats();
+      return calls;
+    } finally { QB.ipc = old; }
+  });
+  assert.deepEqual(inactive, []);
+  await capture(page, output, 'live-limits-only');
+  await page.click('#live-customize');
+  await page.click('#layout-all');
+  await page.click('#layout-save');
+  await page.waitForSelector('#linked-readings .linked-ok');
+  for (const key of ['accounts', 'advisor', 'stats']) {
+    await page.click('[data-fold="' + key + '"]');
+  }
+  if (await page.getAttribute('#agent-monitor', 'open') !== null) await page.click('#agent-monitor summary');
+  await page.waitForFunction(async () => (await QB.ipc.invoke('settings:get')).liveLayout.collapsed.length === 4);
+  await page.reload();
+  await page.waitForSelector('#live-customize:enabled');
+  await page.waitForFunction(() => document.getElementById('agent-summary').textContent.includes('30m'));
+  for (const selector of ['#accounts-body', '#advisor-body', '#agent-list', '#stats-body .qs-grid']) {
+    assert.equal(await page.isVisible(selector), false, selector);
+  }
+  assert.equal(await page.locator('#agent-list *').count(), 0);
+  assert.equal(await page.locator('#linked-readings *').count(), 0);
+  await capture(page, output, 'live-folded');
+  for (const key of ['accounts', 'advisor', 'stats']) await page.click('[data-fold="' + key + '"]');
+  await page.waitForSelector('#linked-readings .linked-ok');
+  await page.waitForSelector('#stats-body .qs-grid');
+  await page.waitForFunction(async () => (await QB.ipc.invoke('settings:get')).liveLayout.collapsed.length === 1);
+  await electron.evaluate(() => global.smokeController.hide());
+  await page.waitForFunction(() => QB.windowVisible === false, null, { polling: 100 });
+  await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
+  await page.waitForSelector('#linked-readings .linked-ok');
 }
 
 async function analysis(page, output, electron) {
@@ -188,6 +254,13 @@ async function analysis(page, output, electron) {
   assert.match(csv, /"Session 1"/);
   assert.doesNotMatch(csv, /private-alpha|private-beta|synthetic-/);
   assert.equal(new Set(csv.match(/Project \d+/g)).size, 1);
+  await electron.evaluate(() => global.smokeExport('json', 1));
+  await page.selectOption('#hr-export', 'json');
+  await page.waitForFunction(() => document.getElementById('hr-export-status').textContent.includes('JSON report saved'));
+  const named = await electron.evaluate(() => global.smokeExportContent());
+  assert.match(named, /private-alpha|private-beta/);
+  assert.doesNotMatch(named, /synthetic-/);
+  assert.equal(await page.evaluate(async () => (await QB.ipc.invoke('settings:get')).anonymizeAccounts), true);
   await page.click('#hr-clear-project');
   await page.waitForSelector('#hr-day .hr-project');
   await select(page, 'history', 'table');
@@ -363,7 +436,7 @@ async function portable(electron, page, output) {
 }
 
 exports.dashboard = async (electron, page, output) => {
-  for (const test of [live, analysis, alerts, plans, planner]) {
+  for (const test of [live, analysis, alerts, plans, planner, layout]) {
     await test(page, output, electron);
     process.stdout.write(`Design flow verified: ${test.name}\n`);
   }
@@ -373,6 +446,10 @@ exports.dashboard = async (electron, page, output) => {
 };
 
 exports.compact = async page => {
+  await page.click('#live-customize');
+  await page.waitForSelector('#live-layout-dialog[open]');
+  assert.equal(await page.locator('#live-layout-dialog').evaluate(el => el.scrollWidth > el.clientWidth), false);
+  await page.click('#layout-cancel');
   if (await page.getAttribute('#insights-toggle', 'aria-expanded') === 'false') await page.click('#insights-toggle');
   await page.click('#ins-sparkline');
   await page.waitForSelector('#window-pill-grid');

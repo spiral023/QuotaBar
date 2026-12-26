@@ -5,6 +5,7 @@ const http = require('node:http');
 const { createHash } = require('node:crypto');
 const results = 'C:\\QuotaBarResults';
 const feed = 'C:\\QuotaBarBuilds\\new';
+const { baseline: originalVersion, target: updatedVersion } = require('C:\\QuotaBarBuilds\\versions.json');
 const home = path.join(process.env.USERPROFILE, '.quotabar-win');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -119,7 +120,7 @@ async function startFeed(requests, corrupt) {
     await until(() => cdp.evaluate("Boolean(document.querySelector('#sys-update-check'))"));
     await cdp.evaluate("document.querySelector('#system-content [data-section=updates]')?.click()");
     if (process.argv.includes('--verify')) {
-      assert.equal((await state()).currentVersion, '2.3.2');
+      assert.equal((await state()).currentVersion, updatedVersion);
       await until(() => cdp.evaluate("window.QB.ipc.invoke('system:get').then(report => report.app.portableDataReady)"));
       const settings = JSON.parse((await fs.readFile(path.join(home, 'settings.json'), 'utf8')).replace(/^\uFEFF/, ''));
       assert.equal(settings.minModelTokenSharePct, 7);
@@ -130,9 +131,9 @@ async function startFeed(requests, corrupt) {
       await cdp.evaluate("document.querySelector('#sys-update-check').click()");
       await until(async () => requests.some(request => request.file.endsWith('.yml')) && (await state()).status === 'idle');
       await screenshot('updated-system.png');
-      await fs.writeFile(path.join(results, 'verified.json'), JSON.stringify({ currentVersion: '2.3.2', noNewerUpdate: true, settingsRetained: true, usageRetained: true }));
+      await fs.writeFile(path.join(results, 'verified.json'), JSON.stringify({ currentVersion: updatedVersion, noNewerUpdate: true, settingsRetained: true, usageRetained: true }));
     } else {
-      assert.equal((await state()).currentVersion, '2.3.1');
+      assert.equal((await state()).currentVersion, originalVersion);
       await until(() => cdp.evaluate("window.QB.ipc.invoke('system:get').then(report => report.app.portableDataReady)"));
       // Startup may canonicalize JSONL before any update. Compare against that
       // settled baseline and independently verify the seeded event's values.
@@ -155,7 +156,7 @@ async function startFeed(requests, corrupt) {
       // The live panel must expose Install without navigation or a renderer reload.
       await until(() => cdp.evaluate("Boolean(document.querySelector('#sys-update-install'))"));
       await screenshot('ready-to-install.png');
-      await fs.writeFile(path.join(results, 'download.json'), JSON.stringify({ checksumRejected: true, readyVersion: '2.3.2', downloadedFromLocalFeed: requests.some(request => request.file.endsWith('.exe') && !request.corrupt), requests }, null, 2));
+      await fs.writeFile(path.join(results, 'download.json'), JSON.stringify({ checksumRejected: true, readyVersion: updatedVersion, downloadedFromLocalFeed: requests.some(request => request.file.endsWith('.exe') && !request.corrupt), requests }, null, 2));
       // This actual UI button invokes the production quitAndInstall handler.
       await cdp.evaluate("document.querySelector('#sys-update-install').click()");
       await sleep(3000);

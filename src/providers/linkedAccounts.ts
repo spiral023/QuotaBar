@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { isClaudeTokenExpired, loadClaudeCredentials, readClaudeCredentialsFile } from "../auth/claudeAuth";
 import { readCodexCandidates, selectCodexCredentials } from "../auth/codexAuth";
 import { getClaudeCredentialPaths } from "../config/paths";
@@ -10,6 +11,9 @@ import type { UsageSnapshot } from "./types";
 
 type Family = "claude" | "codex" | "openrouter" | "deepseek";
 export interface AccountReading {
+  id?: string;
+  measuredAt?: number;
+  retryAt?: number;
   provider: Family;
   label: string;
   status: "ok" | "unavailable" | "expired" | "missing" | "limited";
@@ -49,10 +53,9 @@ export function balanceMetrics(provider: "openrouter" | "deepseek", input: unkno
   return metrics;
 }
 
-async function balance(provider: "openrouter" | "deepseek", signal: AbortSignal): Promise<AccountReading> {
+async function balance(provider: "openrouter" | "deepseek", key: string, signal: AbortSignal): Promise<AccountReading> {
   const router = provider === "openrouter";
   const label = router ? "OpenRouter" : "DeepSeek";
-  const key = process.env[router ? "OPENROUTER_API_KEY" : "DEEPSEEK_API_KEY"]?.trim();
   if (!key) return { provider, label, status: "missing", metrics: [] };
   const response = await httpFetch(router ? "https://openrouter.ai/api/v1/key" : "https://api.deepseek.com/user/balance", {
     method: "GET", signal, cache: "no-store", redirect: "error", credentials: "omit",
@@ -67,12 +70,49 @@ function accountKey(identity: UsageSnapshot["identity"]): string | undefined {
   return identity?.accountId || identity?.email?.toLowerCase();
 }
 
-/** Keep secondary quotas separate from primary forecasts, notifications and history. */
-async function secondary(provider: "claude" | "codex", settings: Settings, primary: UsageSnapshot | undefined,
-  signal: AbortSignal, onLimit: (error: RateLimitError) => void): Promise<AccountReading[]> {
-  const jobs: Array<() => Promise<UsageSnapshot>> = [];
+interface Job {
+  key: string;
+  provider: Family;
+  run(signal: AbortSignal): Promise<Measurement>;
+}
+
+interface Measurement {
+  status: AccountReading["status"];
+  metrics: string[];
+  identity?: UsageSnapshot["identity"];
+}
+
+interface Entry {
+  id: string;
+  pending?: Promise<void>;
+  value?: Measurement;
+  measuredAt?: number;
+  retryAt?: number;
+  nextPollAt: number;
+}
+
+// Keep identifiers in the main process. The renderer only receives a random handle.
+function cacheKey(provider: Family, secret: string): string {
+  return provider + ":" + createHash("sha256").update(secret).digest("hex");
+}
+
+function quotaJob(provider: "claude" | "codex", key: string, expired: boolean,
+  fetch: (signal: AbortSignal) => Promise<UsageSnapshot>): Job {
+  return { provider, key, async run(signal) {
+    if (expired) return { status: "expired", metrics: [] };
+    const snap = await fetch(signal);
+    const metrics = snap.windows.flatMap(w => {
+      if ((w.name !== "weekly" && w.name !== "fiveHour") || !Number.isFinite(w.usedPercent)) return [];
+      return [`${w.name === "weekly" ? "Week" : "5h"} ${w.usedPercent!.toFixed(1)}% used`];
+    });
+    const status = snap.status === "not_authenticated" ? "expired" : metrics.length ? "ok" : "unavailable";
+    return { status, metrics, identity: snap.identity };
+  } };
+}
+
+async function secondary(provider: "claude" | "codex", settings: Settings, known: Set<string>): Promise<Job[]> {
+  const jobs: Job[] = [];
   const seen = new Set<string>();
-  const known = new Set([accountKey(primary?.identity)].filter((id): id is string => !!id));
   if (provider === "codex") {
     const candidates = await readCodexCandidates(settings);
     const selected = selectCodexCredentials(candidates);
@@ -89,9 +129,9 @@ async function secondary(provider: "claude" | "codex", settings: Settings, prima
       if (seen.has(credentials.accessToken) || (id && queued.has(id))) continue;
       seen.add(credentials.accessToken);
       if (id) queued.add(id);
-      jobs.push(() => credentials.expiresAt !== undefined && credentials.expiresAt <= Date.now()
-        ? Promise.resolve({ provider, status: "not_authenticated", updatedAt: new Date().toISOString(), windows: [] })
-        : readCodexAccount(credentials, signal));
+      jobs.push(quotaJob(provider, cacheKey(provider, JSON.stringify([credentials.accountId, credentials.accessToken])),
+        credentials.expiresAt !== undefined && credentials.expiresAt <= Date.now(), signal => readCodexAccount(credentials, signal)));
+      if (jobs.length === 4) break;
     }
   } else {
     const first = await loadClaudeCredentials(settings);
@@ -101,67 +141,113 @@ async function secondary(provider: "claude" | "codex", settings: Settings, prima
       const credentials = await readClaudeCredentialsFile(file).catch(() => null);
       if (!credentials || seen.has(credentials.accessToken)) continue;
       seen.add(credentials.accessToken);
-      jobs.push(() => isClaudeTokenExpired(credentials, 0)
-        ? Promise.resolve({ provider, status: "not_authenticated", updatedAt: new Date().toISOString(), windows: [] })
-        : readClaudeAccount(credentials, signal));
+      jobs.push(quotaJob(provider, cacheKey(provider, credentials.accessToken),
+        isClaudeTokenExpired(credentials, 0), signal => readClaudeAccount(credentials, signal)));
+      if (jobs.length === 4) break;
     }
   }
-  const results: AccountReading[] = [];
-  const name = provider === "claude" ? "Claude" : "Codex";
-  for (const run of jobs.slice(0, 4)) {
-    const label = `${name} · Account ${results.length + 2}`;
-    try {
-      const snap = await run();
-      const id = accountKey(snap.identity);
-      if (id && known.has(id)) continue;
-      if (id) known.add(id);
-      const metrics = snap.windows.flatMap(w => {
-        if ((w.name !== "weekly" && w.name !== "fiveHour") || !Number.isFinite(w.usedPercent)) return [];
-        return [`${w.name === "weekly" ? "Week" : "5h"} ${w.usedPercent!.toFixed(1)}% used`];
-      });
-      const email = settings.anonymizeAccounts === false && snap.identity?.email;
-      results.push({ provider, label: email ? `${name} · ${email}` : label,
-        status: snap.status === "not_authenticated" ? "expired" : metrics.length ? "ok" : "unavailable", metrics });
-    } catch (error) {
-      if (error instanceof RateLimitError) {
-        onLimit(error);
-        results.push({ provider, label, status: "limited", metrics: [] });
-        break;
-      }
-      results.push({ provider, label, status: "unavailable", metrics: [] });
-      if (signal.aborted) break;
-    }
-  }
-  return results;
+  return jobs;
 }
 
-export class LinkedAccounts {
-  private cache?: { key: string; until: number; pending: Promise<AccountReading[]> };
-  private readonly backoff = new Map<Family, number>();
+const names = { claude: "Claude", codex: "Codex", openrouter: "OpenRouter", deepseek: "DeepSeek" };
 
-  read(settings: Settings, snapshots: UsageSnapshot[]): Promise<AccountReading[]> {
-    const key = JSON.stringify([settings.additionalAccounts, settings.openRouterEnabled, settings.deepSeekEnabled,
-      settings.anonymizeAccounts, settings.claudeRoots, settings.codexHomes, snapshots.map(s => accountKey(s.identity))]);
-    if (this.cache?.key === key && this.cache.until > Date.now()) return this.cache.pending;
+export class LinkedAccounts {
+  private readonly cache = new Map<string, Entry>();
+  private generation = 0;
+  private readonly stop = new AbortController();
+
+  shutdown(): void {
+    this.stop.abort();
+    this.cache.clear();
+  }
+
+  private async measure(entry: Entry, job: Job, timeoutMs: number): Promise<void> {
+    let value: Measurement;
+    entry.retryAt = undefined;
+    try {
+      const timeout = AbortSignal.timeout(Math.min(12000, timeoutMs));
+      value = await job.run(AbortSignal.any([timeout, this.stop.signal]));
+    } catch (error) {
+      if (error instanceof RateLimitError) entry.retryAt = Date.now() + error.retryAfterMs;
+      value = { status: entry.retryAt ? "limited" : "unavailable", metrics: [] };
+    }
+    if (this.stop.signal.aborted) return;
+    const now = Date.now();
+    entry.nextPollAt = entry.retryAt ?? now + 60000;
+    if (value.status === "ok") {
+      entry.value = value;
+      entry.measuredAt = now;
+    } else if (value.status === "expired" || value.status === "missing") {
+      entry.value = { status: value.status, metrics: [] };
+      entry.measuredAt = undefined;
+    } else {
+      entry.value = { ...entry.value, status: value.status, metrics: entry.value?.metrics ?? [] };
+    }
+  }
+
+  private async readOne(job: Job, settings: Settings, refresh?: string): Promise<Entry | undefined> {
+    let entry = this.cache.get(job.key);
+    if (!entry) {
+      if (refresh) return;
+      entry = { id: randomUUID(), nextPollAt: 0 };
+      this.cache.set(job.key, entry);
+    }
+    const now = Date.now();
+    const requested = refresh ? refresh === entry.id : now >= entry.nextPollAt;
+    if (requested && !entry.pending && now >= (entry.retryAt ?? 0)) {
+      const current = entry;
+      entry.pending = this.measure(entry, job, settings.providerTimeoutMs)
+        .finally(() => { current.pending = undefined; });
+    }
+    if (!refresh || refresh === entry.id) await entry.pending;
+    return entry;
+  }
+
+  async read(settings: Settings, snapshots: UsageSnapshot[], refresh?: string): Promise<AccountReading[]> {
+    if (this.stop.signal.aborted) return [];
+    const generation = ++this.generation;
     const providers: Family[] = [];
     if (settings.additionalAccounts) providers.push("claude", "codex");
     if (settings.openRouterEnabled) providers.push("openrouter");
     if (settings.deepSeekEnabled) providers.push("deepseek");
-    const pending = Promise.all(providers.map(async (provider): Promise<AccountReading[]> => {
-      const label = { claude: "Claude", codex: "Codex", openrouter: "OpenRouter", deepseek: "DeepSeek" }[provider];
-      if ((this.backoff.get(provider) ?? 0) > Date.now()) return [{ provider, label, status: "limited", metrics: [] }];
-      const signal = AbortSignal.timeout(Math.min(12000, settings.providerTimeoutMs));
+    const active = new Set<string>();
+    const groups = await Promise.all(providers.map(async (provider): Promise<AccountReading[]> => {
+      const name = names[provider];
+      const primary = accountKey(snapshots.find(s => s.provider === provider)?.identity);
+      const known = new Set(primary ? [primary] : []);
+      let jobs: Job[];
       try {
-        if (provider === "openrouter" || provider === "deepseek") return [await balance(provider, signal)];
-        return await secondary(provider, settings, snapshots.find(s => s.provider === provider), signal,
-          error => this.backoff.set(provider, Date.now() + error.retryAfterMs));
-      } catch (error) {
-        const limited = error instanceof RateLimitError;
-        if (limited) this.backoff.set(provider, Date.now() + error.retryAfterMs);
-        return [{ provider, label, status: limited ? "limited" : "unavailable", metrics: [] }];
+        if (provider === "openrouter" || provider === "deepseek") {
+          const key = process.env[provider === "openrouter" ? "OPENROUTER_API_KEY" : "DEEPSEEK_API_KEY"]?.trim() ?? "";
+          jobs = [{ provider, key: cacheKey(provider, key), run: signal => balance(provider, key, signal) }];
+        } else {
+          jobs = await secondary(provider, settings, known);
+        }
+      } catch {
+        return [{ provider, label: name, status: "unavailable", metrics: [] }];
       }
-    })).then(results => results.flat());
-    this.cache = { key, until: Date.now() + 60000, pending };
-    return pending;
+      if (this.stop.signal.aborted) return [];
+      const entries = await Promise.all(jobs.map(job => {
+        active.add(job.key);
+        return this.readOne(job, settings, refresh);
+      }));
+      const rows: AccountReading[] = [];
+      for (const entry of entries) {
+        if (!entry?.value) continue;
+        const { status, metrics, identity } = entry.value;
+        const id = accountKey(identity);
+        if (id && known.has(id)) continue;
+        if (id) known.add(id);
+        const account = settings.anonymizeAccounts === false && identity?.email || `Account ${rows.length + 2}`;
+        const label = provider === "claude" || provider === "codex" ? `${name} · ${account}` : name;
+        rows.push({ provider, label, status, metrics, id: entry.id, measuredAt: entry.measuredAt, retryAt: entry.retryAt });
+      }
+      return rows;
+    }));
+    if (this.stop.signal.aborted) return [];
+    if (generation === this.generation) {
+      for (const key of this.cache.keys()) if (!active.has(key)) this.cache.delete(key);
+    }
+    return groups.flat();
   }
 }

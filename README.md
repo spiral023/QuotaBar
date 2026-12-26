@@ -143,7 +143,9 @@ Open **Settings → Additional accounts** to opt in. Each switch starts off and 
 - **OpenRouter key usage** reads [usage and remaining limits for the current key](https://openrouter.ai/docs/api_reference/limits) using `OPENROUTER_API_KEY`. A key limit can differ from the account balance.
 - **DeepSeek balance** reads the [available balance](https://api-docs.deepseek.com/api/get-user-balance/) using `DEEPSEEK_API_KEY`. The provider supplies the currency.
 
-Set optional keys in the app's environment and restart QuotaBar after changing them. These checks are read-only and run while Live is visible. The tray, quota alerts and forecasts use the primary logins. History combines Claude and Codex logs across roots because events cannot reliably be assigned to accounts.
+Choose **Refresh** next to one login to check it separately. Each login has its own request timeout and rate-limit cooldown. **Last success** shows when QuotaBar last received a reading. After a temporary failure, **Stale** marks the previous values until a new reading succeeds. An expired CLI login clears its previous reading. These readings are held in memory only. If a provider asks you to wait, the row shows when you can retry.
+
+Set optional keys in the app's environment and restart QuotaBar after changing them. These checks are read-only and run while Live and the expanded Additional accounts section are visible. The tray, quota alerts and forecasts use the primary logins. History combines Claude and Codex logs across roots because events cannot reliably be assigned to accounts.
 
 ## Supported Clients
 
@@ -226,6 +228,7 @@ Portable export archives are portable across Windows accounts. On import, saved 
 Click the tray icon to open the menu. Use the arrow keys to select an action, Enter to run it and Escape to close the menu. Choose **Open dashboard** for the main window. The top bar lets you refresh, pin the window or switch between dashboard and compact mode.
 
 - **Live** shows the quota windows each provider reports. Select a provider's arrow for forecasts, reset times and window budgets where available. Drag a provider card or focus it and use Alt with an arrow key to change the order.
+- Select **Customize** on **Live** to hide costs and ROI on the provider cards, additional accounts, the workload advisor, the agent monitor or Quick stats and top models. Choose **Apply** to save. **Show all** restores visibility. Primary limits and quota warnings stay visible. Use each section's arrow to collapse it while keeping its header. QuotaBar remembers these choices across restarts. Compact Insights keeps its own Quick stats expansion state.
 - **Workload advisor** compares the remaining weekly quota with your personal daily budget. Open **Daily budget** to set a weekly reserve and weekend weight. Suggestions identify a possible shortfall, parallel sessions or concentrated model spending. All recommendations run locally. You choose whether to act on them.
 - **Saved resets** shows the inventory and next expiry when the provider supplies it. Hover over the row or focus it for the full list. Tracking is enabled by default and can be disabled in Settings. It requests optional account data at refresh time and never redeems a reset.
 - **Live agent monitor** lists Claude Code and Codex sessions with recorded activity in the last 30 minutes. Expand it to see the last model and project, time since the last event, token rate, total tokens and estimated API cost. Activity can lag behind the provider logs.
@@ -257,7 +260,7 @@ Weekly buckets start on Monday.
 
 In **History**, choose **Export → CSV** or **JSON** and pick the destination in the save dialog. Chart and Table export recorded periods at the selected resolution. Projects exports a row per project and provider. Sessions exports the selected day. The provider, date and project filters apply. Empty chart gaps are omitted.
 
-The report includes token counts, models, known USD costs and a `partialPricing` flag. JSON also includes totals. Sessions have numbered labels. Enable account anonymization before exporting to hide project names. Review the file before sharing it.
+The report includes token counts, models, known USD costs and a `partialPricing` flag. JSON also includes totals. Sessions have numbered labels. When the file contains projects, **Anonymized export** is the default. Choose **Include project names** to use folder names for that file only. This choice is independent of **Settings → Anonymize email addresses and project names** and resets for the next export. Unfiltered period reports omit project names and skip the prompt. Review the file before sharing it.
 
 ## Terminal status
 

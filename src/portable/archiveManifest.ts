@@ -336,6 +336,7 @@ export function sanitizeImportedSettings(imported: unknown, _targetHome: string)
     costWindow: normalized.costWindow,
     viewMode: normalized.viewMode,
     insightsPanelOpen: normalized.insightsPanelOpen,
+    liveLayout: normalized.liveLayout,
     pinned: normalized.pinned,
     minModelTokenSharePct: normalized.minModelTokenSharePct,
     debugLog: { enabled: normalized.debugLog.enabled },

@@ -124,6 +124,11 @@
     Object.assign(state, patch);
     const panel = document.getElementById('workload-planner');
     if (!panel) return;
+    panel.hidden = !QB.liveLayout.shown('advisor');
+    if (!QB.liveLayout.expanded('advisor')) {
+      document.getElementById('planner-advice').textContent = '';
+      return;
+    }
     const now = Date.now();
     const providers = (state.snapshots || []).filter(s => ['claude', 'codex'].includes(s.provider))
       .map(s => providerState(s, QB.settings || {}, now)).filter(Boolean);

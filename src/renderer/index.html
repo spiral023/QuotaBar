@@ -155,26 +155,38 @@
 
   <!-- ── Dashboard View ─────────────────────────────────── -->
   <div class="view" id="view-dashboard">
-    <div id="live-head" class="view-head"><h1>Usage limits</h1></div>
+    <div class="live-toolbar">
+      <div id="live-head" class="view-head"><h1>Usage limits</h1></div>
+      <button class="qb-btn" id="live-customize" aria-haspopup="dialog" aria-controls="live-layout-dialog" disabled>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M1 4h3m4 0h7M1 12h7m4 0h3"/><circle cx="6" cy="4" r="2"/><circle cx="10" cy="12" r="2"/>
+        </svg>Customize
+      </button>
+    </div>
+    <p id="layout-error" role="alert" class="qb-notice error" hidden>Could not save your layout. Your previous choices were restored.</p>
     <div class="content" id="content">
       <div class="empty"><div class="spinner"></div><span>Loading…</span></div>
     </div>
     <div id="live-notices" class="qb-pair"></div>
     <section class="qb-panel" id="linked-accounts" hidden>
       <div class="qb-row">
-        <strong>Additional accounts</strong>
+        <button data-fold="accounts" aria-controls="accounts-body" aria-expanded="true"><strong>Additional accounts</strong><i class="qb-chevron down"></i></button>
         <button class="qb-link" id="linked-roots">Data roots<i class="qb-chevron"></i></button>
       </div>
+      <div id="accounts-body">
       <div id="linked-readings" aria-live="polite"></div>
       <p class="muted">Live readings only · Claude and Codex history combines all roots.</p>
+      </div>
     </section>
     <section class="qb-panel" id="workload-planner" hidden>
       <div class="qb-row planner-head">
-        <strong>Workload advisor</strong>
+        <button data-fold="advisor" aria-controls="advisor-body" aria-expanded="true"><strong>Workload advisor</strong><i class="qb-chevron down"></i></button>
         <button class="qb-link" id="planner-settings">Daily budget<i class="qb-chevron"></i></button>
       </div>
-      <div id="planner-budgets"></div>
-      <div id="planner-advice"></div>
+      <div id="advisor-body">
+        <div id="planner-budgets"></div>
+        <div id="planner-advice"></div>
+      </div>
     </section>
     <details id="agent-monitor" class="qb-panel">
       <summary class="qb-row"><strong>Live agent monitor</strong><span id="agent-summary" class="muted">Checking activity…</span><i class="qb-chevron down"></i></summary>
@@ -202,13 +214,14 @@
     </section>
     <div id="right-panel">
       <div class="stats-head qb-row">
-        <h2>Quick stats</h2>
+        <h2><span class="compact-stats-title">Quick stats</span><button data-fold="stats" aria-controls="stats-body" aria-expanded="true">Quick stats<i class="qb-chevron down"></i></button></h2>
         <div class="qb-segment" id="window-pill-grid" role="group" aria-label="Cost window">
           <button class="pill" data-win="7d">7 days</button>
           <button class="pill active" data-win="30d">30 days</button>
           <button class="pill" data-win="all">All time</button>
         </div>
       </div>
+      <div id="stats-body">
       <div class="qb-panel rp-section">
         <div class="qs-grid" id="qs-grid">
           <div class="qs-tile"><div class="qs-tile-lbl"><span id="qs-api-cost-lbl">API equivalent</span><i id="qs-api-cost-tip" class="info-icon" tabindex="0" data-tip="Projected API cost for the selected window.">i</i></div><div class="qs-tile-val" id="qs-api-cost">—</div></div>
@@ -224,6 +237,7 @@
           <thead class="sr-only"><tr><th>Model</th><th>Cost</th><th>%</th></tr></thead>
           <tbody id="top-models-body"><tr><td colspan="3">Loading…</td></tr></tbody>
         </table>
+      </div>
       </div>
     </div>
   </div>
@@ -286,7 +300,7 @@
           <p>Interval changes take effect after restart.</p>
           <h2>Options</h2>
           <label class="s-row">Pricing offline mode<input type="checkbox" class="qb-switch" id="tog-offline"></label>
-          <label class="s-row">Anonymize email addresses<input type="checkbox" class="qb-switch" id="tog-anonymize"></label>
+          <label class="s-row">Anonymize email addresses and project names<input type="checkbox" class="qb-switch" id="tog-anonymize"></label>
           <h2 id="budget-settings">Daily budget</h2>
           <label class="s-row">Weekly reserve
             <span class="qb-field"><input type="number" id="inp-reserve" min="0" max="100" step="any" required>%</span>
@@ -352,6 +366,24 @@
 
   <div class="refresh-fuse"><div class="refresh-fuse-fill" id="refresh-fuse-fill"></div></div>
 
+  <dialog class="qb-dialog" id="live-layout-dialog" aria-labelledby="live-layout-title">
+    <div class="qb-row">
+      <h2 id="live-layout-title">Customize Live</h2>
+      <button id="layout-dismiss" class="dialog-close" aria-label="Close">×</button>
+    </div>
+    <p class="muted">Usage limits and warnings always stay visible.</p>
+    <label class="qb-row filter-option">Costs and ROI on provider cards<input id="layout-costs" type="checkbox" class="qb-switch"></label>
+    <label class="qb-row filter-option"><span>Additional accounts<small class="muted">Requires a connection in Settings</small></span><input data-panel="accounts" type="checkbox" class="qb-switch"></label>
+    <label class="qb-row filter-option">Workload advisor<input data-panel="advisor" type="checkbox" class="qb-switch"></label>
+    <label class="qb-row filter-option">Live agent monitor<input data-panel="agents" type="checkbox" class="qb-switch"></label>
+    <label class="qb-row filter-option">Quick stats and top models<input data-panel="stats" type="checkbox" class="qb-switch"></label>
+    <div class="qb-row dialog-actions">
+      <button class="qb-link" id="layout-all">Show all</button>
+      <button class="qb-btn" id="layout-cancel">Cancel</button>
+      <button class="qb-btn primary" id="layout-save">Apply</button>
+    </div>
+  </dialog>
+  <script src="tabs/live-layout.js"></script>
   <script src="app-shell.js"></script>
 </body>
 </html>

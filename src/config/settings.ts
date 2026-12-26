@@ -127,6 +127,27 @@ export const defaultNotificationSettings: NotificationSettings = {
 
 // ── Main settings ────────────────────────────────────────────────────────────
 
+export type LivePanel = "accounts" | "advisor" | "agents" | "stats";
+export interface LiveLayout {
+  hidden: LivePanel[];
+  collapsed: LivePanel[];
+  showCosts: boolean;
+  compactStatsOpen: boolean;
+}
+
+const panels: LivePanel[] = ["accounts", "advisor", "agents", "stats"];
+
+export function normalizeLiveLayout(value?: Partial<LiveLayout> | null): LiveLayout {
+  const panelList = (raw: unknown, fallback: LivePanel[]) =>
+    Array.isArray(raw) ? panels.filter(key => raw.includes(key)) : fallback;
+  return {
+    hidden: panelList(value?.hidden, []),
+    collapsed: panelList(value?.collapsed, ["agents"]),
+    showCosts: value?.showCosts !== false,
+    compactStatsOpen: value?.compactStatsOpen === true,
+  };
+}
+
 export interface Settings {
   additionalAccounts: boolean;
   openRouterEnabled: boolean;
@@ -145,6 +166,7 @@ export interface Settings {
   costWindow: CostWindow;
   viewMode: ViewMode;
   insightsPanelOpen: boolean;
+  liveLayout: LiveLayout;
   pinned: boolean;
   /**
    * Mindest-Token-Anteil (0–100 %), den ein Modell im aktuellen Fenster
@@ -176,6 +198,7 @@ export const defaultSettings: Settings = {
   costWindow: "30d",
   viewMode: "dashboard",
   insightsPanelOpen: false,
+  liveLayout: normalizeLiveLayout(),
   pinned: true,
   minModelTokenSharePct: 0,
   debugLog: { enabled: true },
@@ -382,6 +405,7 @@ export function normalizeSettings(settings: Settings): Settings {
     costWindow,
     viewMode,
     insightsPanelOpen: Boolean(settings.insightsPanelOpen),
+    liveLayout: normalizeLiveLayout(settings.liveLayout),
     pinned: settings.pinned !== false,
     minModelTokenSharePct: clampPct(settings.minModelTokenSharePct, defaultSettings.minModelTokenSharePct),
     debugLog: { enabled: settings.debugLog?.enabled !== false },

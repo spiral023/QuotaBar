@@ -18,9 +18,10 @@ const { openOnboardingWindow } = require('../dist/main/onboardingWindow');
 global.smokeOpenOnboarding = () => openOnboardingWindow([]);
 
 app.whenReady().then(async () => {
+  const benchmark = process.env.QB_LIVE_BENCH === '1';
   const { notifications } = defaultSettings;
   await saveSettings({
-    ...defaultSettings, pinned: true, anonymizeAccounts: true, pricingOfflineMode: true, proxy: { mode: 'off', url: '' },
+    ...defaultSettings, additionalAccounts: benchmark, openRouterEnabled: benchmark, deepSeekEnabled: benchmark, pinned: true, anonymizeAccounts: true, pricingOfflineMode: true, proxy: { mode: 'off', url: '' },
     notifications: {
       ...notifications,
       rules: {
@@ -37,7 +38,7 @@ app.whenReady().then(async () => {
   global.smokeUsageStore = store;
   await store.upsert(Array.from({ length: count }, (_, index) => ({
     schemaVersion: 1, id: String(index).padStart(64, '0'), provider: index % 2 ? 'codex' : 'claude',
-    occurredAt: new Date(now - index * spacing).toISOString(),
+    occurredAt: new Date(now - (benchmark && index < 600 ? index * 2000 : index * spacing)).toISOString(),
     projectName: index % 4 < 2 ? 'private-alpha' : 'private-beta',
     model: index === 1 ? 'fixture-unpriced' : index % 2 ? 'gpt-6.3-astra' : 'claude-sonnet-5-5', sessionKey: `synthetic-${Math.floor(index / 6)}`,
     source: index % 2 ? 'codex-log' : 'claude-log', synthetic: false,
@@ -56,9 +57,19 @@ app.whenReady().then(async () => {
     }
   };
   await global.smokeSetState('ready');
-  // Native dialogs are deliberately cancelled; archive bytes and rollback are tested separately.
+  // Only test reports are saved, inside the disposable fixture.
+  let privacy;
+  dialog.showMessageBox = async options => {
+    if (options.title !== 'Export usage report' || options.defaultId !== 0 || options.cancelId !== 2
+      || options.buttons[0] !== 'Anonymized export' || options.buttons[1] !== 'Include project names') {
+      throw new Error('Unexpected privacy options');
+    }
+    const response = privacy ?? options.cancelId;
+    privacy = undefined;
+    return { response };
+  };
   let reportFile;
-  global.smokeExport = format => { reportFile = path.join(fixtureRoot, format === 'csv' ? 'test.csv' : 'test.json'); };
+  global.smokeExport = (format, choice = 0) => { privacy = choice; reportFile = path.join(fixtureRoot, format === 'csv' ? 'test.csv' : 'test.json'); };
   global.smokeExportContent = async () => {
     const data = await require('node:fs/promises').readFile(reportFile, 'utf8');
     reportFile = undefined;
@@ -68,12 +79,55 @@ app.whenReady().then(async () => {
     ? { canceled: false, filePath: reportFile } : { canceled: true, filePath: undefined };
   dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
   await initializeUpdater();
+  if (benchmark) {
+    // In-memory logins and counting transport. Block all other egress in this fixture.
+    global.bench = { requests: 0, agentReads: 0, agentCalls: 0, accountCalls: 0, partitionReads: 0 };
+    // Count actual file reads on this disposable main-process store, excluding metadata and stat calls.
+    const files = store.fileSystem;
+    store.fileSystem = Object.create(files, {
+      readFile: { value(file, ...args) {
+        if (path.dirname(file) === store.eventsDir() && /^\d{4}-\d{2}\.jsonl$/.test(path.basename(file))) {
+          global.bench.partitionReads++;
+        }
+        return files.readFile(file, ...args);
+      } },
+    });
+    const types = ['claude', 'codex'];
+    const quota = async () => {
+      global.bench.requests++;
+      return { status: 'ok', windows: [{ name: 'weekly', usedPercent: 51 }] };
+    };
+    for (const id of types) {
+      const provider = require('../dist/providers/' + id);
+      provider[id === 'codex' ? 'readCodexAccount' : 'readClaudeAccount'] = quota;
+    }
+    const ids = ['one', 'two', 'three', 'four', 'five'];
+    require('../dist/config/paths').getClaudeCredentialPaths = () => ids;
+    const claude = require('../dist/auth/claudeAuth');
+    claude.loadClaudeCredentials = async () => ({ sourcePath: ids[0], accessToken: ids[0] });
+    claude.readClaudeCredentialsFile = async id => ({ accessToken: id });
+    require('../dist/auth/codexAuth').readCodexCandidates = async () => ids.map(id => ({
+      credentials: { accountId: id, accessToken: id },
+    }));
+    process.env.DEEPSEEK_API_KEY = process.env.OPENROUTER_API_KEY = 'synthetic';
+    require('../dist/main/httpClient').httpFetch = async url => {
+      if (!['https://openrouter.ai/api/v1/key', 'https://api.deepseek.com/user/balance'].includes(url)) throw new Error('Offline fixture');
+      global.bench.requests++;
+      return Response.json({ data: { usage: 1 }, balance_infos: [{ currency: 'USD', total_balance: '2' }] });
+    };
+    const { TrayController } = require('../dist/main/tray');
+    global.benchTray = new TrayController([], { onRefresh() {} }, async () => {});
+    global.benchTray.getTray().removeAllListeners();
+  }
   global.smokeController = new DetailsWindowController(() => null, undefined, undefined, {
-    readAccounts: async settings => [
+    readAccounts: benchmark ? undefined : async (settings, _, refresh) => [
       ...(settings.additionalAccounts ? [{ provider: 'codex', label: 'Codex · Account 2', metrics: ['5h 10.0% used', 'Week 28.0% used'], status: 'ok' }] : []),
       ...(settings.openRouterEnabled ? [{ provider: 'openrouter', label: 'OpenRouter', metrics: ['Key limit left $25.00', 'Today $1.00'], status: 'ok' }] : []),
       ...(settings.deepSeekEnabled ? [{ provider: 'deepseek', label: 'DeepSeek', metrics: ['Balance USD 12.30'], status: 'ok' }] : []),
-    ],
+    ].map((row, i) => {
+      const id = '10000000-0000-4000-8000-00000000000' + i;
+      return { ...row, id, measuredAt: Date.now() - 60000, ...(refresh === id ? { status: 'unavailable' } : {}) };
+    }),
   });
   global.smokeController.setNotificationService({
     history: { getRecent: () => [{
@@ -95,6 +149,17 @@ app.whenReady().then(async () => {
     },
     windows: [{ name: 'fiveHour', usedPercent: 25, windowSeconds: 18000 }, { name: 'weekly', usedPercent: 40, windowSeconds: 604800 }],
   }));
+  if (benchmark) {
+    global.benchTray.setSnapshots(snapshots);
+    const monitor = global.smokeController.agentMonitor;
+    const snapshot = monitor.snapshot.bind(monitor);
+    monitor.snapshot = (...args) => { global.bench.agentCalls++; return snapshot(...args); };
+    const accounts = global.smokeController.linkedAccounts;
+    const fetch = accounts.read.bind(accounts);
+    accounts.read = (...args) => { global.bench.accountCalls++; return fetch(...args); };
+    const read = monitor.read.bind(monitor);
+    monitor.read = range => { global.bench.agentReads++; return read(range); };
+  }
   global.smokeController.notifyUpdate(snapshots);
   global.smokePlanner = enabled => {
     if (!enabled) return global.smokeController.notifyUpdate(snapshots);

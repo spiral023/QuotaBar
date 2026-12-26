@@ -383,6 +383,7 @@ if (!app.requestSingleInstanceLock()) {
       const drainShutdown = createShutdownDrain({
         stopRefresh: async () => {
           refreshLoop.shutdown();
+          detailsWindow.stopAccountRequests();
           disposePowerEvents();
           await Promise.allSettled(refreshWrites);
         },

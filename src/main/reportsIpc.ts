@@ -6,7 +6,7 @@ import type { Settings } from "../config/settings";
 import { getSharedUsageStore } from "../portable/usageStore";
 import { planChangePoints } from "../pricing/plan-cost";
 import { generateUsageReport, portableReadRange } from "../reports/reportService";
-import type { ReportRequest } from "../reports/types";
+import type { ReportRequest, ReportResult } from "../reports/types";
 import type { AgentMonitor } from "../usage/agentActivity";
 import { ProjectCatalog } from "../reports/projectCatalog";
 import { rendererReportMapper } from "../reports/rendererReport";
@@ -15,8 +15,10 @@ import { rendererIpc } from "./rendererSecurity";
 const PORTABLE_DATA_PREPARING = { portableDataPreparing: true } as const;
 
 /** Register report queries with the same readiness and sender guards as the dashboard. */
-export function registerReportIpc(isReady: () => Promise<boolean>, runtimeSettings: () => Promise<Settings>, monitor: AgentMonitor): void {
-
+export function registerReportIpc(
+  isReady: () => Promise<boolean>, runtimeSettings: () => Promise<Settings>, monitor: AgentMonitor,
+  projectReport: (query: ExportRequest) => Promise<ReportResult>,
+): void {
 
     const projects = new ProjectCatalog();
     rendererIpc.handle("agents:get", async () => {
@@ -26,7 +28,7 @@ export function registerReportIpc(isReady: () => Promise<boolean>, runtimeSettin
         name => projects.label(name, settings.anonymizeAccounts !== false));
     });
 
-    async function readReport(query: ReportRequest & { projectLabel?: string }) {
+    async function readReport(query: ReportRequest & { projectLabel?: string }, exportAnonymous?: boolean) {
       const { projectLabel, ...request } = query;
       const settings = await runtimeSettings();
       const anonymous = settings.anonymizeAccounts !== false;
@@ -34,7 +36,13 @@ export function registerReportIpc(isReady: () => Promise<boolean>, runtimeSettin
         await getSharedUsageStore().read(portableReadRange(request.since, request.until)), projectLabel, anonymous,
       );
       const report = await generateUsageReport({ ...request, source: "portable" }, { settings, usageEvents });
-      return { report: rendererReportMapper(anonymous, name => projects.label(name, anonymous))(report), settings };
+      // Resolve the filter in the dashboard's namespace before applying file privacy.
+      const hideNames = exportAnonymous ?? anonymous;
+      const label = (name?: string) => projects.label(name, hideNames);
+      return {
+        report: rendererReportMapper(hideNames, label)(report), settings,
+        exportProject: usageEvents?.length ? label(usageEvents[0].projectName) : undefined,
+      };
     }
 
     let exporting = false;
@@ -44,6 +52,18 @@ export function registerReportIpc(isReady: () => Promise<boolean>, runtimeSettin
       try {
         if (!await isReady()) return { status: "preparing" };
         const { format, view } = query;
+        let anonymous = true;
+        if (view !== "periods" || query.projectLabel) {
+          const choice = await dialog.showMessageBox({
+            type: "question", title: "Export usage report",
+            message: "How should project names appear in this file?",
+            detail: "Anonymized export replaces names with numbered labels. Including project names can reveal private work. This choice applies only to this file.",
+            buttons: ["Anonymized export", "Include project names", "Cancel"],
+            defaultId: 0, cancelId: 2, noLink: true,
+          });
+          if (choice.response !== 0 && choice.response !== 1) return { status: "cancelled" };
+          anonymous = choice.response === 0;
+        }
         const selected = await dialog.showSaveDialog({
           title: "Export usage report", defaultPath: `QuotaBar-${view}.${format}`,
           filters: [{ name: format.toUpperCase(), extensions: [format] }],
@@ -51,11 +71,13 @@ export function registerReportIpc(isReady: () => Promise<boolean>, runtimeSettin
         if (selected.canceled || !selected.filePath) return { status: "cancelled" };
         if (path.extname(selected.filePath).toLowerCase() !== "." + format) return { status: "failed" };
         if (!await isReady()) return { status: "preparing" };
-        const { report, settings } = await readReport(exportQuery(query));
-        if (settings.anonymizeAccounts !== false && query.projectLabel
-          && !/^(?:Project [1-9]\d*|Unknown project)$/.test(query.projectLabel)) return { status: "failed" };
+        // Keep project filters and the per-file privacy decision in the main process.
+        const { report, exportProject } = view === "projects" && query.projectLabel === undefined
+          ? { report: rendererReportMapper(anonymous, name => projects.label(name, anonymous))(await projectReport(query)),
+              exportProject: undefined }
+          : await readReport(exportQuery(query), anonymous);
         if (!report.rows.length) return { status: "empty" };
-        await writeFileAtomic(selected.filePath, serializeReport(report, query), { mode: 0o600 });
+        await writeFileAtomic(selected.filePath, serializeReport(report, { ...query, projectLabel: exportProject }), { mode: 0o600 });
         return { status: "saved" };
       } catch {
         return { status: "failed" };

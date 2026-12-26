@@ -43,6 +43,7 @@ vi.mock("electron", () => {
     shell: { openPath: vi.fn(), openExternal: vi.fn() },
     dialog: {
       showSaveDialog: vi.fn(),
+      showMessageBox: vi.fn(),
       showOpenDialog: vi.fn(),
     },
   };
@@ -58,7 +59,7 @@ import {
   portableDataIsReady,
 } from "../src/main/detailsWindow";
 import { markMigrationComplete, markMigrationFailed, markMigrationRunning } from "../src/portable/migration";
-import { PortableUsageStore } from "../src/portable/usageStore";
+import { getSharedUsageStore, PortableUsageStore } from "../src/portable/usageStore";
 
 let tmpDir: string;
 
@@ -68,6 +69,47 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
+describe("History export privacy", () => {
+  const request = { view: "periods", format: "json", provider: "all", type: "daily",
+    timezone: "UTC", projectLabel: "private-name" };
+
+  it("cancels the privacy prompt before opening a file picker", async () => {
+    new DetailsWindowController(() => null, undefined, undefined, { portableDataIsReady: async () => true });
+    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 2, checkboxChecked: false });
+    expect(await findIpcHandler("reports:export")({}, request)).toEqual({ status: "cancelled" });
+    expect(dialog.showSaveDialog).not.toHaveBeenCalled();
+  });
+
+  it("anonymizes a filtered period even with visible dashboard names and resets the choice per file", async () => {
+    const settings = { ...defaultSettings, anonymizeAccounts: false };
+    new DetailsWindowController(() => null, undefined, undefined, {
+      portableDataIsReady: async () => true, loadRuntimeSettings: async () => settings,
+    });
+    const read = vi.spyOn(getSharedUsageStore(), "read").mockResolvedValue(["private-name", "unrelated"].map((projectName, i) => ({
+      schemaVersion: 1 as const, id: String(i).repeat(64), provider: "claude" as const, source: "claude-log" as const,
+      occurredAt: "2026-01-02T12:00:00Z", projectName, sessionKey: "secret-session", synthetic: false,
+      inputTokens: 10, outputTokens: 2, cacheCreationTokens: 3, cacheReadTokens: 40, reasoningOutputTokens: 0,
+      model: "fixture", costUSD: 0.25,
+    })));
+    try {
+      for (const response of [1, 0]) {
+        const filePath = path.join(tmpDir, "filtered-" + response + ".json");
+        vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response, checkboxChecked: false });
+        vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath });
+        expect(await findIpcHandler("reports:export")({}, request)).toEqual({ status: "saved" });
+        expect(dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({ defaultId: 0, cancelId: 2 }));
+        const text = await fs.readFile(filePath, "utf8");
+        expect(text).not.toMatch(/secret-session|unrelated/);
+        if (!response) expect(text).not.toContain("private-name");
+        const data = JSON.parse(text);
+        expect(data.rows[0].project).toEqual(response ? "private-name" : "Project 1");
+        expect(data.totals.totalTokens).toBe(55);
+        expect(settings.anonymizeAccounts).toBe(false);
+      }
+    } finally { read.mockRestore(); }
+  });
 });
 
 describe("DetailsWindowController dashboard.refreshRequested", () => {

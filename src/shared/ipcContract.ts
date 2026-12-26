@@ -17,7 +17,7 @@ export const sendChannels = [
 ] as const;
 export const trayCommands = ["login", "dashboard", "refresh", "startup", "log", "rescan", "config", "install", "exit"] as const;
 export type TrayCommand = typeof trayCommands[number];
-export const eventChannels = ["tray:state", "quota:update", "quota:ready-ack", "window:pin-state", "ui:show-tab", "update:state"] as const;
+export const eventChannels = ["tray:state", "quota:update", "quota:ready-ack", "window:pin-state", "window:visibility", "ui:show-tab", "update:state"] as const;
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -43,6 +43,8 @@ const optionalObjectChannels = new Set(["analytics:get", "analytics:summary"]);
 /** Reject malformed or oversized input before any filesystem/network side effects. */
 export function validIpcArguments(channel: string, args: unknown[]): boolean {
   if (args.length > 1) return false;
+  if (channel === "accounts:get") return !args.length || (typeof args[0] === "string"
+    && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(args[0]));
   if (channel === "tray:ready") return typeof args[0] === "number" && Number.isSafeInteger(args[0]) && args[0] > 0 && args[0] <= 4096;
   if (channel === "tray:command") return typeof args[0] === "string" && (trayCommands as readonly string[]).includes(args[0]);
   if (objectChannels.has(channel)) {

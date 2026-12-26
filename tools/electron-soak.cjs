@@ -8,20 +8,25 @@ const { fixture } = require('./performance-fixture.cjs');
 delete process.env.ELECTRON_RUN_AS_NODE;
 
 (async () => {
+  const live = process.argv.includes('--live');
   const minutes = Number(process.argv[2] || 30), count = 100000;
   assert.ok(Number.isFinite(minutes) && minutes >= 1 && minutes <= 120);
   const owned = await fixture('smoke');
-  const output = path.resolve('package-output/performance-ingestion'); await fs.mkdir(output, { recursive: true });
+  const output = path.resolve('package-output/performance-ingestion', live ? 'live-retention' : '.'); await fs.mkdir(output, { recursive: true });
   await fs.writeFile(path.join(owned.root, 'package.json'), JSON.stringify({ name: 'quotabar-soak', version: require('../package.json').version,
     main: path.resolve('tools/electron-smoke-main.cjs') }));
   let electron, cdp, page;
   try {
     electron = await _electron.launch({ args: ['--js-flags=--expose-gc', owned.root], timeout: 120000,
-      env: { ...process.env, QB_FIXTURE_ROOT: owned.root, USERPROFILE: owned.root, HOME: owned.root, QB_SMOKE_EVENTS: String(count) } });
+      env: { ...process.env, QB_FIXTURE_ROOT: owned.root, USERPROFILE: owned.root, HOME: owned.root, QB_SMOKE_EVENTS: String(count), QB_LIVE_BENCH: live ? '1' : '0' } });
     page = await electron.firstWindow(); const errors = [];
     page.setDefaultTimeout(60000);
     // Keep this active-use stress test running when other acceptance windows occlude it.
-    await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setBackgroundThrottling(false));
+    await electron.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      win.setAlwaysOnTop(false);
+      win.webContents.setBackgroundThrottling(false);
+    });
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await page.waitForFunction(() => window.QB?.createAnalyticsData);
@@ -60,10 +65,17 @@ delete process.env.ELECTRON_RUN_AS_NODE;
       await electron.evaluate(({ BrowserWindow }, cycle) => {
         const win = BrowserWindow.getAllWindows()[0];
         if (win.isMinimized()) win.restore();
-        win.show(); win.setSize(...(cycle % 2 ? [750, 520] : [900, 660]));
+        if (!win.isVisible()) win.showInactive();
+        win.setSize(...(cycle % 2 ? [750, 520] : [900, 660]));
       }, cycles);
       await page.click(`#tab-${tabs[cycles % tabs.length]}`);
       await page.waitForFunction(() => !document.body.innerText.includes('Preparing data'));
+      if (live && tabs[cycles % tabs.length] === 'live') {
+        await page.click('#agent-monitor summary');
+        await page.waitForSelector('#agent-list .agent-grid strong');
+        await page.click('#agent-monitor summary');
+        await page.waitForFunction(() => !document.querySelector('#agent-list *'));
+      }
       const query = { since: new Date(now - (cycles % 48 + 1) * 86400000).toISOString().slice(0, 10),
         until: new Date(now).toISOString().slice(0, 10), timeZone: 'UTC' };
       assert.equal(await page.evaluate(async query => Boolean(await window.soakData.load(query)), query), true);

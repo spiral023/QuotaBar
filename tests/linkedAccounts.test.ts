@@ -24,6 +24,7 @@ vi.mock("../src/providers/claude", () => ({ readClaudeAccount: mocks.claude, par
 vi.mock("../src/providers/codex", () => ({ readCodexAccount: mocks.codex }));
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.resetAllMocks();
 });
@@ -49,7 +50,7 @@ describe("additional account readings", () => {
     const settings = { ...defaultSettings, additionalAccounts: true, anonymizeAccounts: true };
     const [a,b] = await Promise.all([reader.read(settings, []), reader.read(settings, [])]);
     expect(a).toEqual(b);
-    expect(a).toEqual([
+    expect(a).toMatchObject([
       { provider: "claude", label: "Claude · Account 2", status: "unavailable", metrics: [] },
       { provider: "codex", label: "Codex · Account 2", status: "ok", metrics: ["Week 51.2% used"] },
     ]);
@@ -73,11 +74,109 @@ describe("additional account readings", () => {
     })));
     mocks.claude.mockResolvedValue({ status: "not_authenticated", windows: [] });
     mocks.codex.mockResolvedValueOnce({ status: "ok", windows: [{ name: "fiveHour", usedPercent: 0 }] })
-      .mockRejectedValueOnce(new RateLimitError(60000));
+      .mockRejectedValueOnce(new RateLimitError(60000))
+      .mockResolvedValueOnce({ status: "ok", windows: [{ name: "weekly", usedPercent: 33 }] });
     const rows = await new LinkedAccounts().read({ ...defaultSettings, additionalAccounts: true }, []);
-    expect(rows.map(r => r.status)).toEqual(["expired", "ok", "limited"]);
+    expect(rows.map(r => r.status)).toEqual(["expired", "ok", "limited", "ok"]);
     expect(rows[1].metrics).toEqual(["5h 0.0% used"]);
-    expect(mocks.codex.mock.calls.length).toBe(2);
+    expect(mocks.codex.mock.calls.length).toBe(3);
+  });
+
+  it("refreshes only the requested account, preserves stale readings and respects per-login retry times", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const settings = { ...defaultSettings, additionalAccounts: true, anonymizeAccounts: true };
+    const reader = new LinkedAccounts();
+    mocks.candidates.mockResolvedValue(["main", "one", "two"].map(accountId => ({
+      credentials: { accountId, accessToken: "fixture-" + accountId },
+    })));
+    mocks.claude.mockResolvedValue({ status: "not_authenticated", windows: [] });
+    const reading = { status: "ok", windows: [{ name: "weekly", usedPercent: 50 }] };
+    mocks.codex.mockResolvedValue(reading);
+    const rows = await reader.read(settings, []);
+    const [, first, second] = rows;
+    expect(first.measuredAt).toBe(start);
+    expect(first.id).not.toBe(second.id);
+    expect(validIpcArguments("accounts:get", [first.id])).toBe(true);
+    expect(validIpcArguments("accounts:get", ["path"])).toBe(false);
+    expect(mocks.codex.mock.calls[0][1] === mocks.codex.mock.calls[1][1]).toBe(false);
+    vi.setSystemTime(start + 1000);
+    mocks.codex.mockRejectedValueOnce(new RateLimitError(120000));
+    const failed = await reader.read(settings, [], first.id);
+    expect(failed[1]).toMatchObject({ status: "limited", retryAt: start + 121000,
+      measuredAt: start, metrics: ["Week 50.0% used"] });
+    expect(failed[2]).toEqual(second);
+    await reader.read(settings, [], first.id);
+    expect(mocks.codex.mock.calls.length).toBe(3);
+    const manual = await reader.read(settings, [], second.id);
+    expect(manual[2].measuredAt).toBe(start + 1000);
+    expect(mocks.codex.mock.calls.length).toBe(4);
+    expect(mocks.claude.mock.calls.length).toBe(1);
+    vi.setSystemTime(start + 70000);
+    const auto = await reader.read(settings, []);
+    expect(auto[1]).toEqual(failed[1]);
+    expect(auto[2].measuredAt).toBe(start + 70000);
+    vi.setSystemTime(start + 121001);
+    const recovered = await reader.read(settings, [], first.id);
+    expect(recovered[1]).toMatchObject({ status: "ok", measuredAt: start + 121001 });
+    expect(recovered[1].retryAt).toBeUndefined();
+
+    mocks.codex.mockRejectedValueOnce(new RateLimitError(10000));
+    await reader.read(settings, [], first.id);
+    vi.setSystemTime(start + 131000);
+    expect((await reader.read(settings, []))[1].status).toBe("limited");
+    vi.setSystemTime(start + 131002);
+    expect((await reader.read(settings, []))[1].status).toBe("ok");
+  });
+
+  it("clears metrics, identity and measurement time after a login expires", async () => {
+    const settings = { ...defaultSettings, additionalAccounts: true, anonymizeAccounts: false };
+    const reader = new LinkedAccounts();
+    mocks.candidates.mockResolvedValue([]);
+    mocks.claude.mockResolvedValueOnce({ status: "ok", identity: { email: "test@example.invalid" },
+      windows: [{ name: "weekly", usedPercent: 33 }] }).mockResolvedValueOnce({ status: "not_authenticated", windows: [] });
+    const [active] = await reader.read(settings, []);
+    expect(active.label).toContain("test@example.invalid");
+    const [expired] = await reader.read(settings, [], active.id);
+    expect(expired).toMatchObject({ status: "expired", label: "Claude · Account 2", metrics: [] });
+    expect(expired.measuredAt).toBeUndefined();
+  });
+
+  it("cancels pending account requests during shutdown and ignores late replies", async () => {
+    const settings = { ...defaultSettings, additionalAccounts: true };
+    const reader = new LinkedAccounts();
+    mocks.candidates.mockResolvedValue([]);
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    mocks.claude.mockImplementationOnce(async () => {
+      await pending;
+      return { status: "ok", windows: [{ name: "weekly", usedPercent: 33 }] };
+    });
+    const reading = reader.read(settings, []);
+    await vi.waitFor(() => expect(mocks.claude).toHaveBeenCalledOnce());
+    const signal = mocks.claude.mock.calls[0][1] as AbortSignal;
+    reader.shutdown();
+    expect(signal.aborted).toBe(true);
+    finish();
+    expect(await reading).toEqual([]);
+    expect(await reader.read(settings, [])).toEqual([]);
+    expect(mocks.claude).toHaveBeenCalledOnce();
+  });
+
+  it("does not transfer cached amounts across key changes or serve a retired handle", async () => {
+    const reader = new LinkedAccounts();
+    const settings = { ...defaultSettings, deepSeekEnabled: true };
+    vi.stubEnv("DEEPSEEK_API_KEY", "synthetic-first");
+    mocks.fetch.mockResolvedValueOnce(Response.json({ balance_infos: [{ currency: "USD", total_balance: "8.00" }] }));
+    const [first] = await reader.read(settings, []);
+    vi.stubEnv("DEEPSEEK_API_KEY", "synthetic-next");
+    expect(await reader.read(settings, [], first.id)).toEqual([]);
+    expect(mocks.fetch.mock.calls.length).toBe(1);
+    mocks.fetch.mockRejectedValueOnce(new Error("unavailable"));
+    const [changed] = await reader.read(settings, []);
+    expect(changed.id).not.toBe(first.id);
+    expect(changed.metrics).toEqual([]);
+    expect(changed.measuredAt).toBeUndefined();
   });
 
   it("does not issue balance requests without a configured key", async () => {

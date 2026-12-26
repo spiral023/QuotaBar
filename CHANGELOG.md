@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Customize Live, keep primary quotas and warnings in view, and remember collapsed sections. Pause dashboard polling for hidden agent and account views when no visible section needs them.
+- Inspect recent Claude and Codex sessions, configure activity alerts, set a daily quota budget and see workload suggestions and saved reset expiries.
+- Connect additional accounts, including OpenRouter and DeepSeek. Refresh individual accounts independently. Temporary failures keep the last successful reading with its timestamp. Expired CLI logins clear it.
+- Explore usage by project or session and export filtered JSON or CSV. Project names are anonymized by default for each file. Full project exports aggregate in the analytics worker to keep the window responsive.
+- Improve Windows update relaunch when an old process leaves a stale lock behind. Check that the dashboard is ready before reporting startup success.
+- Refresh the model benchmarks and flag conflicting benchmark variants.
+
 ## 3.0.3 - 2026-12-26
 
 - Fix inflated Claude usage after context compaction. When the total cache write count is missing, use the reported five-minute and one-hour counts.

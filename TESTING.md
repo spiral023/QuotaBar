@@ -35,8 +35,10 @@ compact report views, onboarding and the tray popup. Tray commands are captured
 by the fixture so login, restart and Windows startup actions never run.
 The History test routes save dialogs to the disposable directory and reads
 back project JSON and filtered session CSV. It also checks cancellation.
-Additional accounts use injected readings for secondary logins, OpenRouter
-and DeepSeek. The Windows unit suite runs the status script with a temporary
+It verifies the default privacy choice, a one-off named export and unchanged
+dashboard privacy. Additional accounts use injected readings for secondary
+logins, OpenRouter and DeepSeek. A manual refresh fails for one test login
+and the previous timestamped metrics remain visible alongside healthy readings. The Windows unit suite runs the status script with a temporary
 user profile under Windows PowerShell and, when available, PowerShell 7.
 Screenshots are written to ignored `package-output/smoke/` for visual review.
 The fixture is removed in `finally`. It never starts provider polling or reads
@@ -54,6 +56,46 @@ The setup installer was also installed, launched and silently uninstalled in a
 network-isolated Windows Sandbox. Product version was 2.3.1.0 and user settings
 survived the default uninstall. The host installation was not used for this
 acceptance test. A real auto-update installation was not exercised.
+
+## Live workload checks
+
+Account regression tests cover out-of-order manual and automatic replies,
+short provider cooldowns, expired sessions and shutdown during an active request.
+The Electron smoke suite checks Customize, cancellation, disclosure state after a reload,
+hidden account and agent requests, primary limits, warning visibility and compact layout.
+The following measurements use disposable homes. Keep timed comparisons on the same
+machine with a similar workload and run the two retention tests separately for profiling.
+
+```bash
+npm run build
+node tools/benchmark-live.cjs local
+node tools/electron-soak.cjs 30 --live
+node --expose-gc tools/soak-runtime.cjs 120 100000 --live
+```
+
+The benchmark uses ten simulated accounts, 200 recent sessions and 100,000 events.
+It checks the native window state, the folded monitor's DOM, cached reads during 21
+refreshes, concurrent account requests, daily history totals and a saved project export.
+The main-process heartbeat measures the largest gap between 10 ms timer callbacks
+during export. OS caching and worker I/O are outside the main store's file-read counter.
+Electron retention rotates through all tabs and window sizes, opens and closes the
+monitor and ingests new events. The Node test exercises the store, activity monitor,
+logging, file cache and analytics caches in real time. See the ignored reports in
+`package-output/performance-ingestion/` and the measurements in [PERFORMANCE.md](PERFORMANCE.md).
+
+### Local Windows checks on 2026-12-26
+
+`npm run verify` passed with 1,850 tests and seven skips. Both npm audits
+reported zero findings. Electron 45.5.0 passed the seven-tab suite at both
+window sizes and the compact checks. Building with `--win --publish never`
+produced unsigned setup, portable and ZIP packages in an isolated output
+directory before the final account review. All 213 checked runtime files matched that build byte for
+byte in the packaged app. The ZIP contained the same app archive.
+
+The Windows Sandbox upgrade from the original 3.0.3 installer to a test-only
+3.0.4 build rejected a bad checksum, installed from the local feed, relaunched
+a single instance, cleared its lock and retained the test data and startup
+registration. The test did not exercise a public feed or code signing.
 
 ## Live renderer verification in Electron
 
@@ -210,6 +252,38 @@ global ID deduplication. Run `node tools/benchmark-incremental-rollups.cjs` to
 measure a daily read after one changed month with canonical-result verification.
 
 ### Real installed auto-update test
+
+#### Upgrade from the published 3.0.3 installer
+
+With Windows Sandbox enabled and GitHub CLI available, run the following
+from the repository root using the declared Node and npm versions.
+
+```powershell
+npm run build
+node tools/test-update.cjs --from-3.0.3
+```
+
+The runner fetches the published setup into `package-output/update-3.0.3/old/`
+if missing and checks its pinned GitHub asset digest every time. The guest
+installs it unchanged and replaces only the installed `resources/app-update.yml`
+with the loopback feed configuration before starting the baseline. The target
+uses the current sources with guest-only version 3.0.4. Publishing is disabled.
+`--reuse-builds` skips rebuilding the local target and still checks runtime files.
+
+The guest registers Windows startup through the baseline CLI. The test
+checks that the same registration survives, exactly one main process starts
+and remains running, and the application lock clears. The published baseline
+may leave a lock behind. The result records this separately as
+`baselineLockPresent` so recovery cannot be mistaken for a clean shutdown.
+The test also validates the installed update, settings and usage as below.
+The result directory is under `package-output/update-3.0.3/`.
+
+The 2026-12-26 run from the verified 3.0.3 release passed. It rejected a bad
+checksum, downloaded the valid local target and observed one automatic main
+process. The baseline left no application lock. The startup entry, settings
+and canonical usage data survived. The updated app reported no newer version.
+
+#### Same-source shutdown regression
 
 Run `npm run test:update` on Windows with Windows Sandbox enabled. The test
 builds NSIS versions 2.3.1 and 2.3.2 from the current source with a guest-local

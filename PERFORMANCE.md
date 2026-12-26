@@ -3,7 +3,76 @@
 Langfristiges Register für Performance-Analysen, Messwerte und offene Optimierungen.
 
 Erstanalyse: 2026-09-05
-Last updated: 2026-12-13
+Last updated: 2026-12-26
+
+## Live dashboard and project exports — 2026-12-26
+
+Windows x64, Electron 45.5.0, Node 22.24.0. The isolated fixture starts with
+100,000 synthetic events across 360 days, 200 recently active sessions, two
+primary quota snapshots and ten simulated additional accounts. See
+[TESTING.md](TESTING.md) for reproduction. The final review run used
+`node tools/benchmark-live.cjs review` with no other QuotaBar build, test
+or soak running. CPU and memory depend on startup, GC and scheduling.
+
+| Measurement | Review run |
+| --- | ---: |
+| Native window hidden, CPU as % of one logical core over 16 s | 2.04 |
+| Visible dashboard, same CPU measure over 16 s | 15.96 |
+| Sum of Electron working sets, hidden / visible, MiB | 833 / 511 |
+| Agent polls during hidden sample | 0 |
+| Folded agent list, descendant elements | 0 |
+| Median refresh of folded monitor, 21 calls | 15 ms |
+| Rows on expansion | 200 |
+
+Chromium still reported a visible document after the native window was hidden.
+The controller now sends native visibility changes. Secondary account polling
+stops when folded or hidden. An open advisor can still use activity data with a
+hidden monitor. A folded monitor computes the summary without building rows.
+Before the change the folded list contained 2,206 elements. The review run
+used one recent event read across 25 agent requests. It recorded zero
+additional main-process partition file reads
+during 21 cached monitor refreshes. The counter excludes metadata, file stats,
+worker reads and physical disk activity below the file system. Ten initial
+simulated provider requests were followed by zero additional requests during
+ten concurrent cached account reads. This measures the account client with
+injected transports. It excludes primary quota polling and real network latency.
+The working sets include shared pages and a recently populated store. These
+short samples do not establish lower memory usage.
+
+### History and export
+
+The isolated review run loaded all-time daily history in 530 ms and saved
+project JSON in 806 ms. The largest gap between 10 ms main-process timer
+callbacks during export was 22 ms. Earlier exploratory runs during ingestion
+recorded a gap of 761 ms before moving aggregation to the worker and 26 ms
+afterwards. These observations under load are diagnostic only. All three
+exports contained four provider/project rows and 120,000,000 tokens.
+Stored partial pricing, provider and date filters and anonymized names
+are checked separately. Only grouped rows return to the main process. It keeps
+the alias catalog, asks about privacy and writes the file. A single-project
+filter still uses the main process to resolve the selected alias. Session
+exports and large numbers of distinct projects remain separate profiling cases.
+
+### Retention under load
+
+The 30-minute Electron run completed 180 cycles in 1,803 seconds across seven
+tabs and two window sizes, including repeated monitor expansion. The store
+ended with 100,018 events as expected. Checkpoints on Analytics after the first
+eight minutes had six charts and 2,816–2,825 DOM nodes. After forced GC, the
+renderer heap rose from 6.62 to 7.59 MiB and the main heap stayed between
+43.08 and 43.34 MiB. Main RSS varied from 227 to 332 MiB. Both growth checks
+passed. This test overlaps the Node soak and local package tests. It measures
+retention under load. Idle CPU and day-to-day usage require separate observations.
+
+The real-time Node test completed 3,570 cycles in 7,202 seconds. It inserted 357
+events while reading sessions, cycling through source files and writing log
+batches. Daily rollups matched a fresh aggregation of all 100,357 events. The
+last log batch was present. The 30-minute window peaked at 90 sessions and
+the file cache at 128 entries. After three minutes of warmup, heap samples
+after cache invalidation and forced GC ranged from 64.53 to 65.36 MiB, with
+RSS between 162.98 and 174.19 MiB. The separate final sample after reading and
+checking the entire store was 68.77 MiB heap and 190.73 MiB RSS. The two-hour
+test exercises the local data pipeline. The Electron window ran for 30 minutes.
 
 ## Usage readers and reports — 2026-12-13
 

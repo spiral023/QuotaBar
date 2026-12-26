@@ -1,6 +1,19 @@
 import { describe, it, expect } from "vitest";
 import { normalizeSettings, defaultSettings } from "../src/config/settings";
 
+describe("live layout", () => {
+  it("uses safe defaults for legacy settings and discards invalid panel names", () => {
+    const defaults = normalizeSettings({ ...defaultSettings, liveLayout: undefined as never }).liveLayout;
+    expect(defaults).toEqual({ hidden: [], collapsed: ["agents"], showCosts: true, compactStatsOpen: false });
+    expect(normalizeSettings({ ...defaultSettings, liveLayout: {
+      hidden: ["agents", "agents", "usage", "warnings"], collapsed: ["accounts", "stats"],
+      showCosts: false, compactStatsOpen: true,
+    } as never }).liveLayout).toEqual({
+      hidden: ["agents"], collapsed: ["accounts", "stats"], showCosts: false, compactStatsOpen: true,
+    });
+  });
+});
+
 describe("normalizeSettings costWindow", () => {
   it("defaults refresh interval to 120 seconds", () => {
     const result = normalizeSettings({ ...defaultSettings });

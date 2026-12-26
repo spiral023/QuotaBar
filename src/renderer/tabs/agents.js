@@ -29,17 +29,13 @@
   QB.refreshAgents = async function refreshAgents() {
     clearTimeout(timer);
     const id = ++generation;
-    const dashboard = document.getElementById('view-dashboard');
+    const monitor = document.getElementById('agent-monitor');
     const summary = document.getElementById('agent-summary');
     const list = document.getElementById('agent-list');
     if (!summary || !list) return;
-    if (dashboard.hidden || document.hidden) {
+    if (!QB.liveLayout.active() || (monitor.hidden && !QB.liveLayout.expanded('advisor'))) {
       QB.planner.update({ agents: [] });
       list.textContent = '';
-      return;
-    }
-    if (dashboard.classList.contains('details-open')) {
-      timer = setTimeout(refreshAgents, 15000);
       return;
     }
     try {
@@ -60,6 +56,12 @@
       summary.textContent = agents.length
         ? `${recent} in last 2m · ${agents.length} in 30m` + (warnings ? ` · ${warnings} unusual` : '')
         : 'No activity in 30m';
+      // Keep the summary and advisor current without parsing hidden session rows.
+      if (monitor.hidden || !monitor.open) {
+        list.textContent = '';
+        timer = setTimeout(refreshAgents, 15000);
+        return;
+      }
       list.innerHTML = agents.length ? `
         <div class="agent-grid muted"><span>Project / session</span><span>Last seen</span><span>Tokens/min</span><span>API cost</span></div>
         ${agents.map(agent => row(agent, now)).join('')}

@@ -12,7 +12,7 @@ export interface PortableDataPreparing { portableDataPreparing: true }
 export interface AnalyticsQuery { since?: string; until?: string; timeZone?: string }
 type Report = Awaited<ReturnType<typeof generateUsageReport>>;
 interface Requests {
-  "accounts:get": { args: []; result: AccountReading[] };
+  "accounts:get": { args: [refresh?: string]; result: AccountReading[] };
   "reports:export": { args: [query: ExportRequest]; result: { status: "saved" | "cancelled" | "failed" | "preparing" | "busy" | "empty" } };
   "agents:get": { args: []; result: AgentActivity[] | PortableDataPreparing };
   "analytics:get": { args: [query?: AnalyticsQuery]; result: AnalyticsData | PortableDataPreparing };

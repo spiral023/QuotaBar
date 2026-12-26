@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { runAnalyticsTask } from "../src/main/analyticsWorker";
 import { generateUsageReport } from "../src/reports/reportService";
 import { exportQuery, serializeReport, type ExportRequest } from "../src/reports/exportReport";
 import { rendererReportMapper } from "../src/reports/rendererReport";
@@ -26,6 +27,24 @@ describe("report export", () => {
     expect(data.rows).toHaveLength(2);
     expect(data.rows[0]).toMatchObject({ project: "Project 1", totalTokens: 110, costUSD: 0.25, partialPricing: true });
     expect(data.totals).toMatchObject({ totalTokens: 165, costUSD: 0.5, partialPricing: true });
+  });
+
+  it("aggregates project exports in the worker without changing totals, labels or filters", async () => {
+    const events = [...usageEvents, { ...fixture, sessionKey: "outside", occurredAt: "2025-12-01T10:00:00Z", projectName: "old" }];
+    for (const provider of ["all", "claude", "codex"] as const) {
+      const request = { ...query, provider, since: "2026-01-02", until: "2026-01-02" };
+      const report = await runAnalyticsTask({ task: "projectExport", query: request }, { usageEvents: events });
+      const direct = await generateUsageReport(exportQuery(request), { usageEvents: events });
+      expect(report.rows).toHaveLength(provider === "all" ? 2 : 1);
+      expect(JSON.stringify(report.rows)).not.toContain("private-session");
+      for (const anonymous of [true, false]) {
+        const actual = rendererReportMapper(anonymous)(report);
+        const expected = rendererReportMapper(anonymous)({ ...direct, generatedAt: report.generatedAt });
+        expect(serializeReport(actual, request)).toEqual(serializeReport(expected, request));
+      }
+    }
+    await expect(runAnalyticsTask({ task: "projectExport", query: { ...query, projectLabel: "Project 2" } },
+      { usageEvents: events })).rejects.toThrow("catalog");
   });
 
   it("escapes quotes and neutralizes spreadsheet formulas, without revealing session keys", async () => {

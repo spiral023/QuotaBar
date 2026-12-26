@@ -23,6 +23,31 @@ function harness(responses: unknown[]) {
   return { ...h, costs };
 }
 
+describe("linked account request ordering", () => {
+  it.each(["manual", "automatic"])("keeps a slow %s result and a newer manual reading", async mode => {
+    const slow = deferred<unknown[]>();
+    const row = (id: string, value: string) => ({ id, label: id, provider: "codex", status: "ok", metrics: [value] });
+    const first = row("A", "A original");
+    const second = row("B", "B original");
+    const h = rendererHarness({ "accounts:get": [[first, second], slow.promise, [first, row("B", "B updated")]] });
+    Object.assign(h.document, { addEventListener: vi.fn() });
+    h.QB.settings = { additionalAccounts: true };
+    h.QB.liveLayout = { shown: () => true, expanded: () => true, active: () => true };
+    h.run("src/renderer/tabs/accounts.js");
+    const list = h.document.requireElementById("linked-readings");
+    await h.QB.refreshAccounts();
+    const pending = h.QB.refreshAccounts(mode === "manual" ? "A" : undefined);
+    await h.QB.refreshAccounts("B");
+    expect(list.innerHTML).toContain("B updated");
+    slow.resolve([{ ...first, status: "limited", retryAt: Date.now() + 30000 }, second]);
+    await pending;
+    expect(list.innerHTML).toContain("Rate limited");
+    expect(list.innerHTML).toContain("B updated");
+    expect(h.timers.pendingCount()).toBe(1);
+    expect(h.calls).toHaveLength(3);
+  });
+});
+
 describe("analytics request ordering", () => {
   it("keeps the selected range when an older response arrives last", async () => {
     const old = deferred<ReturnType<typeof data>>();

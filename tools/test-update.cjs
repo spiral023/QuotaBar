@@ -6,10 +6,29 @@ const { spawn, spawnSync } = require('node:child_process');
 
 (async () => {
   assert.equal(process.platform, 'win32', 'Windows Sandbox requires Windows');
-  const root = path.resolve('package-output/update-smoke');
+  const published = process.argv.includes('--from-3.0.3');
+  const root = path.resolve(published ? 'package-output/update-3.0.3' : 'package-output/update-smoke');
+  const baseline = published ? '3.0.3' : '2.3.1';
+  const target = published ? '3.0.4' : '2.3.2'; // Guest-only version, never published.
+  const builds = published ? [['new', target]] : [['old', baseline], ['new', target]];
+  if (published) {
+    const file = 'QuotaBar-3.0.3-setup.exe';
+    const installer = path.join(root, 'old', file);
+    await fs.mkdir(path.dirname(installer), { recursive: true });
+    if (!require('node:fs').existsSync(installer)) {
+      const download = spawnSync('gh', ['release', 'download', 'v3.0.3', '--repo', 'spiral023/QuotaBar',
+        '--pattern', file, '--dir', path.dirname(installer)], { stdio: 'inherit', timeout: 180000 });
+      assert.equal(download.status, 0, 'Could not download the published installer');
+    }
+    const hash = require('node:crypto').createHash('sha256');
+    for await (const chunk of require('node:fs').createReadStream(installer)) hash.update(chunk);
+    // Digest of the original GitHub release asset, independent of the local test feed.
+    assert.equal(hash.digest('hex'), '15635dac5a641f211a31d2a57171d53c85f39f219c6c5eeaafb3ff6419ada160',
+      'Unexpected published installer digest');
+  }
   const results = path.join(root, `results-${Date.now()}`);
   await fs.mkdir(results, { recursive: true });
-  for (const [name, version] of process.argv.includes('--reuse-builds') ? [] : [['old', '2.3.1'], ['new', '2.3.2']]) {
+  for (const [name, version] of process.argv.includes('--reuse-builds') ? [] : builds) {
     const config = path.join(root, `${name}.cjs`);
     await fs.writeFile(config, `module.exports = ${JSON.stringify({
       extends: path.resolve('electron-builder.yml'),
@@ -28,7 +47,7 @@ const { spawn, spawnSync } = require('node:child_process');
     return lists.flat();
   }
   const files = (await Promise.all(['dist', 'src/renderer', 'src/config', 'assets'].map(runtimeFiles))).flat();
-  for (const name of ['old', 'new']) {
+  for (const [name] of builds) {
     for (const file of files) {
       const packed = asar.extractFile(path.join(root, name, 'win-unpacked/resources/app.asar'), path.normalize(file));
       const current = await fs.readFile(file);
@@ -37,7 +56,10 @@ const { spawn, spawnSync } = require('node:child_process');
         `Stale ${name} fixture: ${file}`);
     }
   }
-  process.stdout.write(`Verified ${files.length} runtime files in both installers\n`);
+  assert.ok((await fs.readFile('tools/quotabar-status.ps1')).equals(
+    await fs.readFile(path.join(root, 'new/win-unpacked/resources/quotabar-status.ps1'))), 'Stale terminal script');
+  await fs.writeFile(path.join(root, 'versions.json'), JSON.stringify({ baseline, target, published }));
+  process.stdout.write(`Verified ${files.length} current runtime files. Testing ${baseline} -> ${target}\n`);
   // Update metadata is generated locally; publishing stays disabled.
   await fs.copyFile(process.execPath, path.join(root, 'node.exe'));
   await fs.copyFile('tools/update-smoke-driver.cjs', path.join(root, 'driver.cjs'));

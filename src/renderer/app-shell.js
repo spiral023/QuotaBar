@@ -3,6 +3,7 @@
 
 (function () {
 
+    let layoutReady = false;
     let lastRefreshedAt = null;
     let footerTimer     = null;
     let activePillVal    = 60;
@@ -89,10 +90,13 @@
     QB.ipc.send('quota:ready');
 
     QB.ipc.on('quota:ready-ack', async (data) => {
+      QB.windowVisible = data.visible !== false;
       document.body.classList.toggle('view-dashboard', data.viewMode === 'dashboard');
       document.body.classList.toggle('view-compact',   data.viewMode !== 'dashboard');
       const s = await QB.ipc.invoke('settings:get');
       QB.settings = s;
+      QB.liveLayout.init();
+      layoutReady = true;
       QB.refreshAgents?.();
       QB.refreshAccounts?.();
       const compact = data.viewMode !== 'dashboard';
@@ -348,7 +352,18 @@
       return document.querySelector('#window-pill-grid .pill.active')?.dataset.win ?? '30d';
     }
 
+    function statsVisible() {
+      return layoutReady && QB.liveLayout.shown('stats') && (document.body.classList.contains('view-compact')
+        ? QB.settings?.insightsPanelOpen : QB.liveLayout.expanded('stats'));
+    }
+
+    QB.refreshLiveStats = () => {
+      if (statsVisible()) void loadAnalyticsSummary();
+      else clearInactiveSummaryRetries(null);
+    };
+
     async function loadAnalyticsSummary(costWindow, { skeleton = false } = {}) {
+      if (!statsVisible()) return;
       const win = costWindow ?? activeCostWindowFromUI();
       clearInactiveSummaryRetries(win);
       // Synchronous (before the first await): the old values are already
@@ -409,6 +424,7 @@
     }
 
     async function prefetchSummaryWindows(activeCostWindow) {
+      if (!statsVisible()) return;
       for (const win of ['7d', '30d', 'all']
         .filter(win => win !== activeCostWindow)
       ) {
@@ -581,9 +597,9 @@
       </div><span>${dates[dates.length - 1]}</span></div>`;
     }
 
-    document.getElementById('ins-sparkline').addEventListener('click', event => {
-      const shown = document.getElementById('right-panel').classList.toggle('compact-expanded');
-      event.currentTarget.setAttribute('aria-expanded', String(shown));
+    document.getElementById('ins-sparkline').addEventListener('click', () => {
+      const shown = !document.getElementById('right-panel').classList.contains('compact-expanded');
+      QB.liveLayout.compact(shown);
       if (shown) document.getElementById('right-panel').scrollIntoView({ block: 'nearest' });
     });
 
@@ -592,14 +608,15 @@
       const panel = document.getElementById('insights-panel');
       const isOpen = panel.classList.toggle('open');
       const toggle = document.getElementById('insights-toggle');
-      if (!isOpen) {
-        document.getElementById('right-panel').classList.remove('compact-expanded');
-        document.getElementById('ins-sparkline').setAttribute('aria-expanded', 'false');
-      }
+      QB.settings.insightsPanelOpen = isOpen;
+      QB.refreshLiveStats();
+      QB.liveLayout.apply();
       toggle.setAttribute('aria-expanded', String(isOpen));
       try {
         await QB.ipc.invoke('settings:save', { insightsPanelOpen: isOpen });
       } catch {
+        QB.settings.insightsPanelOpen = !isOpen;
+        QB.liveLayout.apply();
         panel.classList.toggle('open', !isOpen);
         toggle.setAttribute('aria-expanded', String(!isOpen));
       }

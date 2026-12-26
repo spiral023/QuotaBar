@@ -529,7 +529,12 @@ function showDetail(provider, focus = false) {
   const eligible = _snapshots.filter(s => s.status !== 'not_authenticated' && (s.status !== 'error' || s.windows.length));
   const snap = eligible.find(s => s.provider === provider);
   _detail = snap?.provider ?? null;
+  const detailChanged = dashboard.classList.contains('details-open') !== !!snap;
   dashboard.classList.toggle('details-open', !!snap);
+  if (detailChanged) {
+    QB.refreshAccounts?.();
+    QB.refreshAgents?.();
+  }
   for (const card of dashboard.querySelectorAll('[data-provider-card]')) {
     const selected = !!snap && card.dataset.provider === provider;
     card.hidden = !!snap && !selected;

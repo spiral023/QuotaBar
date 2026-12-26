@@ -41,6 +41,7 @@ import { QuickStatsLoadMetric } from "./quickStatsLoadMetric";
 import { hardenRendererWindow, rendererIpc } from "./rendererSecurity";
 import { LinkedAccounts } from "../providers/linkedAccounts";
 import { AgentMonitor } from "../usage/agentActivity";
+import type { ReportResult } from "../reports/types";
 import { registerReportIpc } from "./reportsIpc";
 import { mergeAndSaveSettings } from "./settingsSave";
 import { registerSystemIpc } from "./systemIpc";
@@ -223,6 +224,10 @@ export class DetailsWindowController {
     return (this.dependencies.now ?? Date.now)();
   }
 
+  stopAccountRequests(): void {
+    this.linkedAccounts.shutdown();
+  }
+
   setNotificationService(svc: NotificationService): void {
     this.notificationService = svc;
   }
@@ -273,6 +278,15 @@ export class DetailsWindowController {
         this.win.focus();
       });
 
+      // Chromium visibility can differ from the native window state on Windows.
+      const window = this.win;
+      const sendVisibility = (visible: boolean) => {
+        if (!window.isDestroyed()) window.webContents.send("window:visibility", visible);
+      };
+      window.on("show", () => sendVisibility(true));
+      window.on("hide", () => sendVisibility(false));
+      window.on("minimize", () => sendVisibility(false));
+      window.on("restore", () => sendVisibility(window.isVisible()));
       this.win.on("blur", () => {
         if (!this.isPinned && this.win && !this.win.isDestroyed()) this.win.hide();
       });
@@ -421,11 +435,12 @@ export class DetailsWindowController {
   }
 
   private registerIpcHandlers(): void {
-    registerReportIpc(() => this.isPortableDataReady(), () => this.runtimeSettings(), this.agentMonitor);
+    registerReportIpc(() => this.isPortableDataReady(), () => this.runtimeSettings(), this.agentMonitor,
+      query => this.requestAnalyticsWorker({ task: "projectExport", query }) as Promise<ReportResult>);
     registerSystemIpc(() => this.quickStatsLoadMetric.valueMs);
-    rendererIpc.handle("accounts:get", async () =>
+    rendererIpc.handle("accounts:get", async (_, refresh?: string) =>
       (this.dependencies.readAccounts ?? this.linkedAccounts.read.bind(this.linkedAccounts))(
-        await this.runtimeSettings(), this.lastSnapshots ?? [],
+        await this.runtimeSettings(), this.lastSnapshots ?? [], refresh,
       ));
     rendererIpc.on("quota:ready", async () => {
       log.debug("Dashboard window ready, pushing current data");
@@ -437,7 +452,8 @@ export class DetailsWindowController {
         this.win.webContents.send("window:pin-state", this.isPinned);
       }
       const settings = await loadSettings();
-      this.win?.webContents.send("quota:ready-ack", { viewMode: settings.viewMode });
+      this.win?.webContents.send("quota:ready-ack", { viewMode: settings.viewMode,
+        visible: this.win.isVisible() && !this.win.isMinimized() });
       this.sendPendingTab();
     });
 
@@ -492,7 +508,10 @@ export class DetailsWindowController {
           return null;
         });
       }
-      this.clearAnalyticsCaches();
+      // Folding a panel does not change analytics or the active event window.
+      if (Object.keys(partial).some(key => key !== "liveLayout" && key !== "insightsPanelOpen")) {
+        this.clearAnalyticsCaches();
+      }
       return saved;
     });
 

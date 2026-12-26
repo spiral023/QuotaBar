@@ -13,7 +13,8 @@ const { event, fixture, dist, memory } = require('./performance-fixture.cjs');
   assert.ok(Number.isFinite(minutes) && minutes >= 1 && minutes <= 120);
   assert.ok(Number.isSafeInteger(count) && count >= 100000);
   const owned = await fixture('runtime-soak');
-  const output = path.resolve('package-output/performance-ingestion/runtime-soak.json');
+  const live = process.argv.includes('--live');
+  const output = path.resolve('package-output/performance-ingestion', live ? 'live-runtime-soak.json' : 'runtime-soak.json');
   await fs.mkdir(path.dirname(output), { recursive: true });
   const delay = monitorEventLoopDelay({ resolution: 20 }); delay.enable();
   try {
@@ -25,6 +26,11 @@ const { event, fixture, dist, memory } = require('./performance-fixture.cjs');
     const store = new PortableUsageStore(path.join(owned.root, 'app/usage'));
     await store.upsert(Array.from({ length: count }, (_, index) => event(index)));
     await store.readDaily('UTC');
+    const { AgentMonitor } = require(path.join(dist(), 'usage/agentActivity'));
+    const { defaultSettings } = require(path.join(dist(), 'config/settings'));
+    const monitor = new AgentMonitor(range => store.read(range));
+    const origin = Date.parse('2026-12-30T12:00:00Z');
+    let activeSessions = 0;
     const files = new FileParseCache(), main = new AsyncResultCache(), logger = new AsyncLogWriter();
     const logPath = path.join(owned.root, 'app/quotabar.log');
     let invokes = 0;
@@ -39,8 +45,14 @@ const { event, fixture, dist, memory } = require('./performance-fixture.cjs');
     while (performance.now() - started < minutes * 60000) {
       const cycleStarted = performance.now();
       if (cycles % 10 === 0) {
-        const result = await store.reconcile([{ ...event(count + inserted), occurredAt: '2026-12-30T12:00:00.000Z' }]);
+        const result = await store.reconcile([{ ...event(count + inserted), occurredAt: new Date(origin + (live ? performance.now() - started : 0)).toISOString() }]);
         assert.equal(result.inserted, 1); inserted++; main.clear(); renderer.clear();
+      }
+      if (live) {
+        if (cycles % 10 === 0) monitor.invalidate();
+        const active = await monitor.snapshot(origin + performance.now() - started, defaultSettings.notifications.rules, () => 'Project');
+        activeSessions = active.length;
+        assert.ok(activeSessions > 0 && activeSessions <= 91, 'Expected only the latest 30 minutes of sessions');
       }
       for (let item = 0; item < 4; item++) {
         const key = cycles * 4 + item, file = path.join(owned.root, `source-${key}.jsonl`);
@@ -62,7 +74,7 @@ const { event, fixture, dist, memory } = require('./performance-fixture.cjs');
         global.gc(); const cachedMemory = memory();
         renderer.clear(); main.clear(); global.gc(); const afterInvalidationMiB = memory();
         const now = performance.now(), cpu = process.cpuUsage(previousCpu); previousCpu = process.cpuUsage();
-        samples.push({ seconds: Math.round((now - started) / 1000), cycles, inserted, fileCacheEntries: files.size,
+        samples.push({ seconds: Math.round((now - started) / 1000), cycles, inserted, activeSessions, fileCacheEntries: files.size,
           memoryMiB: cachedMemory, afterInvalidationMiB, cpuPercent: Math.round((cpu.user + cpu.system) / ((now - previousSample) * 10)),
           eventLoopP99Ms: Math.round(delay.percentile(99) / 1e6), eventLoopMaxMs: Math.round(delay.max / 1e6), logBytes: stat.size });
         previousSample = now; delay.reset(); nextSample = now + 60000;

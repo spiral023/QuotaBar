@@ -43,24 +43,34 @@ function csvCell(value: unknown): string {
   return '"' + text.replaceAll('"', '""') + '"';
 }
 
-export function serializeReport(report: ReportResult, query: ExportRequest): string {
-  let rows = report.rows.map((row, i) => exportRow(row, query, i));
-  if (query.view === "projects") {
-    const groups = new Map<string, typeof rows[number]>();
-    for (const row of rows) {
-      const key = row.provider + ":" + row.project;
-      const group = groups.get(key);
-      if (!group) groups.set(key, row);
-      else {
-        for (const field of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "totalTokens", "costUSD"] as const) {
-          group[field] += row[field];
-        }
-        group.partialPricing ||= row.partialPricing;
-        group.models = [...new Set([...group.models, ...row.models])];
+/** Keep first-seen order for stable aliases. No session identifiers need to cross the worker boundary. */
+export function groupProjectRows(rows: ReportRow[]): ReportRow[] {
+  const groups = new Map<string, ReportRow>();
+  for (const row of rows) {
+    const project = basenameAnySeparator(row.project ?? row.directory) ?? "Unknown project";
+    const key = row.provider + ":" + project;
+    const group = groups.get(key);
+    if (!group) groups.set(key, {
+      bucket: "", project, provider: row.provider, models: row.models,
+      inputTokens: row.inputTokens, outputTokens: row.outputTokens,
+      cacheReadTokens: row.cacheReadTokens, cacheCreationTokens: row.cacheCreationTokens,
+      totalTokens: row.totalTokens, costUSD: row.costUSD, partialPricing: Boolean(row.partialPricing),
+    });
+    else {
+      for (const field of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "totalTokens", "costUSD"] as const) {
+        group[field] += row[field];
       }
+      group.partialPricing ||= row.partialPricing;
+      group.models = [...new Set([...group.models, ...row.models])];
     }
-    rows = [...groups.values()].sort((a,b) => b.costUSD - a.costUSD);
   }
+  return [...groups.values()];
+}
+
+export function serializeReport(report: ReportResult, query: ExportRequest): string {
+  const source = query.view === "projects" ? groupProjectRows(report.rows) : report.rows;
+  const rows = source.map((row, i) => exportRow(row, query, i));
+  if (query.view === "projects") rows.sort((a, b) => b.costUSD - a.costUSD);
   if (!rows.length) throw new Error("No rows to export");
   if (query.format === "json") {
     return JSON.stringify({

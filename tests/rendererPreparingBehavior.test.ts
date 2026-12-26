@@ -7,12 +7,30 @@ const renderer = path.join(__dirname, "..", "src", "renderer");
 const preparing = { portableDataPreparing: true };
 
 describe("portable renderer preparing behavior", () => {
+  it("waits for the saved Live layout before fetching a summary", async () => {
+    const h = rendererHarness({
+      "app:meta": [{ version: "1" }],
+      "settings:get": [{ liveLayout: { hidden: ["stats"], collapsed: [], showCosts: true } }],
+    });
+    h.QB.renderLive = () => {};
+    h.run(path.join(renderer, "shared", "ipc.js"));
+    h.run(path.join(renderer, "tabs", "live-layout.js"));
+    h.run(path.join(renderer, "app-shell.js"));
+    h.handlers.get("quota:update")?.({ snapshots: [] });
+    await flush();
+    await h.handlers.get("quota:ready-ack")?.({ viewMode: "dashboard" });
+    await flush();
+    expect(h.calls).not.toContain("analytics:summary");
+  });
+
   it("retries dashboard summary after preparing and renders valid data", async () => {
     const h = rendererHarness({
       "app:meta": [{ version: "1" }], "settings:get": [{ costWindow: "30d" }, { costWindow: "30d" }],
       "analytics:summary": [preparing, summary, summary, summary],
     });
-    h.run(path.join(renderer, "shared", "ipc.js")); h.run(path.join(renderer, "app-shell.js"));
+    h.run(path.join(renderer, "shared", "ipc.js"));
+    h.run(path.join(renderer, "tabs", "live-layout.js"));
+    h.run(path.join(renderer, "app-shell.js"));
     await h.handlers.get("quota:ready-ack")?.({ viewMode: "dashboard" }); await flush();
     expect(h.document.requireElementById("qs-api-cost").textContent).toContain("Preparing data");
     expect(h.timers.pendingCount()).toBe(1);
@@ -29,7 +47,9 @@ describe("portable renderer preparing behavior", () => {
       "app:meta": [{ version: "1" }], "settings:get": [{ costWindow: "7d" }],
       "analytics:summary": [preparing, thirtyDay, summary, sevenDay],
     });
-    h.run(path.join(renderer, "shared", "ipc.js")); h.run(path.join(renderer, "app-shell.js"));
+    h.run(path.join(renderer, "shared", "ipc.js"));
+    h.run(path.join(renderer, "tabs", "live-layout.js"));
+    h.run(path.join(renderer, "app-shell.js"));
     await h.handlers.get("quota:ready-ack")?.({ viewMode: "dashboard" }); await flush();
     expect(h.timers.pendingCount()).toBe(1);
     const thirtyDayPill = h.document.windowPills.find((pill) => pill.dataset.win === "30d")!;

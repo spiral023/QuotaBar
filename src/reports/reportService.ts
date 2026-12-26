@@ -475,6 +475,7 @@ function isoWeekBucket(date: Date, timezone: string): string {
 }
 
 function entryInDateRange(timestamp: string, timezone: string, since?: string, until?: string): boolean {
+  if (!since && !until) return true;
   const date = localDate(timestamp, timezone);
   if (since && date < since) return false;
   if (until && date > until) return false;
