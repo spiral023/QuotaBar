@@ -33,6 +33,15 @@ describe("calculateTieredCost", () => {
 });
 
 describe("calculateCostFromTokens", () => {
+  it.each([[99999, 2], [100000, 2], [100001, 5]])(
+    "charges the higher output rate only above 200k combined input tokens (%i fresh)", (fresh, expected) => {
+      const costs = calculateCostBreakdown({
+        input_tokens: fresh, cache_read_input_tokens: 80000, cache_creation_input_tokens: 20000, output_tokens: 10,
+      }, { output_cost_per_token: 0.2, output_cost_per_token_above_200k_tokens: 0.5 });
+      expect(costs.outputCostUSD).toBe(expected);
+    },
+  );
+
   it("sums input and output costs", () => {
     const pricing: ModelPricing = {
       input_cost_per_token: 3e-6,

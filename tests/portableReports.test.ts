@@ -232,6 +232,23 @@ describe("portable usage reports", () => {
     }
   });
 
+  it("preserves both providers' token totals for every subset of missing prices", async () => {
+    const { usageEvents } = equivalentFixtures();
+    // Two Claude requests (135 + 270) and two Codex requests (175 + 350).
+    for (let mask = 0; mask < 1 << usageEvents.length; mask++) {
+      const events = usageEvents.map((e, i) => mask & (1 << i) ? {
+        ...e, costUSD: undefined, inputCostUSD: undefined, outputCostUSD: undefined,
+        cacheCreationCostUSD: undefined, cacheReadCostUSD: undefined, pricingVersion: undefined,
+      } : e);
+      for (const type of ["daily", "session"] as const) {
+        const report = await generateUsageReport({ source: "portable", type, timezone: "UTC" }, { usageEvents: events });
+        expect(report.totals.totalTokens, "mask " + mask).toBe(930);
+        expect(report.rows.some(row => row.partialPricing)).toBe(mask !== 0);
+        expect(report.totals.costUSD).toBeCloseTo(events.reduce((sum, e) => sum + (e.costUSD ?? 0), 0), 10);
+      }
+    }
+  });
+
   it("keeps unpriced portable Claude events neutral without pricing lookups", async () => {
     let lookupCalls = 0;
     const resolver = new HistoricalPricingResolver({

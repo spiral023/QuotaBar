@@ -1,9 +1,9 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import * as nodeFs from "node:fs/promises";
 import path from "node:path";
 import { getPortableUsageDir } from "../config/paths";
-import { renameWithRetry, siblingTemporaryPath, writeFileAtomic } from "../shared/atomicFile";
+import { StoreTransaction } from "./storeTransaction";
 import { invalidateDailyRollups, loadDailyRollups, selectDailyRollups, type DailyUsageRollup } from "./dailyRollups";
 import {
   PORTABLE_INGEST_JOURNAL_FILE,
@@ -29,12 +29,11 @@ import {
   requirePortableEvent,
   sanitizePortableEvent
 } from "./usageEventCodec";
-import { buildMetadata, canonicalPath, deduplicateGlobally, deduplicateRepairCandidates, isMissingFile, isRecognizedSiblingTemp, parseRange, parseTransaction, partitionCanonical, PartitionFile, PartitionSnapshot, PendingTransaction, Range, serializeEvents, sha256, snapshotsToMaps, storeRevision, TransactionEntry } from "./usageStoreFormat";
+import { buildMetadata, canonicalPath, deduplicateGlobally, deduplicateRepairCandidates, isMissingFile, isRecognizedSiblingTemp, parseRange, partitionCanonical, PartitionFile, PartitionSnapshot, PendingTransaction, Range, serializeEvents, snapshotsToMaps, storeRevision } from "./usageStoreFormat";
 import { cleanupStaleTemps, readMetadataIdentity, readMetadataPartitions, type StoreFileSystem } from "./usageStoreMaintenance";
 export { validatePortableEventForArchive } from "./usageEventCodec";
 
 const PARTITION_FILE = /^(\d{4}-\d{2})\.jsonl$/;
-const TRANSACTION_FILE = "pending-store-transaction.json";
 interface AppendPlan {
   contents: string;
   events: PortableUsageEvent[];
@@ -89,6 +88,7 @@ export function getSharedUsageStore(rootDir = getPortableUsageDir()): PortableUs
 }
 
 export class PortableUsageStore {
+  private readonly transaction: StoreTransaction;
   private readonly rootDir: string;
   private readonly rootKey: string;
   private readonly partitionCache = new Map<string, PartitionCacheEntry>();
@@ -104,6 +104,12 @@ export class PortableUsageStore {
   ) {
     this.rootDir = path.resolve(rootDir);
     this.rootKey = canonicalPath(this.rootDir);
+    this.transaction = new StoreTransaction(this.rootDir, fileSystem, {
+      kind: "usage",
+      validate: tx => this.validateTransactionPaths(tx),
+      beforeApply: tx => this.invalidateTransactionCaches(tx),
+      afterApply: tx => this.rememberAppendableFiles(tx),
+    });
   }
 
   getIngestStatePath(): string {
@@ -545,7 +551,7 @@ export class PortableUsageStore {
   }
 
   private async prepareStore(): Promise<void> {
-    await this.recoverPendingTransaction();
+    await this.transaction.recover();
     await this.cleanupStaleTemps();
   }
 
@@ -692,36 +698,7 @@ export class PortableUsageStore {
   }
 
   private async commitTransaction(writes: ReadonlyMap<string, string>, removals: readonly string[] = []): Promise<void> {
-    const entries: TransactionEntry[] = [];
-    const stagedTemporaryPaths: string[] = [];
-    const transactionId = randomUUID();
-    const transaction: PendingTransaction = {
-      schemaVersion: 1,
-      transactionId,
-      entries,
-      remove: removals.map((filePath) => this.relativePath(filePath)),
-    };
-    try {
-      for (const [target, contents] of writes) {
-        await this.fileSystem.mkdir(path.dirname(target), { recursive: true });
-        const temporary = siblingTemporaryPath(target);
-        stagedTemporaryPaths.push(temporary);
-        await this.fileSystem.writeFile(temporary, contents, { encoding: "utf8", flag: "wx" });
-        entries.push({
-          target: this.relativePath(target),
-          temporary: this.relativePath(temporary),
-          sha256: sha256(contents),
-        });
-      }
-      await writeFileAtomic(this.transactionPath(), `${JSON.stringify(transaction, null, 2)}\n`, {
-        createParent: true,
-        fileSystem: this.fileSystem,
-      });
-    } catch (error) {
-      await this.cleanupIgnoringErrors(stagedTemporaryPaths);
-      throw error;
-    }
-    await this.rollForward(transaction);
+    await this.transaction.commit(writes, removals);
     this.metadataIdentity = await this.readMetadataIdentity();
     this.metadataPartitions = await this.readMetadataPartitions();
   }
@@ -754,28 +731,7 @@ export class PortableUsageStore {
 
   private readMetadataIdentity() { return readMetadataIdentity(this.fileSystem, this.metadataPath()); }
 
-  private async recoverPendingTransaction(): Promise<void> {
-    const marker = this.transactionPath();
-    let contents: string;
-    try {
-      const markerInfo = await this.fileSystem.lstat(marker);
-      if (!markerInfo.isFile()) throw new Error("Invalid pending portable store transaction");
-      contents = await this.fileSystem.readFile(marker, "utf8");
-    } catch (error) {
-      if (isMissingFile(error)) return;
-      throw error;
-    }
-    let transaction: PendingTransaction;
-    try {
-      transaction = parseTransaction(JSON.parse(contents));
-      this.validateTransactionPaths(transaction);
-    } catch {
-      throw new Error("Invalid pending portable store transaction");
-    }
-    await this.rollForward(transaction);
-  }
-
-  private async rollForward(transaction: PendingTransaction): Promise<void> {
+  private async invalidateTransactionCaches(transaction: PendingTransaction): Promise<void> {
     if (transaction.entries.some(({ target }) => canonicalPath(path.dirname(this.resolveRelative(target))) === canonicalPath(this.eventsDir()))
       || transaction.remove.length > 0) {
       await invalidateDailyRollups(this.rootDir, [...transaction.entries.map((entry) => entry.target), ...transaction.remove]);
@@ -790,27 +746,9 @@ export class PortableUsageStore {
       this.partitionCache.delete(key);
       this.appendableFiles.delete(key);
     }
-    for (const entry of transaction.entries) {
-      const target = this.resolveRelative(entry.target);
-      const temporary = this.resolveRelative(entry.temporary);
-      // The staged file is verified before it is renamed into place, and a
-      // missing staged file means the rename already happened, so the target is
-      // verified instead. Re-reading the target after a successful rename would
-      // hash the same bytes a second time — on a large partition that is tens of
-      // megabytes of pointless reads per commit.
-      if (await this.isRegularFile(temporary)) {
-        const staged = await this.fileSystem.readFile(temporary);
-        if (sha256(staged) !== entry.sha256) throw new Error("Portable store transaction checksum mismatch");
-        await renameWithRetry(temporary, target, { rename: (from, to) => this.fileSystem.rename(from, to) });
-      } else {
-        const committed = await this.readFileIfRegular(target);
-        if (!committed || sha256(committed) !== entry.sha256) {
-          throw new Error("Portable store transaction cannot be recovered safely");
-        }
-      }
-    }
-    for (const removal of transaction.remove) await this.removeObsoletePartition(removal);
-    await this.removeMarkerIfOwned(transaction.transactionId);
+  }
+
+  private async rememberAppendableFiles(transaction: PendingTransaction): Promise<void> {
     // Record what was just written so the next insert-only reconcile can append
     // to these files instead of rewriting them.
     for (const entry of transaction.entries) {
@@ -859,51 +797,7 @@ export class PortableUsageStore {
       && canonicalPath(path.dirname(target)) === canonicalPath(this.eventsDir()));
   }
 
-  private async removeMarkerIfOwned(transactionId: string): Promise<void> {
-    try {
-      const marker = parseTransaction(JSON.parse(await this.fileSystem.readFile(this.transactionPath(), "utf8")));
-      if (marker.transactionId === transactionId) await this.fileSystem.unlink(this.transactionPath());
-    } catch (error) {
-      if (!isMissingFile(error) && !(error instanceof SyntaxError)) return;
-    }
-  }
-
   private cleanupStaleTemps() { return cleanupStaleTemps(this.fileSystem, this.rootDir); }
-
-  private async removeObsoletePartition(relative: string): Promise<void> {
-    const filePath = this.resolveRemoval(relative);
-    try {
-      const info = await this.fileSystem.lstat(filePath);
-      if (!info.isFile()) throw new Error("Refusing to remove a non-file portable partition");
-      await this.fileSystem.unlink(filePath);
-    } catch (error) {
-      if (!isMissingFile(error)) throw error;
-    }
-  }
-
-  private async cleanupIgnoringErrors(paths: readonly string[]): Promise<void> {
-    for (const filePath of paths) {
-      try {
-        await this.fileSystem.unlink(filePath);
-      } catch {
-        // Preserve the primary staging failure; recognized stale temps are cleaned later.
-      }
-    }
-  }
-
-  private async isRegularFile(filePath: string): Promise<boolean> {
-    try {
-      return (await this.fileSystem.lstat(filePath)).isFile();
-    } catch (error) {
-      if (isMissingFile(error)) return false;
-      throw error;
-    }
-  }
-
-  private async readFileIfRegular(filePath: string): Promise<Buffer | undefined> {
-    if (!(await this.isRegularFile(filePath))) return undefined;
-    return this.fileSystem.readFile(filePath);
-  }
 
   private resolveRemoval(relative: string): string {
     const resolved = this.resolveRelative(relative);
@@ -921,12 +815,6 @@ export class PortableUsageStore {
       throw new Error("Invalid portable transaction path");
     }
     return resolved;
-  }
-
-  private relativePath(filePath: string): string {
-    const relative = path.relative(this.rootDir, filePath);
-    this.resolveRelative(relative);
-    return relative;
   }
 
   private eventsDir(): string {
@@ -957,9 +845,6 @@ export class PortableUsageStore {
     }
   }
 
-  private transactionPath(): string {
-    return path.join(this.rootDir, TRANSACTION_FILE);
-  }
 }
 
 function isValidMonth(month: string): boolean {

@@ -64,6 +64,38 @@ describe("portable usage ingestion", () => {
     await rm(rootDir, { recursive: true, force: true });
   });
 
+  it("counts one remote compaction across partial writes, copied sessions, archiving and restarts", async () => {
+    const active = path.join(rootDir, "sessions");
+    const archive = path.join(rootDir, "archived_sessions");
+    const file = path.join(active, "rollout.jsonl");
+    const mirror = path.join(active, "fork.jsonl");
+    await mkdir(active);
+    await mkdir(archive);
+    const dirs = [active, archive];
+    async function check(expected: number[]) {
+      await ingestPortableUsage({ store: new PortableUsageStore(rootDir), statePath, claudeRefs: [], codexSessionsDirs: dirs });
+      const live = await readCodexTokensForPeriod(dirs, new Date(0));
+      expect(live.map(e => e.totalTokens)).toEqual(expected);
+      const stored = await store.read();
+      expect(stored.map(e => e.inputTokens + e.outputTokens)).toEqual(expected);
+      expect(JSON.stringify(stored)).not.toContain("fixture-response");
+    }
+    await writeFile(file, JSON.stringify({
+      timestamp: "2026-12-01T10:00:00Z", type: "token_usage_record",
+      payload: { response_id: "fixture-response", model: "gpt-5.5", usage: { input_tokens: 40 } },
+    }) + "\n");
+    await check([]);
+    await appendFile(file, JSON.stringify({ type: "compacted", payload: { compaction_response_id: "fixture-response" } }));
+    await check([40]);
+    await nodeFs.copyFile(file, mirror);
+    await check([40]);
+    await rename(file, path.join(archive, path.basename(file)));
+    await check([40]);
+    await rm(mirror);
+    await check([40]);
+    await check([40]);
+  });
+
   it("counts a rollout once across active, copied and archive-only states", async () => {
     const home = path.join(rootDir, ".codex");
     const active = path.join(home, "sessions", "2026", "12", "31");

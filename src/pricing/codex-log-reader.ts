@@ -40,6 +40,8 @@ export interface CodexTokenEvent {
   cacheReadCostUSD?: number;
   pricingVersion?: string;
   sourceEventId?: string;
+  /** A matched compaction can be copied into a different rollout. */
+  compactionResponseId?: string;
   /** Original encounter ordinal when replay filtering removed earlier events. */
   sourceOrdinal?: number;
 }
@@ -89,6 +91,8 @@ export async function listCodexSourceFiles(sessionsDir: string | string[]): Prom
 
 export interface StrictCodexReaderDependencies {
   createReadStream?: (filePath: string, options: { encoding: BufferEncoding }) => NodeJS.ReadableStream;
+  /** Optional evidence for the read-only historical duplicate preview. */
+  onRepeatedUsage?: (repeat: CodexTokenEvent, previous: CodexTokenEvent) => void;
 }
 
 /** Strict ingestion listing: configured directory I/O errors propagate. */
@@ -126,12 +130,17 @@ async function readCodexEvents(
   dependencies: StrictCodexReaderDependencies = {},
 ): Promise<CodexTokenEvent[]> {
   const events: CodexTokenEvent[] = [];
+  const compactions = new Set<string>();
   const cached = strict ? undefined : codexFileCache.startScan(refs);
   for (const ref of refs) {
     const parsed = cached
       ? await cached(ref.file, () => parseCodexJsonlFile(ref.file, ref.baseDir))
       : await parseCodexJsonlFile(ref.file, ref.baseDir, true, dependencies);
     for (const event of parsed) {
+      if (event.compactionResponseId) {
+        if (compactions.has(event.compactionResponseId)) continue;
+        compactions.add(event.compactionResponseId);
+      }
       if (billingStart || billingEnd) {
         const ms = Date.parse(event.timestamp);
         if (!Number.isFinite(ms) || (billingStart && ms < billingStart.getTime()) || (billingEnd && ms > billingEnd.getTime())) continue;
@@ -163,6 +172,32 @@ async function parseCodexJsonlFile(
   let previousTotals = zeroTotals();
   let speed: CodexTokenEvent["speed"];
   const fork = new ForkBoundary();
+  const compactions = new CompactionTracker();
+  const session = path.basename(filePath, ".jsonl");
+  const directory = path.relative(sessionsDir, path.dirname(filePath)) || ".";
+
+  function makeEvent(entry: Record<string, unknown>, info: Record<string, unknown>, delta: TokenTotals): CodexTokenEvent | undefined {
+    const timestamp = typeof entry.timestamp === "string" ? entry.timestamp
+      : typeof entry.timestamp === "number" && Number.isSafeInteger(entry.timestamp)
+        && entry.timestamp >= 1e12 && entry.timestamp < 1e13
+        ? new Date(entry.timestamp).toISOString() : null;
+    if (!timestamp || !usageTimestamp(timestamp)) return;
+    const model = resolveModel(info, currentModel);
+    const read = Math.min(delta.cached_input_tokens, delta.input_tokens);
+    const write = Math.min(delta.cache_write_input_tokens, delta.input_tokens - read);
+    return {
+      timestamp, model, isFallback: model === "gpt-5", session, directory,
+      ...(currentProjectName ? { projectName: currentProjectName } : {}),
+      inputTokens: delta.input_tokens,
+      cachedInputTokens: read,
+      ...(write ? { cacheCreationTokens: write } : {}),
+      ...(speed ? { speed } : {}),
+      outputTokens: delta.output_tokens,
+      reasoningOutputTokens: delta.reasoning_output_tokens,
+      totalTokens: delta.total_tokens,
+      ...(typeof entry.id === "string" && entry.id ? { sourceEventId: entry.id } : {}),
+    };
+  }
 
   try {
     const rl = createInterface({
@@ -193,8 +228,25 @@ async function parseCodexJsonlFile(
       }
 
       const payload = asRecord(entry.payload);
+      if (entry.type === "compacted") {
+        const id = identifier(payload?.compaction_response_id);
+        const event = id && compactions.mark(id);
+        if (event) events.push(event);
+        continue;
+      }
       if (entry.type === "token_usage_record") {
         fork.marker(payload?.thread_id, events.length, true);
+        const id = identifier(payload?.response_id);
+        const usage = asRecord(payload?.usage);
+        if (!payload || !id || !usage) continue;
+        const delta = extractTotals(usage);
+        if (!delta.input_tokens && !delta.output_tokens) continue;
+        const event = makeEvent(entry, payload, delta);
+        if (!event) continue;
+        event.isFallback = !identifier(payload.model) && !identifier(asRecord(payload.metadata)?.model);
+        event.compactionResponseId = id;
+        const thread = asRecord(payload.thread_token_usage);
+        if (compactions.record(id, event, delta, thread && extractTotals(thread))) events.push(event);
         continue;
       }
       if (entry.type !== "event_msg") continue;
@@ -220,7 +272,13 @@ async function parseCodexJsonlFile(
         // example after a context compaction or a turn_context update. Its
         // last_token_usage then repeats the previous call, which was already
         // counted, so the event carries no new usage.
-        if (sameTotals(totals, oldTotals)) continue;
+        if (sameTotals(totals, oldTotals)) {
+          if (dependencies.onRepeatedUsage && lastUsage && events.length) {
+            const repeat = makeEvent(entry, info, extractTotals(lastUsage));
+            if (repeat) dependencies.onRepeatedUsage(repeat, events[events.length - 1]);
+          }
+          continue;
+        }
         previousTotals = totals;
       } else if (lastUsage) {
         const d = extractTotals(lastUsage);
@@ -234,40 +292,19 @@ async function parseCodexJsonlFile(
         };
       }
 
-      const timestamp = typeof entry.timestamp === "string" ? entry.timestamp
-        : typeof entry.timestamp === "number" && Number.isSafeInteger(entry.timestamp)
-          && entry.timestamp >= 1e12 && entry.timestamp < 1e13
-          ? new Date(entry.timestamp).toISOString() : null;
-      if (!timestamp || !usageTimestamp(timestamp)) continue;
-
       let delta: TokenTotals;
       if (lastUsage) {
         delta = extractTotals(lastUsage);
       } else if (totalUsage) {
-        delta = diffTotals(extractTotals(totalUsage), oldTotals);
+        delta = diffTotals(previousTotals, oldTotals);
       } else {
         continue;
       }
 
-      const model = resolveModel(info, currentModel);
-      const read = Math.min(delta.cached_input_tokens, delta.input_tokens);
-      const write = Math.min(delta.cache_write_input_tokens, delta.input_tokens - read);
-      events.push({
-        timestamp,
-        model,
-        isFallback: model === "gpt-5",
-        session: path.basename(filePath, ".jsonl"),
-        directory: path.relative(sessionsDir, path.dirname(filePath)) || ".",
-        ...(currentProjectName ? { projectName: currentProjectName } : {}),
-        inputTokens: delta.input_tokens,
-        cachedInputTokens: read,
-        ...(write ? { cacheCreationTokens: write } : {}),
-        ...(speed ? { speed } : {}),
-        outputTokens: delta.output_tokens,
-        reasoningOutputTokens: delta.reasoning_output_tokens,
-        totalTokens: delta.total_tokens,
-        ...(typeof entry.id === "string" && entry.id ? { sourceEventId: entry.id } : {}),
-      });
+      const event = makeEvent(entry, info, delta);
+      if (!event) continue;
+      compactions.snapshot(delta, totalUsage && previousTotals);
+      events.push(event);
     }
   } catch (error) {
     if (strict) throw error;
@@ -279,6 +316,48 @@ async function parseCodexJsonlFile(
 
 function identifier(value: unknown): string | undefined {
   return typeof value === "string" ? value.trim() || undefined : undefined;
+}
+
+// Most usage records are normal calls. Only an explicit matching marker
+// authorizes an extra charge, and a local snapshot can already cover it.
+class CompactionTracker {
+  private readonly markers = new Set<string>();
+  private readonly settled = new Set<string>();
+  private readonly pending = new Map<string, { event: CodexTokenEvent; delta: TokenTotals; thread: TokenTotals | null }>();
+  private latest?: string;
+
+  mark(id: string): CodexTokenEvent | undefined {
+    if (this.settled.has(id)) return;
+    const pending = this.pending.get(id);
+    if (!pending) {
+      this.markers.add(id);
+      return;
+    }
+    this.pending.delete(id);
+    this.settled.add(id);
+    return pending.event;
+  }
+
+  record(id: string, event: CodexTokenEvent, delta: TokenTotals, thread: TokenTotals | null): boolean {
+    this.latest = id;
+    if (this.settled.has(id) || this.pending.has(id)) return false;
+    if (this.markers.delete(id)) {
+      this.settled.add(id);
+      return true;
+    }
+    this.pending.set(id, { event, delta, thread });
+    return false;
+  }
+
+  snapshot(delta: TokenTotals, total: TokenTotals | null): void {
+    const id = this.latest;
+    if (!id) return;
+    const record = this.pending.get(id);
+    if (record && (sameTotals(record.delta, delta) || (record.thread && total && sameTotals(record.thread, total)))) {
+      this.pending.delete(id);
+      this.settled.add(id);
+    }
+  }
 }
 
 /** Only discard a proven replay interval. A missing parent or an old log may
@@ -319,7 +398,7 @@ class ForkBoundary {
     // prevents a new import from overwriting an older, unrelated stored event.
     const ordinals = new Map<string, number>();
     for (const [index, event] of events.entries()) {
-      if (event.sourceEventId) continue;
+      if (event.sourceEventId || event.compactionResponseId) continue;
       const key = JSON.stringify([Date.parse(event.timestamp), event.model]);
       const ordinal = ordinals.get(key) ?? 0;
       ordinals.set(key, ordinal + 1);
@@ -337,13 +416,15 @@ function resolveModel(info: Record<string, unknown>, currentModel: string | null
 }
 
 function extractTotals(obj: Record<string, unknown>): TokenTotals {
+  const input = positiveNumber(obj.input_tokens ?? obj.prompt_tokens ?? obj.input);
+  const output = positiveNumber(obj.output_tokens ?? obj.completion_tokens ?? obj.output);
   return {
-    input_tokens: positiveNumber(obj.input_tokens),
-    cached_input_tokens: positiveNumber(obj.cached_input_tokens),
-    cache_write_input_tokens: positiveNumber(obj.cache_write_input_tokens),
-    output_tokens: positiveNumber(obj.output_tokens),
-    reasoning_output_tokens: positiveNumber(obj.reasoning_output_tokens),
-    total_tokens: positiveNumber(obj.total_tokens) || positiveNumber(obj.input_tokens) + positiveNumber(obj.output_tokens),
+    input_tokens: input,
+    cached_input_tokens: positiveNumber(obj.cached_input_tokens ?? obj.cache_read_input_tokens ?? obj.cached_tokens),
+    cache_write_input_tokens: positiveNumber(obj.cache_write_input_tokens ?? obj.cache_creation_input_tokens),
+    output_tokens: output,
+    reasoning_output_tokens: positiveNumber(obj.reasoning_output_tokens ?? obj.reasoning_tokens),
+    total_tokens: positiveNumber(obj.total_tokens) || input + output,
   };
 }
 
@@ -361,6 +442,7 @@ function diffTotals(current: TokenTotals, prev: TokenTotals): TokenTotals {
 function sameTotals(left: TokenTotals, right: TokenTotals): boolean {
   return left.input_tokens === right.input_tokens
     && left.cached_input_tokens === right.cached_input_tokens
+    && left.cache_write_input_tokens === right.cache_write_input_tokens
     && left.output_tokens === right.output_tokens
     && left.reasoning_output_tokens === right.reasoning_output_tokens
     && left.total_tokens === right.total_tokens;

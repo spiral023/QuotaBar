@@ -213,13 +213,47 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
+function cacheSplit(value: unknown): number | undefined {
+  const split = object(value);
+  if (!split) return undefined;
+  const short = split.ephemeral_5m_input_tokens;
+  const long = split.ephemeral_1h_input_tokens;
+  if (short === undefined && long === undefined) return undefined;
+  for (const n of [short, long]) {
+    if (n !== undefined && (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0)) return undefined;
+  }
+  const total = positiveNumber(short) + positiveNumber(long);
+  return Number.isSafeInteger(total) ? total : undefined;
+}
+
+function cacheWrites(usage: Record<string, unknown>): number {
+  if (usage.cache_creation_input_tokens !== undefined) return positiveNumber(usage.cache_creation_input_tokens);
+  const fallback = cacheSplit(usage.cache_creation) ?? 0;
+  if (!Array.isArray(usage.iterations)) return fallback;
+  // The parent split can describe just the first message in an advisor turn.
+  let sum: number | undefined;
+  for (const value of usage.iterations) {
+    const iteration = object(value);
+    if (iteration?.type !== "message") continue;
+    const writes = cacheSplit(iteration.cache_creation);
+    if (writes === undefined) return fallback;
+    sum = (sum ?? 0) + writes;
+    if (!Number.isSafeInteger(sum)) return 0;
+  }
+  return sum ?? fallback;
+}
+
 function counts(usage: Record<string, unknown>): ModelTokens {
   return {
     inputTokens: positiveNumber(usage.input_tokens),
     outputTokens: positiveNumber(usage.output_tokens),
-    cacheCreationTokens: positiveNumber(usage.cache_creation_input_tokens),
+    cacheCreationTokens: cacheWrites(usage),
     cacheReadTokens: positiveNumber(usage.cache_read_input_tokens),
   };
+}
+
+function hasUsage(tokens: ModelTokens): boolean {
+  return tokens.inputTokens + tokens.outputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens > 0;
 }
 
 function processEntry(
@@ -245,17 +279,22 @@ function processEntry(
   const common = { provider: "claude" as const, timestamp, project, session, ...(projectName ? { projectName } : {}) };
   const msgId = text(message.id);
   const cost = entry.costUSD;
+  const tokens = counts(usage);
   const advisors: ClaudeUsageEntry[] = [];
   if (Array.isArray(usage.iterations)) {
     for (const value of usage.iterations) {
       const iteration = object(value);
+      // Auto-compact copies retain the original iterations under zeroed counters.
+      // An advisor alone is legitimate and cannot establish a replay.
+      if (iteration?.type === "message" && usage.input_tokens === 0 && usage.output_tokens === 0
+        && !hasUsage(tokens) && hasUsage(counts(iteration))) return null;
       if (iteration?.type !== "advisor_message") continue;
       advisors.push({ ...common, model: text(iteration.model) ?? "unknown", ...counts(iteration) });
     }
   }
   return {
     entry: {
-      ...common, model: text(message.model) ?? "unknown", ...counts(usage),
+      ...common, model: text(message.model) ?? "unknown", ...tokens,
       ...(usage.speed === "fast" || usage.speed === "standard" ? { speed: usage.speed } : {}),
       ...(msgId ? { sourceEventId: msgId } : {}),
       ...(typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? { costUSD: cost } : {}),

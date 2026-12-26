@@ -331,6 +331,29 @@ describe("PortableUsageStore", () => {
     expect(Object.values(stored.sources)[0].eventIds).toEqual([firstId, secondId]);
   });
 
+  it.each(["2026-07.jsonl", "2026-08.jsonl", "2026-09.jsonl", "ingest-state.json"])(
+    "recovers the same history after interruption at %s and repeated retries", async target => {
+      const state = { schemaVersion: 1 as const, sources: {} };
+      const events = ["07", "08", "09"].map(month => event(month, `2026-${month}-01T00:00:00.000Z`));
+      const failing = new PortableUsageStore(rootDir, {
+        ...nodeFs,
+        async rename(from: PathLike, to: PathLike) {
+          if (path.basename(String(to)) === target) throw Object.assign(new Error("interrupted"), { code: "EIO" });
+          return nodeFs.rename(from, to);
+        },
+      });
+      await expect(failing.reconcileWithIngestState(events, state)).rejects.toThrow("interrupted");
+      const restarted = new PortableUsageStore(rootDir);
+      await restarted.recoverPending();
+      expect(await restarted.read()).toEqual(events);
+      for (const batch of [events, [...events].reverse(), [...events, ...events]]) {
+        await restarted.recoverPending();
+        await restarted.reconcileWithIngestState(batch, state);
+        expect(await restarted.read()).toEqual(events);
+      }
+    },
+  );
+
   it("recovers ingest state with partitions after interruption before the state rename", async () => {
     let failStateRename = true;
     const failingFs = {

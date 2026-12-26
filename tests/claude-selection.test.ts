@@ -20,6 +20,69 @@ async function read(files: unknown[][], start?: Date) {
 }
 
 describe("Claude request selection", () => {
+  // f05883a: a repeated request may appear in multiple transcripts and wrappers.
+  it("keeps the same usage and identity under permutations of direct, nested and sidechain copies", async () => {
+    for (let mask = 0; mask < 32; mask++) {
+      const direct = line(1 + mask * 37, first, "primary", "request");
+      const expected = fromClaudeEntries(await read([[direct]]));
+      const files: unknown[][] = [[direct]];
+      for (let i = 0; i < 5; i++) {
+        const copy = { ...direct, sessionId: "copy-" + i, isSidechain: i % 2 === 0 };
+        const file = [copy.isSidechain ? copy : { type: "progress", data: { message: copy } }];
+        if (mask & (1 << i)) files.push(file);
+        else files.unshift(file);
+      }
+      expect(fromClaudeEntries(await read(files)), "mask " + mask).toEqual(expected);
+    }
+  });
+
+  it("uses complete cache write splits only when Claude omits the total", async () => {
+    const main = line(12);
+    const split = { ephemeral_5m_input_tokens: 7, ephemeral_1h_input_tokens: 13 };
+    const message = { type: "message", cache_creation: split };
+    const advisor = { type: "advisor_message", model: "claude-opus-5", cache_creation: split };
+    async function writes(extra: object) {
+      const usage = { ...main.message.usage, cache_creation: split, ...extra };
+      return (await read([[{ ...main, message: { ...main.message, usage } }]])).map(e => e.cacheCreationTokens);
+    }
+    expect(await writes({})).toEqual([20]);
+    expect(await writes({ cache_creation_input_tokens: 0 })).toEqual([0]);
+    expect(await writes({ iterations: [message, advisor, message] })).toEqual([40, 20]);
+    expect(await writes({ iterations: [message, message, { type: "message" }] })).toEqual([20]);
+    expect(await writes({ cache_creation_input_tokens: 9, iterations: [message] })).toEqual([9]);
+    expect(await writes({ cache_creation: { ephemeral_5m_input_tokens: Number.MAX_SAFE_INTEGER, ephemeral_1h_input_tokens: 1 } })).toEqual([0]);
+  });
+
+  it("keeps legitimate advisor-only usage when no message iteration reports usage", async () => {
+    const main = line(0);
+    const advisor = { type: "advisor_message", model: "claude-opus-5", input_tokens: 11 };
+    const usage = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, iterations: [advisor] };
+    expect((await read([[{ ...main, message: { ...main.message, usage } }]])).map(e => e.inputTokens)).toEqual([0, 11]);
+  });
+
+  it("ignores compacted Claude copies with stale iterations, even without the original (ccusage #2672)", async () => {
+    const main = line(50, first, "original", "r");
+    const usage = { input_tokens: 4, output_tokens: 50, cache_read_input_tokens: 100, cache_creation_input_tokens: 1000 };
+    const iterations = [
+      { type: "message", ...usage },
+      { type: "advisor_message", model: "claude-opus-5", input_tokens: 500, output_tokens: 200 },
+    ];
+    const original = { ...main, message: { ...main.message, usage: { ...usage, iterations } } };
+    const copy = { ...main, sessionId: "continued", message: { ...main.message, usage: {
+      input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+      cache_creation: { ephemeral_5m_input_tokens: 1000 }, iterations,
+    } } };
+    for (const replay of [copy, { type: "progress", data: { message: copy } }]) {
+      expect(await read([[replay]])).toEqual([]);
+      for (const files of [[[original], [replay]], [[replay], [original]]]) {
+        expect(await read(files)).toMatchObject([
+          { inputTokens: 4, outputTokens: 50, cacheReadTokens: 100, cacheCreationTokens: 1000 },
+          { inputTokens: 500, outputTokens: 200 },
+        ]);
+      }
+    }
+  });
+
   it("ignores invalid dates without displacing a valid request or dropping the file", async () => {
     const result = await read([[
       line(30, first, "s", "request"),

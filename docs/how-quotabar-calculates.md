@@ -19,7 +19,7 @@ The live cards read local provider logs. The portable importer tracks file chang
 
 ### Which lines are counted?
 
-QuotaBar looks for a dated message with usage counts. It also recognizes messages inside progress records. A separate `advisor_message` iteration contributes usage under its own model. Other iterations are already represented by the main counters. A typical entry looks like this.
+QuotaBar looks for a dated message with usage counts. It also recognizes messages inside progress records. A separate `advisor_message` iteration contributes usage under its own model. Other iterations are normally represented by the main counters. A typical entry looks like this.
 
 ```json
 {
@@ -40,6 +40,8 @@ QuotaBar looks for a dated message with usage counts. It also recognizes message
 
 ### Deduplication
 
+After automatic compaction, a continued transcript can contain a copy with zeroed main counters and the original iterations. If the main input and output are explicitly zero, both cache counts are zero and a regular message iteration still reports usage, QuotaBar skips that copy including its advisors. An advisor alone does not establish a copy.
+
 The reader groups repeated snapshots by request ID and message ID. It prefers a primary message over a sidechain replay and a direct record over a nested copy. Among equivalent candidates it favors the larger usage count. Within a session, a fuller streaming snapshot keeps the earliest timestamp so it can update the existing event.
 
 Without a request ID, the reader uses the session, message ID and timestamp. It also recognizes linked fragments with matching input counts and model. A reused message ID alone cannot establish that two calls are the same.
@@ -55,6 +57,8 @@ For incremental imports, the local index retains short hashes of request ownersh
 | CACHE + | `cache_creation_input_tokens` | Tokens newly written to the cache |
 | CACHE ▷ | `cache_read_input_tokens` | Tokens read from the cache (cheaper) |
 | TOTAL | Sum of all four | All processed tokens |
+
+An explicit cache write count takes precedence, including zero. If it is absent, QuotaBar adds the five-minute and one-hour counts in `cache_creation`. When every regular message iteration supplies a split, their sum takes precedence over the parent split, which can describe only the first message. Advisor writes stay with the advisor model. QuotaBar uses the model's cache write rate for both durations.
 
 ```
 TOTAL = INPUT + OUTPUT + CACHE+ + CACHE▷
@@ -124,6 +128,10 @@ Codex writes either cumulative session totals (`total_token_usage`) or per-turn 
 - Otherwise, a supplied `last_token_usage` is the delta. When only `total_token_usage` is available, the reader subtracts the previous counters and clamps each difference at zero.
 - An invalid timestamp excludes that event. Reading its cumulative counters still advances the baseline so that the next valid turn does not absorb its usage.
 
+### Automatic compaction
+
+Codex can report a compaction request separately from its ordinary counters. QuotaBar pairs a `token_usage_record` with a `compacted` marker in the same rollout by response ID, in either order. If an advancing count between the record and marker already matches the request usage or its thread total, only that count contributes. Otherwise the separate request uses its own timestamp, the recorded model or current context, and the active service tier. It leaves the cumulative baseline unchanged. Copies of the separate request share an identity across rollouts. Only a hash of the response ID is stored.
+
 ### Token fields
 
 In Codex JSONL, `input_tokens` contains the **total** of all prompt tokens — including the cached portion. QuotaBar converts internally:
@@ -137,6 +145,8 @@ In Codex JSONL, `input_tokens` contains the **total** of all prompt tokens — i
 | TOTAL | `total_tokens` or `input_tokens + output_tokens` | Reasoning is already part of output |
 
 Portable reports sum fresh input, cache reads, cache writes and output.
+
+The reader also accepts `cache_read_input_tokens` and `cache_creation_input_tokens` as aliases. Each input token contributes to only one category, with reads taking precedence over writes.
 
 Both providers therefore mean the same thing by INPUT: *fresh, uncached tokens*.
 
@@ -312,6 +322,18 @@ The automatic backup is private, full, and intended for same-machine recovery. I
 ---
 
 ## Comparison with ccusage
+
+The additional reference cases below use the [Claude](https://github.com/ccusage/ccusage/blob/61271ec6/rust/crates/ccusage/tests/claude_cli.rs) and [Codex](https://github.com/ccusage/ccusage/blob/61271ec6/rust/crates/ccusage/tests/codex_cli.rs) tests at revision `61271ec6`. The QuotaBar tests use synthetic inputs and run without a ccusage installation or personal logs.
+
+| Case | Expected tokens | QuotaBar before | QuotaBar after |
+|---|---:|---:|---:|
+| Claude compacted advisor copy alone | 0 | 700 | 0 |
+| Claude original plus copy, either order | 1,854 | 1,854 | 1,854 |
+| Codex subagent, issue 1970 | 1,010 | 1,010 | 1,010 |
+| Codex fork, issue 2046 | 20,200 | 20,200 | 20,200 |
+| Codex separate compaction with 40 input tokens | 40 | 0 | 40 |
+
+These changes apply when logs are read. Unchanged files are not automatically reimported, and previously stored events are not purged. The comparison covers token accounting on the listed inputs. It does not validate provider invoices.
 
 The reference checks use [ccusage's Claude fixtures](https://github.com/ccusage/ccusage/blob/ec5196c0a7ec35f40584dc910a2d6dcac0ee40b0/rust/crates/ccusage/tests/golden/claude.rs) and [Codex issue 2046](https://github.com/ccusage/ccusage/blob/ec5196c0a7ec35f40584dc910a2d6dcac0ee40b0/rust/crates/ccusage/tests/fixtures/codex/issue_2046.jsonl). The seven-file Claude example yields 58,716 tokens. The marked Codex fork contributes 20,200 tokens. These totals describe those examples only.
 

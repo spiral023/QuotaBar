@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.3 - 2026-12-26
+
+- Fix inflated Claude usage after context compaction. When the total cache write count is missing, use the reported five-minute and one-hour counts.
+- Include separately reported Codex compaction requests and avoid counting requests already covered by a usage snapshot. Recognize additional cache and reasoning fields.
+- Check every staged partition before replacing any file during usage and quota recovery. Existing store formats remain compatible.
+- Keep the active sort visible in the Models summary view.
+
+These fixes apply when QuotaBar reads logs. The update does not automatically rescan unchanged files or remove historical entries.
+
 ## 3.0.2 - 2026-12-22
 
 - Refresh the Models view with 46 Artificial Analysis Intelligence Index v5.1 scores and 41 Coding Agent Index v2.1 scores as of December 22, 2026.

@@ -4,7 +4,7 @@ import { storedCodexTier } from "../pricing/codex-pricing";
 import type { CodexTokenEvent } from "../pricing/codex-log-reader";
 import type { ClaudeUsageEntry } from "../pricing/jsonl-reader";
 import { basenameAnySeparator, plainClaudeProjectName } from "../shared/projectName";
-import { eventId, sessionKey } from "./eventIdentity";
+import { codexCompactionId, eventId, sessionKey } from "./eventIdentity";
 import { PORTABLE_STORE_VERSION, type PortableProvider, type PortableUsageEvent } from "./types";
 
 const reverseProvenance = new WeakMap<object, { id: string; sessionKey: string }>();
@@ -73,11 +73,14 @@ export function fromCodexEvents(events: readonly CodexTokenEvent[]): PortableUsa
     const provenance = reverseProvenance.get(entry);
     const occurredAt = normalizeTimestamp(entry.timestamp, "Codex");
     const identitySession = providerIdentitySession(entry.session, entry.sourceEventId);
-    const ordinal = entry.sourceEventId ? 0 : entry.sourceOrdinal ?? nextOrdinal(ordinals, "codex", occurredAt, entry.model, identitySession);
+    const ordinal = entry.sourceEventId || entry.compactionResponseId ? 0
+      : entry.sourceOrdinal ?? nextOrdinal(ordinals, "codex", occurredAt, entry.model, identitySession);
     const projectName = basenameAnySeparator(entry.projectName);
     return {
       schemaVersion: PORTABLE_STORE_VERSION,
-      id: provenance?.id ?? eventId({ provider: "codex", occurredAt, model: entry.model, session: identitySession, ordinal }),
+      id: provenance?.id ?? (entry.compactionResponseId
+        ? codexCompactionId(entry.compactionResponseId)
+        : eventId({ provider: "codex", occurredAt, model: entry.model, session: identitySession, ordinal })),
       provider: "codex",
       occurredAt,
       model: entry.model,

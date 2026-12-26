@@ -1,7 +1,9 @@
 import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { readCodexTokensFromFilesStrict } from "../src/pricing/codex-log-reader";
-import { fromCodexEvents } from "../src/portable/eventAdapters";
+import { fromCodexEvents, toCodexEvents } from "../src/portable/eventAdapters";
+import { codexBreakdown } from "../src/pricing/codex-pricing";
+import { sumBreakdown } from "../src/pricing/cost-calculator";
 
 const timestamp = "2026-11-01T09:42:09.000Z";
 const meta = (id = "child", parent = "parent") => ({
@@ -27,6 +29,63 @@ async function parse(lines: unknown[], session = "child") {
 }
 
 describe("Codex fork ownership", () => {
+  // a1cd440 and 09de7ec: insert replays into a sequence with known deltas.
+  it("preserves each real turn under arbitrary repeats and equivalent cumulative encodings", async () => {
+    for (let seed = 0; seed < 64; seed++) {
+      const lines: unknown[] = [];
+      const expected: number[] = [];
+      let total = 0;
+      for (let i = 0; i < 6; i++) {
+        const input = 1 + (seed * 31 + i * 7) % 500;
+        total += input;
+        expected.push(input);
+        const cumulative = { input_tokens: total };
+        const info = { total_token_usage: cumulative,
+          ...(seed & (1 << i) ? { last_token_usage: { input_tokens: input } } : {}) };
+        lines.push({ timestamp, type: "event_msg", payload: { type: "token_count", info } });
+        for (let n = 0; n < (seed + i) % 4; n++) {
+          lines.push({ timestamp, type: "event_msg", payload: { type: "token_count", info: {
+            total_token_usage: cumulative, last_token_usage: { input_tokens: 999 },
+          } } });
+        }
+      }
+      const entries = await parse(lines);
+      expect(entries.map(e => e.inputTokens), "seed " + seed).toEqual(expected);
+      expect(new Set(fromCodexEvents(entries).map(e => e.id)).size).toBe(expected.length);
+    }
+  });
+
+  it("conserves tokens and uniform-rate cost across cache and reasoning partitions", async () => {
+    const pricing = { input_cost_per_token: 1, output_cost_per_token: 1 };
+    for (const input of [0, 1, 13, 199999, 200000, 200001]) {
+      for (const read of [0, Math.floor(input / 2), input, input + 1]) {
+        for (const write of [0, 1, input, input + 1]) {
+          const last = { input_tokens: input, output_tokens: 15, reasoning_output_tokens: 12,
+            cached_input_tokens: read, cache_write_input_tokens: write };
+          const events = await parse([{ timestamp, type: "event_msg", payload: {
+            type: "token_count", info: { last_token_usage: last },
+          } }]);
+          const [event] = fromCodexEvents(events);
+          const label = JSON.stringify({ input, read, write });
+          expect(event.inputTokens + event.cacheCreationTokens + event.cacheReadTokens, label).toBe(input);
+          expect(toCodexEvents([event])[0].totalTokens, label).toBe(input + 15);
+          expect(sumBreakdown(codexBreakdown(event, pricing, "standard")!), label).toBe(input + 15);
+        }
+      }
+    }
+  });
+
+  it("recognizes both cache field spellings and keeps reasoning inside output", async () => {
+    const result = await parse([{ timestamp, type: "event_msg", payload: { type: "token_count", info: {
+      last_token_usage: { input_tokens: 100, cache_read_input_tokens: 50, cache_creation_input_tokens: 30,
+        output_tokens: 20, reasoning_tokens: 15 },
+    } } }]);
+    expect(result).toMatchObject([{ totalTokens: 120, reasoningOutputTokens: 15 }]);
+    expect(fromCodexEvents(result)).toMatchObject([
+      { inputTokens: 20, cacheReadTokens: 50, cacheCreationTokens: 30, outputTokens: 20 },
+    ]);
+  });
+
   it("isolates a malformed date without shifting its cumulative usage to a later day", async () => {
     const cumulative = (timestamp: string, input: number) => ({
       timestamp, type: "event_msg", payload: { type: "token_count", info: {

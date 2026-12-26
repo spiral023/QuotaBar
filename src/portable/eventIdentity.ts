@@ -15,6 +15,11 @@ export function sessionKey(
   return hash(["session", provider, raw]);
 }
 
+// A replay in another session can have a different timestamp or inferred model.
+export function codexCompactionId(responseId: string): string {
+  return hash(["codex-compaction", responseId]);
+}
+
 export function eventId(input: {
   domain?: string;
   provider: PortableProvider;
