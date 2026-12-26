@@ -12,7 +12,8 @@ const { DetailsWindowController } = require('../dist/main/detailsWindow');
 const { saveSettings, defaultSettings } = require('../dist/config/settings');
 const { getSharedUsageStore } = require('../dist/portable/usageStore');
 const { markMigrationRunning, markMigrationComplete, markMigrationFailed } = require('../dist/portable/migration');
-const { getPortableMigrationPath } = require('../dist/config/paths');
+const { getPortableMigrationPath, getPortableQuotaDir } = require('../dist/config/paths');
+const { UsageWorkerClient } = require('../dist/main/usageWorkerClient');
 const { initializeUpdater } = require('../dist/main/updater');
 const { openOnboardingWindow } = require('../dist/main/onboardingWindow');
 global.smokeOpenOnboarding = () => openOnboardingWindow([]);
@@ -119,7 +120,12 @@ app.whenReady().then(async () => {
     global.benchTray = new TrayController([], { onRefresh() {} }, async () => {});
     global.benchTray.getTray().removeAllListeners();
   }
+  const usage = new UsageWorkerClient(getPortableMigrationPath(), {
+    getModelPricingBatch: async () => { throw new Error('Offline fixture'); },
+  }, getPortableQuotaDir());
   global.smokeController = new DetailsWindowController(() => null, undefined, undefined, {
+    runReports: query => usage.runReports(query),
+    allTimeSummary: input => usage.summary(input),
     readAccounts: benchmark ? undefined : async (settings, _, refresh) => [
       ...(settings.additionalAccounts ? [{ provider: 'codex', label: 'Codex · Account 2', metrics: ['5h 10.0% used', 'Week 28.0% used'], status: 'ok' }] : []),
       ...(settings.openRouterEnabled ? [{ provider: 'openrouter', label: 'OpenRouter', metrics: ['Key limit left $25.00', 'Today $1.00'], status: 'ok' }] : []),

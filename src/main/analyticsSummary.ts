@@ -95,7 +95,7 @@ export function topModelsForFilters(claude: ReportRow[], codex: ReportRow[], lim
   return ranked.filter(item => ++counts[item.provider] <= limit);
 }
 
-export function computeAvgSessionMinutes(entries: ClaudeUsageEntry[]): number {
+export function computeAvgSessionMinutes(entries: Pick<ClaudeUsageEntry, "timestamp" | "session" | "project">[]): number {
   const sessionMap = new Map<string, { min: number; max: number; count: number }>();
   for (const entry of entries) {
     const ts  = new Date(entry.timestamp).getTime();

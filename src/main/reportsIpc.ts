@@ -3,9 +3,8 @@ import path from "node:path";
 import { writeFileAtomic } from "../shared/atomicFile";
 import { exportQuery, serializeReport, type ExportRequest } from "../reports/exportReport";
 import type { Settings } from "../config/settings";
-import { getSharedUsageStore } from "../portable/usageStore";
 import { planChangePoints } from "../pricing/plan-cost";
-import { generateUsageReport, portableReadRange } from "../reports/reportService";
+import { runPortableReports, type PortableReportQuery } from "../reports/portableReports";
 import type { ReportRequest, ReportResult } from "../reports/types";
 import type { AgentMonitor } from "../usage/agentActivity";
 import { ProjectCatalog } from "../reports/projectCatalog";
@@ -18,6 +17,7 @@ const PORTABLE_DATA_PREPARING = { portableDataPreparing: true } as const;
 export function registerReportIpc(
   isReady: () => Promise<boolean>, runtimeSettings: () => Promise<Settings>, monitor: AgentMonitor,
   projectReport: (query: ExportRequest) => Promise<ReportResult>,
+  runReports: (query: PortableReportQuery) => Promise<ReportResult[]> = runPortableReports,
 ): void {
 
     const projects = new ProjectCatalog();
@@ -32,16 +32,14 @@ export function registerReportIpc(
       const { projectLabel, ...request } = query;
       const settings = await runtimeSettings();
       const anonymous = settings.anonymizeAccounts !== false;
-      const usageEvents = projectLabel === undefined ? undefined : projects.filter(
-        await getSharedUsageStore().read(portableReadRange(request.since, request.until)), projectLabel, anonymous,
-      );
-      const report = await generateUsageReport({ ...request, source: "portable" }, { settings, usageEvents });
+      const projectName = projectLabel === undefined ? undefined : projects.resolve(projectLabel, anonymous);
+      const [report] = await runReports({ request, projectName });
       // Resolve the filter in the dashboard's namespace before applying file privacy.
       const hideNames = exportAnonymous ?? anonymous;
       const label = (name?: string) => projects.label(name, hideNames);
       return {
         report: rendererReportMapper(hideNames, label)(report), settings,
-        exportProject: usageEvents?.length ? label(usageEvents[0].projectName) : undefined,
+        exportProject: projectName && report.rows.length ? label(projectName) : undefined,
       };
     }
 
@@ -109,12 +107,7 @@ export function registerReportIpc(
         ? request.providers.filter((item): item is "claude" | "codex" => item === "claude" || item === "codex")
         : ["claude", "codex"] as const;
       const { providers: _ignored, ...base } = request;
-      const range = portableReadRange(base.since, base.until);
-      const usageEvents = await getSharedUsageStore().read(range);
-      const reports = await Promise.all(providers.map((provider) => generateUsageReport(
-        { ...base, provider, source: "portable" },
-        { settings, usageEvents },
-      )));
+      const reports = await runReports({ request: base, providers });
       const present = rendererReportMapper(settings.anonymizeAccounts !== false);
       return Object.fromEntries(providers.map((provider, index) => [provider, present(reports[index])]));
     });

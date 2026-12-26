@@ -96,9 +96,13 @@ function actionGroups(buttons) {
 QB.portalTip.bindDataTips(document.getElementById('providers'), '[data-tip]');
 document.body.addEventListener('scroll', () => QB.portalTip.hide());
 
-QB.ipc.on('tray:state', ({ providers, buttons, updated }) => {
+QB.ipc.on('tray:state', ({ providers, buttons, updated, opening, revision }) => {
   QB.portalTip.hide();
-  const active = document.activeElement?.dataset.command || 'dashboard';
+  if (opening) {
+    document.getElementById('tray-actions').classList.remove('keyboard');
+    document.body.scrollTop = 0;
+  }
+  const active = opening ? 'dashboard' : document.activeElement?.dataset.command || 'dashboard';
   document.getElementById('updated').textContent = updated ? `Updated ${updated}` : '';
   document.getElementById('providers').innerHTML = providers.map(providerRow).join('');
   document.getElementById('tray-actions').innerHTML = actionGroups(buttons);
@@ -106,7 +110,7 @@ QB.ipc.on('tray:state', ({ providers, buttons, updated }) => {
   // Size the frameless popup after the bundled fonts have their final metrics.
   document.fonts.ready.then(() => {
     const height = Math.ceil(document.querySelector('main').getBoundingClientRect().height);
-    QB.ipc.send('tray:ready', Math.min(4096, height));
+    QB.ipc.send('tray:ready', { height: Math.min(4096, height), revision });
   });
 });
 
@@ -118,7 +122,7 @@ document.addEventListener('click', event => {
 document.addEventListener('pointerdown', () => document.getElementById('tray-actions').classList.remove('keyboard'));
 document.addEventListener('keydown', event => {
   document.getElementById('tray-actions').classList.add('keyboard');
-  if (event.key === 'Escape') { window.close(); return; }
+  if (event.key === 'Escape') { QB.ipc.send('tray:dismiss'); return; }
   const buttons = [...document.querySelectorAll('[data-command]')];
   const index = buttons.indexOf(document.activeElement);
   const target = {

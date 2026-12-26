@@ -6,24 +6,32 @@ const { spawn, spawnSync } = require('node:child_process');
 
 (async () => {
   assert.equal(process.platform, 'win32', 'Windows Sandbox requires Windows');
-  const published = process.argv.includes('--from-3.0.3');
-  const root = path.resolve(published ? 'package-output/update-3.0.3' : 'package-output/update-smoke');
-  const baseline = published ? '3.0.3' : '2.3.1';
-  const target = published ? '3.0.4' : '2.3.2'; // Guest-only version, never published.
+  const releases = new Map([
+    ['3.0.3', { target: '3.0.4', sha256: '15635dac5a641f211a31d2a57171d53c85f39f219c6c5eeaafb3ff6419ada160' }],
+    ['3.1.0', { target: '3.1.1', sha256: '09c8ff38cac3a9cec864cd6dfe5d5cbf29ff794d736205bcc3c012fcc1500fa9' }],
+  ]);
+  const from = process.argv.filter(arg => arg.startsWith('--from-'));
+  assert.ok(from.length <= 1, 'Select one published baseline');
+  const published = from.length === 1;
+  const baseline = published ? from[0].slice('--from-'.length) : '2.3.1';
+  const release = releases.get(baseline);
+  assert.ok(!published || release, 'Unknown published baseline');
+  const target = release?.target ?? '2.3.2';
+  const root = path.resolve(published ? `package-output/update-${baseline}` : 'package-output/update-smoke');
   const builds = published ? [['new', target]] : [['old', baseline], ['new', target]];
   if (published) {
-    const file = 'QuotaBar-3.0.3-setup.exe';
+    const file = `QuotaBar-${baseline}-setup.exe`;
     const installer = path.join(root, 'old', file);
     await fs.mkdir(path.dirname(installer), { recursive: true });
     if (!require('node:fs').existsSync(installer)) {
-      const download = spawnSync('gh', ['release', 'download', 'v3.0.3', '--repo', 'spiral023/QuotaBar',
+      const download = spawnSync('gh', ['release', 'download', 'v' + baseline, '--repo', 'spiral023/QuotaBar',
         '--pattern', file, '--dir', path.dirname(installer)], { stdio: 'inherit', timeout: 180000 });
       assert.equal(download.status, 0, 'Could not download the published installer');
     }
     const hash = require('node:crypto').createHash('sha256');
     for await (const chunk of require('node:fs').createReadStream(installer)) hash.update(chunk);
     // Digest of the original GitHub release asset, independent of the local test feed.
-    assert.equal(hash.digest('hex'), '15635dac5a641f211a31d2a57171d53c85f39f219c6c5eeaafb3ff6419ada160',
+    assert.equal(hash.digest('hex'), release.sha256,
       'Unexpected published installer digest');
   }
   const results = path.join(root, `results-${Date.now()}`);

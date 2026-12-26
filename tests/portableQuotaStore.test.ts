@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DebugRecorder } from "../src/main/debugRecorder";
 import type { SnapshotEvent } from "../src/main/debugEvents";
-import { appendQuotaSnapshots, readQuotaSnapshots } from "../src/portable/quotaStore";
+import { appendQuotaSnapshots, createQuotaProjection, readQuotaSnapshots } from "../src/portable/quotaStore";
 import { buildWindowHistory } from "../src/usage/windowHistory";
 
 function snapshot(
@@ -73,6 +73,26 @@ describe("portable quota store", () => {
     expect(await readdir(path.join(root, "snapshots"))).toEqual(["2026-07.jsonl", "2026-08.jsonl"]);
     expect(await readQuotaSnapshots(root)).toEqual([julyClaude, julyCodex, augustClaude]);
     expect((await readQuotaSnapshots(root))[0].windows).toEqual(julyClaude.windows);
+  });
+
+  it("reuses compact months across ranges, updates changed months and skips deleted ones", async () => {
+    const july = snapshot("codex", "2026-07-31T23:59:59.000Z");
+    const august = snapshot("claude", "2026-08-01T00:00:00.000Z");
+    const later = snapshot("claude", "2026-08-02T00:00:00.000Z");
+    await appendQuotaSnapshots(root, [july, august, later]);
+    let projections = 0;
+    const read = createQuotaProjection(items => {
+      projections++;
+      return items.map(item => ({ ts: item.fetchedAt, status: item.status }));
+    });
+    expect(await read(root, { until: august.fetchedAt })).toHaveLength(2);
+    expect(await read(root, { since: later.fetchedAt })).toEqual([{ ts: later.fetchedAt, status: "ok" }]);
+    expect(projections).toBe(2);
+    await appendQuotaSnapshots(root, [{ ...august, status: "stale" }]);
+    expect(await read(root, {})).toEqual((await readQuotaSnapshots(root)).map(item => ({ ts: item.fetchedAt, status: item.status })));
+    expect(projections).toBe(3);
+    await unlink(path.join(root, "snapshots", "2026-07.jsonl"));
+    expect(await read(root, {})).toHaveLength(2);
   });
 
   it("uses the UTC month for timestamps with an explicit offset", async () => {
@@ -640,7 +660,9 @@ describe("portable quota store", () => {
   it("wires live refresh persistence independently of the debug recorder", async () => {
     const source = await readFile(path.join(process.cwd(), "src", "main", "main.ts"), "utf8");
 
-    expect(source).toContain("appendQuotaSnapshots(getPortableQuotaDir(), snapshots.map(snapshotEvent))");
+    const worker = await readFile(path.join(process.cwd(), "src", "main", "usageWorker.ts"), "utf8");
+    expect(source).toContain("usage.appendQuota(snapshots.map(snapshotEvent))");
+    expect(worker).toContain("appendQuotaSnapshots(workerData.quotaDir, input.snapshots)");
     expect(source).toContain("Portable quota snapshot save failed");
   });
 

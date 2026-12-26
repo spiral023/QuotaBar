@@ -18,6 +18,8 @@ failure paths and focused tests, and the [glossary](../GLOSSARY.md) for terms.
 | `main/rendererSecurity.ts`, `shared/ipcContract.ts` | Sender, frame, channel and argument validation |
 | `shared/rendererIpc.ts` | Typed bridge requests and responses; runtime validation remains authoritative |
 | `main/analyticsWorker.ts`, `main/analyticsActivity.ts` | Background analytics orchestration and shared activity aggregation |
+| `main/usageWorkerClient.ts`, `main/usageWorker.ts` | Portable ingestion, reconciliation, revision checks, migration completion, quota writes, recent activity, History and all-time Quick Stats |
+| `main/tray.ts`, `main/trayMenuWindow.ts` | Tray actions, hidden popup preparation, measurement, reuse and native fallback |
 | `renderer/tabs/analytics-data.js` | Bounded request deduplication, invalidation and timezone-aware cache keys |
 | `renderer/tabs/analytics.js` | Selected range, latest-request rendering and analytics UI |
 | `renderer/tabs/analytics-window-history.js` | Window-history loading, charts and its independent generation |
@@ -31,6 +33,25 @@ failure paths and focused tests, and the [glossary](../GLOSSARY.md) for terms.
 | `main/logging.ts`, `main/asyncLogWriter.ts` | Secret redaction, bounded asynchronous writes, rotation and flush |
 
 ## Canonical and derived data
+
+The usage worker keeps a single store across passes. The main thread resolves
+source roots, schedules stages and retains the pricing history writer and HTTP
+proxy. Price requests carry a model and up to 2,048 timestamps. Full partitions
+stay in the worker during ingestion and reconciliation. The worker shares the
+existing directory locks with report readers. Shutdown stops the scheduler,
+drains outstanding operations and then terminates the worker.
+
+History queries and the all-time summary reuse the import worker's validated
+partitions. Only grouped reports return to the main process. It owns the
+project alias catalog and resolves each filter before dispatch. The dashboard
+loads the selected time window on refresh. Focusing or hovering over Analytics
+and Models can start their reads before the tab opens.
+
+The analytics worker retains up to thirteen UTC months of compact quota
+observations for weekly history and five-hour pressure. Each read checks
+partition identity under the quota lock after transaction recovery. Range
+filters are reapplied even on hits. Regular quota reads still return independent
+full snapshots, including the fields used for budget calculations.
 
 Monthly usage JSONL files are canonical. Daily rollups are derived and excluded
 from portable exports. Their checksummed snapshots include timezone, format,

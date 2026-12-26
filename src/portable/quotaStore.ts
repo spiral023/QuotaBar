@@ -69,29 +69,37 @@ export async function appendQuotaSnapshots(root: string, snapshots: readonly Sna
   });
 }
 
-export async function readQuotaSnapshots(
-  root: string,
-  range: QuotaSnapshotRange = {},
-): Promise<SnapshotEvent[]> {
-  const bounds = parseRange(range);
-  return exclusive(root, async () => {
-    await quotaTransaction(root).recover();
-    const firstMonth = bounds.since === undefined ? undefined : new Date(bounds.since).toISOString().slice(0, 7);
-    const lastMonth = bounds.until === undefined ? undefined : new Date(bounds.until).toISOString().slice(0, 7);
-    const snapshots = await readPartitions(root, (month) => (
-      (!firstMonth || month >= firstMonth) && (!lastMonth || month <= lastMonth)
-    ));
-    const unique = new Map<string, SnapshotEvent>();
-    for (const item of snapshots.sort(compareSnapshots)) {
-      const timestamp = Date.parse(item.fetchedAt);
-      if ((bounds.since === undefined || timestamp >= bounds.since)
-        && (bounds.until === undefined || timestamp <= bounds.until)) {
-        const key = identity(item);
-        unique.set(key, unique.has(key) ? mergeSnapshots(unique.get(key)!, item) : item);
-      }
-    }
-    return [...unique.values()].map(cloneSnapshot);
-  });
+export function readQuotaSnapshots(root: string, range: QuotaSnapshotRange = {}): Promise<SnapshotEvent[]> {
+  return readByMonth(root, range, month => readCanonicalMonth(root, month), row => row.fetchedAt);
+}
+
+/** Keep only the small, time-stamped projection used by the analytics worker.
+ * The file identity check and the read both happen under the normal store lock. */
+export function createQuotaProjection<T extends { ts: string }>(
+  project: (snapshots: readonly SnapshotEvent[]) => T[],
+): (root: string, range: QuotaSnapshotRange) => Promise<T[]> {
+  const cache = new Map<string, { identity: string; rows: T[] }>();
+  return (root, range) => readByMonth(root, range, async month => {
+    const file = partitionPath(root, month);
+    const stat = await fs.lstat(file, { bigint: true });
+    if (!stat.isFile()) return [];
+    const identity = [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join(":");
+    const previous = cache.get(file);
+    if (previous?.identity === identity) return previous.rows;
+    const rows = project(await readCanonicalMonth(root, month));
+    cache.set(file, { identity, rows });
+    // One year can straddle thirteen UTC months.
+    if (cache.size > 13) cache.delete(cache.keys().next().value!);
+    return rows;
+  }, row => row.ts);
+}
+
+async function readCanonicalMonth(root: string, month: string): Promise<SnapshotEvent[]> {
+  const { snapshots } = await readPartition(root, month);
+  const unique = new Map<string, SnapshotEvent>();
+  // Sanitization has already normalized timestamps to UTC.
+  mergeInto(unique, snapshots.filter(item => item.fetchedAt.startsWith(month + "-")));
+  return [...unique.values()].sort(compareSnapshots);
 }
 
 async function exclusive<T>(root: string, operation: () => Promise<T>): Promise<T> {
@@ -106,41 +114,38 @@ async function exclusive<T>(root: string, operation: () => Promise<T>): Promise<
   });
 }
 
-async function readPartitions(root: string, include: (month: string) => boolean = () => true): Promise<SnapshotEvent[]> {
-  let entries: Dirent[];
-  try {
-    entries = await fs.readdir(snapshotsDir(root), { withFileTypes: true });
-  } catch (error) {
-    if (isMissing(error)) return [];
-    throw error;
-  }
-  const files = entries
-    .filter((entry) => entry.isFile())
-    .map((entry) => ({ entry, match: PARTITION_FILE.exec(entry.name) }))
-    .filter((item): item is { entry: Dirent; match: RegExpExecArray } => (
-      item.match !== null && validMonth(item.match[1]) && include(item.match[1])
-    ))
-    .sort((left, right) => left.match[1].localeCompare(right.match[1]));
-  const result: SnapshotEvent[] = [];
-  for (const { entry, match } of files) {
-    let contents: string;
+async function readByMonth<T>(
+  root: string, range: QuotaSnapshotRange, load: (month: string) => Promise<T[]>, timestamp: (row: T) => string,
+): Promise<T[]> {
+  const bounds = parseRange(range);
+  const start = bounds.since === undefined ? undefined : new Date(bounds.since).toISOString();
+  const end = bounds.until === undefined ? undefined : new Date(bounds.until).toISOString();
+  return exclusive(root, async () => {
+    await quotaTransaction(root).recover();
+    let entries: Dirent[];
     try {
-      contents = await fs.readFile(path.join(snapshotsDir(root), entry.name), "utf8");
+      entries = await fs.readdir(snapshotsDir(root), { withFileTypes: true });
     } catch (error) {
-      if (isMissing(error)) continue;
+      if (isMissing(error)) return [];
       throw error;
     }
-    for (const line of contents.split(/\r?\n/)) {
-      if (!line.trim()) continue;
+    const months = entries.filter(entry => entry.isFile())
+      .map(entry => PARTITION_FILE.exec(entry.name)?.[1])
+      .filter((month): month is string => !!month && validMonth(month)
+        && (!start || month >= start.slice(0, 7)) && (!end || month <= end.slice(0, 7))).sort();
+    const result: T[] = [];
+    for (const month of months) {
       try {
-        const item = sanitizeQuotaSnapshot(JSON.parse(line));
-        if (item && monthKey(item.fetchedAt) === match[1]) result.push(item);
-      } catch {
-        // A damaged line must not hide valid records in the same partition.
+        for (const row of await load(month)) {
+          const ts = timestamp(row);
+          if ((!start || ts >= start) && (!end || ts <= end)) result.push(row);
+        }
+      } catch (error) {
+        if (!isMissing(error)) throw error;
       }
     }
-  }
-  return result;
+    return result;
+  });
 }
 
 async function readPartition(root: string, month: string): Promise<{ contents?: string; snapshots: SnapshotEvent[] }> {
@@ -404,18 +409,9 @@ function serializeSnapshots(snapshots: readonly SnapshotEvent[]): string {
 }
 
 function compareSnapshots(left: SnapshotEvent, right: SnapshotEvent): number {
-  return Date.parse(left.fetchedAt) - Date.parse(right.fetchedAt) || left.provider.localeCompare(right.provider);
-}
-
-function cloneSnapshot(item: SnapshotEvent): SnapshotEvent {
-  return {
-    ...item,
-    windows: item.windows.map((window) => ({
-      ...window,
-      ...(window.pace ? { pace: { ...window.pace } } : {}),
-    })),
-    ...(item.cost ? { cost: { ...item.cost } } : {}),
-  };
+  // Both readers and writers sanitize fetchedAt to fixed-width UTC.
+  if (left.fetchedAt === right.fetchedAt) return left.provider.localeCompare(right.provider);
+  return left.fetchedAt < right.fetchedAt ? -1 : 1;
 }
 
 function snapshotsDir(root: string): string {

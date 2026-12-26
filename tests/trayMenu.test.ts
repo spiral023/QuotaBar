@@ -150,6 +150,14 @@ describe("tray menu", () => {
     expect(model.actions.has("login")).toBe(true);
   });
 
+  it("can open during startup without waiting for any authentication files", async () => {
+    const getAuthHint = vi.fn(async () => "Sign in");
+    const menu = await buildTrayMenu([], providers.map(p => ({ ...p, getAuthHint })), actions, { readAuthHints: false });
+    expect(getAuthHint).not.toHaveBeenCalled();
+    expect(menu.providers.map(p => p.hint)).toEqual(["Sign in to Claude", "Sign in to view your limits."]);
+    expect(menu.actions.has("login")).toBe(true);
+  });
+
   it.each([
     [{ x: -1600, y: 120, width: 1600, height: 900 }, { x: -10, y: 1020 }, { x: -411, y: 340, width: 411, height: 672 }],
     [{ x: 0, y: 40, width: 1920, height: 1040 }, { x: 8, y: 8 }, { x: 0, y: 40, width: 411, height: 672 }],

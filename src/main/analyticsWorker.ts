@@ -2,11 +2,11 @@ import { parentPort } from "node:worker_threads";
 import { getPortableQuotaDir } from "../config/paths";
 import { defaultSettings, type Settings } from "../config/settings";
 import { toClaudeEntries, toCodexEvents } from "../portable/eventAdapters";
-import { readQuotaSnapshots } from "../portable/quotaStore";
+import { createQuotaProjection, readQuotaSnapshots } from "../portable/quotaStore";
 import type { PortableUsageEvent } from "../portable/types";
 import { getSharedUsageStore, PortableUsageStore } from "../portable/usageStore";
 import { makeFxLookup } from "../pricing/fx-fetcher";
-import { dailySubCostUSD, periodSubCostUSD, planChangePoints, type PlanChangePoint } from "../pricing/plan-cost";
+import { dailySubCostUSD, planChangePoints, type PlanChangePoint } from "../pricing/plan-cost";
 import { generateUsageReport } from "../reports/reportService";
 import { exportQuery, groupProjectRows, type ExportRequest } from "../reports/exportReport";
 import type { BackfillDayRecord, ReportResult } from "../reports/types";
@@ -32,7 +32,7 @@ import {
   buildCostEfficiency,
   buildDailyBuckets,
   buildSessionDurationBuckets,
-  buildSparkline7d, buildTopModels, topModelsForFilters,
+  buildSparkline7d, topModelsForFilters,
   buildTotalTokens,
   buildWeeklySummary,
   computeActiveHours,
@@ -45,6 +45,7 @@ import {
 } from "./analyticsSummary";
 import type { SnapshotEvent } from "./debugEvents";
 import { buildModelsData, type ModelsData } from "./modelsData";
+import { buildPortableSummary, priceCoverage } from "./portableSummary";
 import { buildWeeklyProfile, computeWeeklyForecast, type WeeklyForecastResult } from "./weeklyForecast";
 import {
   insertBreaks,
@@ -79,11 +80,11 @@ interface AnalyticsGetTaskInput extends AnalyticsBaseInput {
   task: "get";
 }
 
-export interface AnalyticsSummaryTaskInput extends Omit<AnalyticsBaseInput, "nowMs"> {
+export type AnalyticsSummaryTaskInput = Omit<AnalyticsBaseInput, "nowMs"> & {
   task: "summary";
   periodEndMs: number;
   nowMs?: number;
-}
+};
 
 type AnalyticsTaskInput = AnalyticsGetTaskInput | AnalyticsSummaryTaskInput;
 
@@ -151,6 +152,13 @@ export type WorkerInput = ProjectExportTask | AnalyticsTaskInput | ModelsTaskInp
 // Must be the same instance the report layer falls back to, so the worker keeps
 // one partition cache instead of two.
 const sharedUsageStore = getSharedUsageStore();
+const historyReader = parentPort ? createQuotaProjection(quotaSnapshotsToHistoryObservations) : undefined;
+
+async function readObservations(deps: AnalyticsWorkerDependencies, range: PortableRange): Promise<HistoryObservation[]> {
+  const root = getPortableQuotaDir();
+  if (historyReader && !deps.readQuotaSnapshots) return historyReader(root, range);
+  return quotaSnapshotsToHistoryObservations(await (deps.readQuotaSnapshots ?? readQuotaSnapshots)(root, range));
+}
 
 function getUsageStore(deps: AnalyticsWorkerDependencies): PortableUsageStore {
   return deps.usageStore ?? sharedUsageStore;
@@ -204,8 +212,8 @@ export async function runAnalyticsTask(
   }
   if (input.task === "prewarm") {
     await Promise.all([
-      getUsageStore(deps).read(input.usageRange),
-      (deps.readQuotaSnapshots ?? readQuotaSnapshots)(getPortableQuotaDir(), input.quotaRange),
+      getUsageStore(deps).prewarm(input.usageRange),
+      readObservations(deps, input.quotaRange),
     ]);
     return { prewarmed: true };
   }
@@ -216,16 +224,15 @@ export async function runAnalyticsTask(
     return buildWindowBudgetData(input, deps);
   }
   if (input.task === "windowHistory") {
-    const snapshots = await (deps.readQuotaSnapshots ?? readQuotaSnapshots)(getPortableQuotaDir(), input.quotaRange ?? {
+    const observations = await readObservations(deps, input.quotaRange ?? {
       since: new Date(input.nowMs - 365 * 24 * 3600 * 1000).toISOString(),
       until: new Date(input.nowMs).toISOString(),
     });
-    const observations = quotaSnapshotsToHistoryObservations(snapshots);
     return { entries: buildWindowHistory(observations, input.nowMs) };
   }
 
   if (input.task === "summary") {
-    return buildPortableSummary(input, deps);
+    return buildPortableSummary(input, getUsageStore(deps), deps.usageEvents);
   }
 
   const usageUntilMs = input.periodEndMs ?? (input.until
@@ -340,11 +347,10 @@ export async function runAnalyticsTask(
   };
   const sinceMs = input.periodStartMs;
   const untilMs = input.periodEndMs ?? input.nowMs;
-  const quotaSnapshots = await (deps.readQuotaSnapshots ?? readQuotaSnapshots)(getPortableQuotaDir(), input.quotaRange ?? {
+  const pressureObs = await readObservations(deps, input.quotaRange ?? {
     since: new Date(input.periodStartMs).toISOString(),
     until: new Date(untilMs).toISOString(),
   });
-  const pressureObs = quotaSnapshotsToHistoryObservations(quotaSnapshots);
   const claudePressure = buildFiveHourPressure(pressureObs, sinceMs, untilMs, "claude");
   const codexPressure  = buildFiveHourPressure(pressureObs, sinceMs, untilMs, "codex");
   const fiveHourPressure = byProvider(claudePressure, codexPressure, combinePressure(claudePressure, codexPressure));
@@ -377,80 +383,6 @@ export async function runAnalyticsTask(
     planChanges,
   };
   return result;
-}
-
-async function buildPortableSummary(
-  input: AnalyticsSummaryTaskInput,
-  deps: AnalyticsWorkerDependencies,
-): Promise<AnalyticsSummary> {
-  const rawUsageEvents = deps.usageEvents ?? await getUsageStore(deps).read(input.usageRange ?? {
-    since: new Date(input.periodStartMs).toISOString(),
-    until: new Date(input.periodEndMs).toISOString(),
-  });
-  const usageEvents = rawUsageEvents.filter((event) => {
-    const occurredAt = Date.parse(event.occurredAt);
-    return occurredAt >= input.periodStartMs && occurredAt <= input.periodEndMs;
-  });
-  const [claudeReport, codexReport] = await Promise.all([
-    generateUsageReport(
-      { type: "daily", provider: "claude", since: input.since, until: input.until, order: "asc", breakdown: true },
-      { settings: reportSettings(input.settings), usageEvents },
-    ),
-    generateUsageReport(
-      { type: "daily", provider: "codex", since: input.since, until: input.until, order: "asc", breakdown: true },
-      { settings: reportSettings(input.settings), usageEvents },
-    ),
-  ]);
-  const activityUsageEvents = usageEvents.filter((event) => event.source !== "legacy-reconciliation");
-  const claudeEntries = toClaudeEntries(activityUsageEvents).filter((entry) => entryWithinSummaryRange(entry, input));
-  const codexEvents = toCodexEvents(activityUsageEvents).filter((event) => entryWithinSummaryRange(event, input));
-  const activeDays = activityDayCount([...claudeEntries, ...codexEvents], input.timeZone);
-  const sparkline7d = buildSparkline7d(claudeReport.rows, codexReport.rows);
-  const topModels = buildTopModels(claudeReport.rows, codexReport.rows, 5);
-  const avgSessionMinutes = computeAvgSessionMinutes(claudeEntries);
-  const claudeCost = claudeReport.totals.costUSD;
-  const codexCost = codexReport.totals.costUSD;
-  const fx = makeFxLookup(input.eurUsdRates ?? {}, input.fxEstimated ?? false);
-  const untilDay = input.until ?? localDayKey(new Date(input.periodEndMs).toISOString());
-  const interval = { startMs: input.periodStartMs, endMs: input.periodEndMs };
-  const claudePeriodSub = periodSubCostUSD(input.settings.plans, "claude", input.since, untilDay, fx, interval);
-  const codexPeriodSub = periodSubCostUSD(input.settings.plans, "codex", input.since, untilDay, fx, interval);
-  const combinedPeriodSub = claudePeriodSub + codexPeriodSub;
-  let windowDays = input.windowDays;
-  if (windowDays === 0) {
-    const buckets = [...claudeReport.rows, ...codexReport.rows].map((row) => row.bucket).sort();
-    const nowMs = input.periodEndMs;
-    windowDays = buckets.length > 0
-      ? Math.ceil((nowMs - new Date(buckets[0]).getTime()) / (24 * 3600 * 1000)) + 1
-      : 30;
-  }
-  return {
-    ...priceCoverage(claudeReport.rows, codexReport.rows),
-    apiCostUSD: { claude: claudeCost, codex: codexCost, total: claudeCost + codexCost },
-    subscriptionCostUSD: { claude: claudePeriodSub, codex: codexPeriodSub, total: combinedPeriodSub },
-    roiFactor: {
-      claude: claudePeriodSub > 0 ? claudeCost / claudePeriodSub : 0,
-      codex: codexPeriodSub > 0 ? codexCost / codexPeriodSub : 0,
-      combined: combinedPeriodSub > 0 ? (claudeCost + codexCost) / combinedPeriodSub : 0,
-    },
-    activeDays,
-    avgSessionMinutes,
-    cacheHitRate: input.cacheHitRate,
-    sparkline7d,
-    topModels,
-    windowDays,
-  };
-}
-
-function priceCoverage(claudeRows: { partialPricing?: boolean }[], codexRows: { partialPricing?: boolean }[]) {
-  const claude = claudeRows.some(row => row.partialPricing);
-  const codex = codexRows.some(row => row.partialPricing);
-  return claude || codex ? { partialPricing: { claude, codex, all: true } } : {};
-}
-
-function entryWithinSummaryRange(entry: { timestamp: string }, input: AnalyticsSummaryTaskInput): boolean {
-  const day = localDayKey(entry.timestamp);
-  return day >= input.since && (!input.until || day <= input.until);
 }
 
 function activityDayCount(entries: Array<{ timestamp: string }>, timeZone?: string): number {

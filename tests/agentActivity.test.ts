@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { normalizeNotificationSettings } from "../src/config/settings";
 import { AgentMonitor } from "../src/usage/agentActivity";
 import { ProjectCatalog } from "../src/reports/projectCatalog";
+import { runPortableReports } from "../src/reports/portableReports";
+import { PortableUsageStore } from "../src/portable/usageStore";
 import { NotificationEngine, NotificationStateStore } from "../src/main/notificationEngine";
 import type { PortableUsageEvent } from "../src/portable/types";
 import { validIpcArguments } from "../src/shared/ipcContract";
@@ -113,17 +115,31 @@ describe("recent agent usage", () => {
 });
 
 describe("project filters", () => {
-  it("uses consistent aliases for both providers, exact folder names and unknown projects", () => {
+  it("uses consistent aliases for both providers, exact folder names and unknown projects", async () => {
     const projects = new ProjectCatalog();
     const events = [
       entry(1), entry(2, { provider: "claude", projectName: "/work/private-alpha" }),
       entry(3, { projectName: "private-alpha-2" }), entry(4, { projectName: undefined }),
     ];
     const label = projects.label("private-alpha", true);
-    expect(projects.filter(events, label, true)).toEqual(events.slice(0, 2));
-    expect(projects.filter(events, "private-alpha", false)).toEqual(events.slice(0, 2));
-    expect(projects.filter(events, "private-alpha", true)).toEqual([]);
-    expect(projects.filter(events, "Unknown project", true)).toEqual([events[3]]);
+    const store = new PortableUsageStore("unused");
+    const read = vi.spyOn(store, "read").mockResolvedValue(events);
+    const filtered = async (value: string, anonymous: boolean) => {
+      const [report] = await runPortableReports({
+        request: { type: "session", source: "live" }, projectName: projects.resolve(value, anonymous),
+      }, store);
+      expect(report.request.source).toBe("portable");
+      return report.totals.inputTokens;
+    };
+    expect(await filtered("private-alpha", true)).toBe(0);
+    expect(read).not.toHaveBeenCalled();
+    expect(await filtered(label, true)).toBe(400);
+    expect(await filtered("private-alpha", false)).toBe(400);
+    expect(await filtered("Unknown project", true)).toBe(200);
+    read.mockClear();
+    const batch = await runPortableReports({ request: { type: "hourly" }, providers: ["codex", "claude"] }, store);
+    expect(batch.map(report => report.totals.inputTokens)).toEqual([600, 200]);
+    expect(read).toHaveBeenCalledTimes(1);
     expect(validIpcArguments("reports:get", [{ projectLabel: ["x"] }])).toBe(false);
     expect(validIpcArguments("agents:get", [{}])).toBe(false);
   });

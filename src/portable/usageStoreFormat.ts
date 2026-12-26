@@ -63,7 +63,8 @@ export function deduplicateGlobally(events: readonly PortableUsageEvent[]): Port
   for (const item of [...events].sort(compareCanonicalEvents)) {
     if (!unique.has(item.id)) unique.set(item.id, item);
   }
-  return [...unique.values()].sort(compareCanonicalEvents);
+  // The input was sorted above. Map preserves insertion order across duplicate IDs.
+  return [...unique.values()];
 }
 
 export function deduplicateRepairCandidates(candidates: readonly RepairCandidate[]): PortableUsageEvent[] {

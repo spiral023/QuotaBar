@@ -58,7 +58,11 @@ describe("portable startup preparation", () => {
     const source = await readFile(path.resolve("src/main/main.ts"), "utf8");
     expect(source).toContain("new HistoricalPricingResolver(new LiteLLMFetcher(runtimeSettings.pricingOfflineMode))");
     expect(source).toContain("readCodexSpeedTierFromPaths(getCodexConfigPaths(pathContext))");
-    expect(source).toContain("enrichCosts: (events) => enrichPortableEventCosts(events, portablePricingResolver, codexSpeed)");
+    expect(source).toContain("new UsageWorkerClient(getPortableMigrationPath(), portablePricingResolver, getPortableQuotaDir())");
+    expect(source).toContain("runReports: query => usage.runReports(query)");
+    expect(source).toContain("usage.ingest(");
+    const worker = await readFile(path.resolve("src/main/usageWorker.ts"), "utf8");
+    expect(worker).toContain("enrichCosts: events => enrichPortableEventCosts(events, pricing, codexSpeed)");
   });
 
   it("replaces the delayed Backfill job with startup, source-change and manual ingestion triggers", async () => {
@@ -89,6 +93,7 @@ describe("portable startup preparation", () => {
     expect(shutdownDrain).toBeGreaterThan(whenReady);
     expect(shutdownDrain).toBeLessThan(beforeQuit);
     expect(stop).toBeGreaterThan(shutdownDrain);
+    expect(source.indexOf("await usage.close()", shutdownDrain)).toBeGreaterThan(stop);
     expect(stop).toBeLessThan(notificationFlush);
     expect(notificationFlush).toBeLessThan(flush);
     expect(source.indexOf("shutdownStarted = true", beforeQuit)).toBeGreaterThan(beforeQuit);

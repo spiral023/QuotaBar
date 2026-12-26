@@ -81,7 +81,7 @@ export class TrayController {
     await this.rebuildMenu();
   }
 
-  async rebuildMenu(): Promise<void> {
+  async rebuildMenu(options?: { readAuthHints: boolean }): Promise<void> {
     const orderedProviders = sortByProviderOrder(this.providers, this.providerOrder, (provider) => provider.id);
     const revision = ++this.menuRevision;
     const menu = await buildTrayMenu(this.snapshots, orderedProviders, {
@@ -100,10 +100,12 @@ export class TrayController {
       updateReady: this.updateState?.status === "ready",
       updateVersion: this.updateState?.newVersion ?? null,
       installUpdate: () => quitAndInstall(),
-    });
+    }, options);
     if (revision !== this.menuRevision) return;
+    const first = !this.menu;
     this.menu = menu;
     this.popup.update(menu);
+    if (first) void this.popup.prepare(menu).catch(() => { /* Retry on the first click. */ });
   }
 
   private showNativeMenu(): void {
@@ -112,8 +114,11 @@ export class TrayController {
 
   async showMenu(): Promise<void> {
     try {
-      await this.rebuildMenu();
-      if (this.menu && !this.tray.isDestroyed()) await this.popup.show(this.menu, this.tray.getBounds());
+      if (!this.menu) await this.rebuildMenu({ readAuthHints: false });
+      if (!this.menu || this.tray.isDestroyed()) return;
+      await this.popup.show(this.menu, this.tray.getBounds());
+      // Refresh countdowns and login hints without making a click wait for credential files.
+      void this.rebuildMenu().catch(() => { /* Keep the last usable menu. */ });
     } catch { this.showNativeMenu(); }
   }
 }

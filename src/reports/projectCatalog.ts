@@ -1,5 +1,4 @@
 import { basenameAnySeparator } from "../shared/projectName";
-import type { PortableUsageEvent } from "../portable/types";
 
 /** Only the main process retains the mapping, for this run of the app. */
 export class ProjectCatalog {
@@ -12,7 +11,9 @@ export class ProjectCatalog {
     return this.aliases.get(name)!;
   }
 
-  filter(events: PortableUsageEvent[], label: string, anonymous: boolean): PortableUsageEvent[] {
-    return events.filter(event => this.label(event.projectName, anonymous) === label);
+  resolve(label: string, anonymous: boolean): string | null {
+    if (!anonymous || label === "Unknown project") return label;
+    for (const [name, alias] of this.aliases) if (alias === label) return name;
+    return null;
   }
 }

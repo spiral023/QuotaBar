@@ -678,25 +678,30 @@ async function scanFolderContents(folderPath: string, excludedPaths: ReadonlySet
     return totals;
   }
 
-  for (const entry of entries) {
-    const entryPath = path.join(folderPath, entry.name);
-    if (excludedPaths.has(pathKey(entryPath))) continue;
-    let stat: import("node:fs").Stats;
-    try {
-      stat = await fs.lstat(entryPath);
-    } catch {
-      continue;
+  // Keep a small number of metadata reads in flight per root. Finish this
+  // directory before descending so the bound holds even for deep trees.
+  const children: string[] = [];
+  let next = 0;
+  async function scanEntries() {
+    while (next < entries.length) {
+      const entryPath = path.join(folderPath, entries[next++].name);
+      if (excludedPaths.size && excludedPaths.has(pathKey(entryPath))) continue;
+      let stat: import("node:fs").Stats;
+      try {
+        stat = await fs.lstat(entryPath);
+      } catch {
+        continue;
+      }
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) children.push(entryPath);
+      if (!stat.isFile()) continue;
+      totals.fileCount += 1;
+      totals.totalBytes += stat.size;
+      totals.lastModifiedAt = maxIso(totals.lastModifiedAt, stat.mtime.toISOString());
     }
-    if (stat.isSymbolicLink()) continue;
-    if (stat.isDirectory()) {
-      addTotals(totals, await scanFolderContents(entryPath, excludedPaths));
-      continue;
-    }
-    if (!stat.isFile()) continue;
-    totals.fileCount += 1;
-    totals.totalBytes += stat.size;
-    totals.lastModifiedAt = maxIso(totals.lastModifiedAt, stat.mtime.toISOString());
   }
+  await Promise.all(Array.from({ length: Math.min(8, entries.length) }, scanEntries));
+  for (const child of children) addTotals(totals, await scanFolderContents(child, excludedPaths));
   return totals;
 }
 

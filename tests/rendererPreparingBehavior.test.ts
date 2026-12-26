@@ -7,6 +7,28 @@ const renderer = path.join(__dirname, "..", "src", "renderer");
 const preparing = { portableDataPreparing: true };
 
 describe("portable renderer preparing behavior", () => {
+  it("only requests the selected summary on open and refresh, warming tabs on intent", async () => {
+    const h = rendererHarness({
+      "app:meta": [{ version: "1" }], "settings:get": [{ costWindow: "30d" }],
+      "analytics:summary": [summary, summary],
+    });
+    const warmed: string[] = [];
+    h.QB.renderLive = () => {};
+    h.QB.prefetchModels = () => warmed.push("models");
+    h.QB.prefetchAnalytics = () => warmed.push("analytics");
+    h.run(path.join(renderer, "shared", "ipc.js"));
+    h.run(path.join(renderer, "tabs", "live-layout.js"));
+    h.run(path.join(renderer, "app-shell.js"));
+    await h.handlers.get("quota:ready-ack")?.({ viewMode: "dashboard" }); await flush();
+    h.handlers.get("quota:update")?.({ snapshots: [] }); await flush();
+    expect(h.invocations.filter(call => call.channel === "analytics:summary").map(call => call.args[0]))
+      .toEqual([{ costWindow: "30d" }, { costWindow: "30d" }]);
+    expect(warmed).toEqual([]);
+    await h.document.requireElementById("tab-models").emit("focus");
+    await h.document.requireElementById("tab-analytics").emit("pointerenter");
+    expect(warmed).toEqual(["models", "analytics"]);
+  });
+
   it("waits for the saved Live layout before fetching a summary", async () => {
     const h = rendererHarness({
       "app:meta": [{ version: "1" }],

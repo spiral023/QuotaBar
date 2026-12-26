@@ -504,11 +504,21 @@ exports.compact = async page => {
 
 exports.tray = async (electron, output) => {
   let readingsHeight;
+  let page;
   for (const loggedOut of [false, true]) {
-    const [page] = await Promise.all([
-      electron.waitForEvent('window'),
-      electron.evaluate((_, value) => global.smokeOpenTray(value), loggedOut),
-    ]);
+    const opened = page ? Promise.resolve(page) : electron.waitForEvent('window');
+    await electron.evaluate((_, value) => global.smokeOpenTray(value), loggedOut);
+    page = await opened;
+    const nativeVisible = () => electron.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().some(w => w.webContents.getURL().endsWith('/tray.html') && w.isVisible()));
+    const waitVisible = async visible => {
+      for (let i = 0; i < 100; i++) {
+        if (await nativeVisible() === visible) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.fail('Unexpected native popup visibility');
+    };
+    await waitVisible(true);
     page.setDefaultTimeout(10000);
     await page.waitForSelector('[data-command="dashboard"]:focus');
     assert.equal(await page.locator('#tray-actions [data-command]').count(), 8);
@@ -540,16 +550,19 @@ exports.tray = async (electron, output) => {
       await page.keyboard.press('ArrowDown');
       assert.equal(await page.evaluate(() => document.activeElement.dataset.command), 'refresh');
     }
-    const closed = page.waitForEvent('close');
-    // The menu can close on keydown before Playwright sends keyup. Verify
-    // both the window close and the action received in the main process.
-    try {
-      if (loggedOut) await page.click('[data-command="login"]');
-      else await page.keyboard.press('Enter');
-    } catch (error) {
-      if (!/closed/i.test(error.message)) throw error;
+    if (loggedOut) {
+      await page.keyboard.press('Escape');
+      await waitVisible(false);
+      await page.evaluate(() => QB.ipc.send('tray:command', 'exit'));
+      assert.equal(await electron.evaluate(() => global.smokeTrayCommand), null);
+      await electron.evaluate(() => global.smokeOpenTray(true));
+      await waitVisible(true);
+      await page.click('[data-command="login"]');
+    } else {
+      await page.keyboard.press('Enter');
     }
-    await closed;
+    await waitVisible(false);
+    assert.equal(page.isClosed(), false);
     assert.equal(await electron.evaluate(() => global.smokeTrayCommand), loggedOut ? 'login' : 'refresh');
     assert.equal(await electron.evaluate(() => !!global.smokeFallback), false);
   }

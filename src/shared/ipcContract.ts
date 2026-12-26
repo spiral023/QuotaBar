@@ -13,7 +13,7 @@ export const invokeChannels = [
 ] as const;
 export const sendChannels = [
   "quota:ready", "quota:refresh", "quota:recompute-cost", "window:close",
-  "window:toggle-pin", "onboarding:complete", "tray:command", "tray:ready",
+  "window:toggle-pin", "onboarding:complete", "tray:command", "tray:ready", "tray:dismiss",
 ] as const;
 export const trayCommands = ["login", "dashboard", "refresh", "startup", "log", "rescan", "config", "install", "exit"] as const;
 export type TrayCommand = typeof trayCommands[number];
@@ -45,7 +45,12 @@ export function validIpcArguments(channel: string, args: unknown[]): boolean {
   if (args.length > 1) return false;
   if (channel === "accounts:get") return !args.length || (typeof args[0] === "string"
     && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(args[0]));
-  if (channel === "tray:ready") return typeof args[0] === "number" && Number.isSafeInteger(args[0]) && args[0] > 0 && args[0] <= 4096;
+  if (channel === "tray:ready") {
+    const value = args[0];
+    return record(value) && Object.keys(value).length === 2
+      && typeof value.height === "number" && Number.isSafeInteger(value.height) && value.height > 0 && value.height <= 4096
+      && typeof value.revision === "number" && Number.isSafeInteger(value.revision) && value.revision > 0;
+  }
   if (channel === "tray:command") return typeof args[0] === "string" && (trayCommands as readonly string[]).includes(args[0]);
   if (objectChannels.has(channel)) {
     if (args.length === 0 || args[0] === undefined) return optionalObjectChannels.has(channel);

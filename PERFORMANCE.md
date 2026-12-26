@@ -5,6 +5,131 @@ Langfristiges Register für Performance-Analysen, Messwerte und offene Optimieru
 Erstanalyse: 2026-09-05
 Last updated: 2026-12-26
 
+## Dashboard and large local profiles — 2026-12-26
+
+Windows x64, Electron 45.5.0, Node 22.24.0. The opt-in
+[profile benchmark](TESTING.md#local-profile-performance) used 440,116
+portable events and 77,756 quota samples. The separate System scan used live
+file metadata for about 8,530 files totalling 13.1 GiB. Raw conversations
+were not read. No provider requests, production writes or installation were
+part of this test.
+
+The comparison starts from the build with the tray fix. Each run starts with
+fresh derived files, validates the portable store, opens the dashboard, then
+requests History and System concurrently. Durations include waiting for other
+work. Dashboard timings cover IPC round trips, excluding chart painting.
+The gap is the longest observed interval between callbacks of a 10 ms timer
+in the main process. CPU time includes worker threads. RSS samples cover the
+Electron main process including workers and exclude separate renderers.
+Single runs are sensitive to background load, cache state and garbage collection.
+
+### Changes and checks
+
+- History and all-time Quick Stats use the validated partitions in the usage
+  worker. Portable reports accumulate per model and bucket directly. A comparison
+  against the earlier build matched rows and totals for 240 synthetic queries
+  across providers, dates, time zones, projects and breakdown options.
+- Live no longer requests every cost window at startup or on quota refresh.
+  Models and Analytics start on tab hover, focus or selection. The first
+  explicit all-time query now pays for work previously performed speculatively.
+- Weekly history and pressure share a compact cache of up to thirteen months.
+  A changed month is revalidated under the quota lock. Full budget snapshots
+  remain independent. Quota writes now drain on the usage worker.
+- The System scan overlaps up to eight metadata calls per root while retaining
+  path exclusions and link checks. Across three standalone Node scans the
+  median fell from 1,323 to 1,081 ms. Median process CPU time rose from
+  2,375 to 2,984 ms. The dashboard comparison below also includes contention
+  from loading reports. The reported 10.3 s scan was not reproduced exactly.
+
+### Packaged Electron measurements
+
+| Operation | Tray fix only | With dashboard changes |
+| --- | ---: | ---: |
+| System scan alone, 8,529 files | 2,133 ms | 1,044 ms |
+| System scan during first History request | 6,307 ms | 1,142 ms |
+| First History request, 495 rows | 4,691 ms | 2,038 ms |
+| Repeated History request | 65 ms | 60 ms |
+| History, last 30 days | 56 ms | 48 ms |
+| Sessions, last 30 days, 1,092 rows | 1,106 ms | 454 ms |
+| Sessions, all 5,025 rows | 3,255 ms | 852 ms |
+| Hourly batch, seven days | 441 ms | 237 ms |
+| Worker prewarm | 1,431 ms | 840 ms |
+| Weekly history after refresh with unchanged files | 1,626 ms | 204 ms |
+| Quota write in disposable profile | 169 ms | 136 ms |
+| Main timer gap during first History request | 2,689 ms | 21 ms |
+| Largest sampled RSS through quota write | 2,133 MiB | 1,340 MiB |
+
+The new build returned 750 Models days in 60 ms and 30 Analytics buckets in
+1,541 ms, then 15 ms on repeat. The first weekly history read took 851 ms
+and the read after a new quota write took 268 ms. The explicit all-time
+summary took 1,442 ms. The previous build had already prefetched it. Its
+first weekly history request varied between 3.67 s and 13.53 s across runs
+with overlapping background work. These requests lack a comparable cold
+baseline. The 30-day Quick Stats call hit a warm cache in the new run.
+The Live test returned no active agents and provides no loaded Live timing.
+
+The largest timer gap in the new run was 33 ms during the all-session query.
+Daily and session totals agreed for both periods, including costs rounded to
+cents. The all-time summary matched the session cost. RSS samples are neither
+steady-state memory nor a peak allocation trace. Open checks include extended
+idle memory, repeated real provider polling, different WSL storage latency and
+first-use Analytics cost. No raw 13 GiB reimport was timed.
+
+The same build passed the separate 600,000-event tray test. One popup
+handled 51 simulated clicks with a 14 ms median, 20 ms p95 and 34 ms maximum.
+The hidden renderer reported a 117 MiB working set and 45 MiB private bytes.
+All 217 checked runtime files and three extra resources matched the unpacked
+build. The local installer size and SHA-512 matched its manifest.
+
+## Tray opening during background imports — 2026-12-26
+
+Windows x64, Electron 45.5.0, Node 22.24.0. The isolated tray benchmark
+uses 600,000 synthetic events across twelve monthly partitions (287,934,000
+bytes). Two passes each ingest one extra event from a local JSONL file and
+reconcile the resulting history. No account requests run. Reproduction
+instructions are in [TESTING.md](TESTING.md#tray-latency-under-load).
+
+| Longest time from scheduled click to native show | Original | Usage worker only | Worker and reusable popup |
+| --- | ---: | ---: | ---: |
+| Initial import | 681 ms | 182 ms | 27 ms |
+| First reconciliation | 2,879 ms | 235 ms | 30 ms |
+| Incremental import | 340 ms | 215 ms | 22 ms |
+| Second reconciliation | 3,118 ms | 191 ms | 28 ms |
+| Largest gap between 10 ms main-thread timer callbacks | 2,840 ms | 40 ms | 25 ms |
+
+In the original slowest sample, the timer dispatching the click was already
+2,791 ms late. The same run's five idle openings took 153–206 ms and created
+five windows. The worker keeps event parsing, reconciliation and revision
+hashing away from the main event loop. The total reconciliation work still
+took several seconds. The scheduler, migration checks, pricing source and
+shutdown drain remain in place.
+
+The first menu model now preloads a hidden sandboxed popup. Reopening uses
+the current model, checks the latest content height and repositions at the
+current tray anchor. Authentication hints can arrive after opening. With
+reuse, the initial combined run created one window for 66 clicks. Median
+time was 18 ms, p95 was 26 ms and the maximum was 30 ms. The hidden renderer
+retained a 140 MiB working set including shared pages. This is a memory cost
+of keeping the menu available. Working set is not an incremental RAM estimate.
+
+After skipping redundant renders and handling clicks before the first
+authentication hints resolve, the local NSIS build's unpacked ASAR passed
+the same check (`node tools/benchmark-tray.cjs 600000 --packaged`). One
+window handled 58 clicks with a 16 ms median, 29 ms p95 and 40 ms maximum.
+The maximum timer gap was 25 ms. The hidden renderer reported 118 MiB of
+working set and 46 MiB of private bytes. All 215 checked runtime files matched
+the packaged files byte for byte. The installer digest matched its local
+manifest. This test ran the packaged modules in the isolated Electron driver
+and did not install the application.
+
+These are individual local runs with different sample counts, including
+five idle clicks each. The benchmark schedules a new click 120 ms after the
+preceding open/check/hide cycle and includes late timer dispatch. It checks
+the DOM separately after show. It excludes physical mouse input, Windows
+tray event delivery, display scanout and the user's running installation.
+Further measurements should cover prolonged idle periods, native display
+changes, live provider polling and concurrent large dashboard queries.
+
 ## Live dashboard and project exports — 2026-12-26
 
 Windows x64, Electron 45.5.0, Node 22.24.0. The isolated fixture starts with

@@ -63,9 +63,11 @@ describe("privileged renderer IPC", () => {
 
   it("accepts only a bounded content height from the tray", () => {
     for (const height of [0, -1, 200.5, 4097, Infinity, NaN, "450", undefined, {}]) {
-      expect(validIpcArguments("tray:ready", [height])).toBe(false);
+      expect(validIpcArguments("tray:ready", [{ height, revision: 1 }])).toBe(false);
     }
-    expect(validIpcArguments("tray:ready", [460])).toBe(true);
+    expect(validIpcArguments("tray:ready", [{ height: 460, revision: 2 }])).toBe(true);
+    expect(validIpcArguments("tray:ready", [{ height: 460, revision: -1 }])).toBe(false);
+    expect(validIpcArguments("tray:ready", [{ height: 460, revision: 2, extra: true }])).toBe(false);
     expect(validIpcArguments("tray:ready", [460, 300])).toBe(false);
   });
 

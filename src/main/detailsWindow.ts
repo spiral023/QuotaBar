@@ -19,14 +19,14 @@ import {
 } from "../config/settings";
 import { parseMigrationState } from "../portable/migration";
 import { releaseLocksOfExitedThread } from "../portable/rootLock";
-import { getSharedUsageStore } from "../portable/usageStore";
+import { getSharedUsageStore, type PortableUsageStore } from "../portable/usageStore";
 import { sharedFxFetcher } from "../pricing/fx-fetcher";
 import { planChangePoints } from "../pricing/plan-cost";
 import { UsageSnapshot } from "../providers/types";
 import { loadWindowHistoryFile, mergeWindowHistory, saveWindowHistoryFile } from "../usage/windowHistoryStore";
 import { mergeSettingsWithAgentRoots } from "./agentRootDiscovery";
 import { computeCacheHitRate, type AnalyticsData, type AnalyticsSummary } from "./analyticsSummary";
-import type { AnalyticsWorkerSettings, WindowBudgetData, WindowHistoryData } from "./analyticsWorker";
+import type { AnalyticsSummaryTaskInput, AnalyticsWorkerSettings, WindowBudgetData, WindowHistoryData } from "./analyticsWorker";
 import { detectAppVariant } from "./appIdentity";
 import { AsyncResultCache } from "./asyncResultCache";
 import { readDataSourceInfo } from "./dataSourceStatus";
@@ -43,6 +43,7 @@ import { LinkedAccounts } from "../providers/linkedAccounts";
 import { AgentMonitor } from "../usage/agentActivity";
 import type { ReportResult } from "../reports/types";
 import { registerReportIpc } from "./reportsIpc";
+import type { UsageWorkerClient } from "./usageWorkerClient";
 import { mergeAndSaveSettings } from "./settingsSave";
 import { registerSystemIpc } from "./systemIpc";
 import type { UpdateUiState } from "./updateState";
@@ -88,7 +89,7 @@ export function createAnalyticsSummaryRequest(
   costWindow: CostWindow,
   cacheHitRate: AnalyticsSummary["cacheHitRate"],
   periodEndMs = Date.now(),
-): Record<string, unknown> {
+): AnalyticsSummaryTaskInput {
   const workerWindow = resolveAnalyticsWindow(costWindow, periodEndMs);
   return {
     task: "summary",
@@ -147,7 +148,7 @@ function cacheHitRateKey(rate: { claude: number; codex: number }): string {
 
 export async function portableDataIsReady(
   statePath = getPortableMigrationPath(),
-  store = getSharedUsageStore(path.dirname(statePath)),
+  store: Pick<PortableUsageStore, "getRevision"> = getSharedUsageStore(path.dirname(statePath)),
 ): Promise<boolean> {
   let raw: string;
   try {
@@ -173,6 +174,9 @@ export async function portableDataIsReady(
 }
 
 export interface DetailsWindowDependencies {
+  allTimeSummary: UsageWorkerClient["summary"];
+  runReports: UsageWorkerClient["runReports"];
+  readRecent: ConstructorParameters<typeof AgentMonitor>[0];
   readAccounts: LinkedAccounts["read"];
   portableDataIsReady: () => Promise<boolean>;
   runAnalyticsWorker: (data: Record<string, unknown>) => Promise<unknown>;
@@ -195,7 +199,7 @@ export class DetailsWindowController {
   private readonly windowBudgetCache = new AsyncResultCache<WindowBudgetData>();
   private readonly windowHistoryCache = new AsyncResultCache<WindowHistoryData>();
   private readonly linkedAccounts = new LinkedAccounts();
-  readonly agentMonitor = new AgentMonitor(range => getSharedUsageStore().read(range));
+  readonly agentMonitor: AgentMonitor;
   private notificationService: NotificationService | null = null;
   private readonly quickStatsLoadMetric = new QuickStatsLoadMetric();
 
@@ -205,6 +209,7 @@ export class DetailsWindowController {
     private readonly onSettingsSaved?: (settings: Settings, changedKeys: string[]) => void,
     private readonly dependencies: Partial<DetailsWindowDependencies> = {},
   ) {
+    this.agentMonitor = new AgentMonitor(dependencies.readRecent ?? (range => getSharedUsageStore().read(range)));
     this.registerIpcHandlers();
   }
 
@@ -346,9 +351,12 @@ export class DetailsWindowController {
 
     return this.analyticsSummaryCache.get(cacheKey, async () => {
       const startedAtMs = Date.now();
-      const summary = await this.requestAnalyticsWorker(
-        createAnalyticsSummaryRequest(runtimeSettings, costWindow, cacheHitRate, startedAtMs),
-      ) as AnalyticsSummary;
+      const input = createAnalyticsSummaryRequest(runtimeSettings, costWindow, cacheHitRate, startedAtMs);
+      // The import worker already owns all months. Keep the analytics worker's
+      // short-range cache small when the user explicitly selects All.
+      const summary = costWindow === "all" && this.dependencies.allTimeSummary
+        ? await this.dependencies.allTimeSummary(input)
+        : await this.requestAnalyticsWorker(input) as AnalyticsSummary;
       const durationMs = Math.max(0, Date.now() - startedAtMs);
       if (this.quickStatsLoadMetric.record(durationMs)) {
         log.info(`Quick Stats initial load completed in ${formatSeconds(durationMs)}`);
@@ -436,7 +444,8 @@ export class DetailsWindowController {
 
   private registerIpcHandlers(): void {
     registerReportIpc(() => this.isPortableDataReady(), () => this.runtimeSettings(), this.agentMonitor,
-      query => this.requestAnalyticsWorker({ task: "projectExport", query }) as Promise<ReportResult>);
+      query => this.requestAnalyticsWorker({ task: "projectExport", query }) as Promise<ReportResult>,
+      this.dependencies.runReports);
     registerSystemIpc(() => this.quickStatsLoadMetric.valueMs);
     rendererIpc.handle("accounts:get", async (_, refresh?: string) =>
       (this.dependencies.readAccounts ?? this.linkedAccounts.read.bind(this.linkedAccounts))(

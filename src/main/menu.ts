@@ -94,6 +94,7 @@ export async function buildTrayMenu(
   snapshots: UsageSnapshot[],
   providers: UsageProvider[],
   actions: MenuActions,
+  { readAuthHints = true } = {},
 ): Promise<TrayMenuModel> {
   const model: TrayMenuModel = { providers: [], updated: "", buttons: [], actions: new Map() };
   const byProvider = new Map(snapshots.map(snapshot => [snapshot.provider, snapshot]));
@@ -102,7 +103,7 @@ export async function buildTrayMenu(
     const { id, displayName: name } = provider;
     const snapshot = byProvider.get(id);
     if (!snapshot || snapshot.status === "not_authenticated") {
-      const hint = await provider.getAuthHint().catch(() => null);
+      const hint = readAuthHints ? await provider.getAuthHint().catch(() => null) : null;
       const login = id === "claude";
       if (login) model.actions.set("login", () => openClaudeLoginTerminal());
       model.providers.push({

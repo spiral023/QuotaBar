@@ -54,6 +54,12 @@
     for (const tab of TAB_ORDER) {
       const button = document.getElementById('tab-' + tab);
       button.addEventListener('click', () => switchTab(tab));
+      // Start expensive tab reads on intent. Most dashboard visits only need Live.
+      if (tab === 'analytics' || tab === 'models') {
+        const prefetch = () => tab === 'analytics' ? QB.prefetchAnalytics?.() : QB.prefetchModels?.();
+        button.addEventListener('pointerenter', prefetch);
+        button.addEventListener('focus', prefetch);
+      }
     }
     showView();
     QB.portalTip?.bindDataTips(document.body, '.tbtn[data-tip], .tab-btn[data-tip], .logo-version [data-tip]');
@@ -78,9 +84,7 @@
       // Joins an in-progress cost-window switch (the skeleton then stays
       // until this fresher recompute lands too); a plain background refresh
       // updates the values silently without flashing a skeleton.
-      void loadAnalyticsSummary(undefined, { skeleton: _statsLoadingCount > 0 }).finally(() => {
-        void prefetchSummaryWindows(activeCostWindowFromUI());
-      });
+      void loadAnalyticsSummary(undefined, { skeleton: _statsLoadingCount > 0 });
       startFooterTimer();
       restartRefreshFuse();
     });
@@ -122,9 +126,7 @@
       document.getElementById('insights-panel').classList.toggle('open', !!s.insightsPanelOpen);
       document.getElementById('insights-toggle').setAttribute('aria-expanded', String(!!s.insightsPanelOpen));
       // Analytics sofort laden — Skeleton statt "—"/"Lädt…" beim Start
-      void loadAnalyticsSummary(activeCostWindow, { skeleton: true }).finally(() => {
-        void prefetchDashboardData(activeCostWindow);
-      });
+      void loadAnalyticsSummary(activeCostWindow, { skeleton: true });
     });
 
     QB.ipc.on('window:pin-state', (pinned) => {
@@ -421,21 +423,6 @@
         );
       }
       return analyticsSummaryCache.get(costWindow);
-    }
-
-    async function prefetchSummaryWindows(activeCostWindow) {
-      if (!statsVisible()) return;
-      for (const win of ['7d', '30d', 'all']
-        .filter(win => win !== activeCostWindow)
-      ) {
-        await loadAnalyticsSummaryForWindow(win).catch(e => console.error('analytics summary prefetch failed', e));
-      }
-    }
-
-    async function prefetchDashboardData(activeCostWindow) {
-      if (QB.prefetchAnalytics) QB.prefetchAnalytics();
-      if (QB.prefetchModels) QB.prefetchModels();
-      await prefetchSummaryWindows(activeCostWindow);
     }
 
     function clearDashboardDataCache() {

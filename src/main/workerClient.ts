@@ -17,7 +17,8 @@ export interface WorkerLike {
 }
 
 export interface PersistentWorkerOptions {
-  timeoutMs: number;
+  /** Writers must finish their transactions even if a large import takes minutes. */
+  timeoutMs: number | null;
   maxPending: number;
   /** Called once the worker thread has fully stopped (its "exit" event). */
   onWorkerExit?: (worker: WorkerLike) => void;
@@ -28,18 +29,21 @@ interface WorkerResponse {
   ok: boolean;
   result?: unknown;
   error?: string;
+  code?: string;
 }
 
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 export class PersistentWorkerClient {
   private worker: WorkerLike | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, PendingRequest>();
+  private closing?: Promise<void>;
+  private drained?: () => void;
 
   constructor(
     private readonly createWorker: () => WorkerLike,
@@ -47,15 +51,16 @@ export class PersistentWorkerClient {
   ) {}
 
   request(payload: Record<string, unknown>): Promise<unknown> {
-    if (this.pending.size >= this.options.maxPending) return Promise.reject(new Error("Analytics worker is busy"));
+    if (this.closing) return Promise.reject(new Error("Worker is closed"));
+    if (this.pending.size >= this.options.maxPending) return Promise.reject(new Error("Worker is busy"));
     const worker = this.ensureWorker();
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = this.options.timeoutMs === null ? undefined : setTimeout(() => {
         this.failAll(worker, new Error("Analytics worker request timed out"));
         void worker.terminate?.();
       }, this.options.timeoutMs);
-      timer.unref();
+      timer?.unref();
       this.pending.set(id, { resolve, reject, timer });
       try {
         worker.postMessage({ ...payload, id });
@@ -67,13 +72,21 @@ export class PersistentWorkerClient {
     });
   }
 
+  close(): Promise<void> {
+    const idle = () => new Promise<void>(resolve => {
+      if (!this.pending.size) resolve();
+      else this.drained = resolve;
+    });
+    return this.closing ??= idle().then(async () => { await this.worker?.terminate?.(); });
+  }
+
   private ensureWorker(): WorkerLike {
     if (this.worker) return this.worker;
     const worker = this.createWorker();
     worker.on("message", value => this.handleMessage(worker, value));
     worker.on("error", err => this.failAll(worker, err));
     worker.on("exit", code => {
-      this.failAll(worker, new Error(`Analytics worker exited with code ${code}`));
+      this.failAll(worker, new Error(`Worker exited with code ${code}`));
       this.options.onWorkerExit?.(worker);
     });
     worker.unref();
@@ -91,7 +104,8 @@ export class PersistentWorkerClient {
     this.pending.delete(msg.id);
     clearTimeout(entry.timer);
     if (msg.ok) entry.resolve(msg.result);
-    else entry.reject(new Error(msg.error ?? "Worker request failed"));
+    else entry.reject(Object.assign(new Error(msg.error ?? "Worker request failed"), { code: msg.code }));
+    if (!this.pending.size) this.drained?.();
   }
 
   /** Worker died — reject everything in flight and respawn lazily on next request. */
@@ -104,5 +118,6 @@ export class PersistentWorkerClient {
       clearTimeout(entry.timer);
       entry.reject(error);
     }
+    this.drained?.();
   }
 }

@@ -39,16 +39,18 @@ describe("analytics summary portable isolation", () => {
 
   it("reuses one module-level portable store across prewarm and summary tasks", async () => {
     const receivers: unknown[] = [];
+    const warm = vi.spyOn(PortableUsageStore.prototype, "prewarm").mockImplementation(async function (this: PortableUsageStore) { receivers.push(this); });
     const read = vi.spyOn(PortableUsageStore.prototype, "read").mockImplementation(async function (this: PortableUsageStore) { receivers.push(this); return []; });
     const range = { since: "2026-07-01T00:00:00.000Z", until: "2026-07-31T23:59:59.999Z" };
     await runAnalyticsTask({ task: "prewarm", usageRange: range, quotaRange: range });
     await runAnalyticsTask({ task: "summary", periodStartMs: Date.parse(range.since), periodEndMs: Date.parse(range.until), windowDays: 30, since: "2026-07-01", until: "2026-07-31", settings: defaultSettings, cacheHitRate: { claude: 0, codex: 0 }, usageRange: range, quotaRange: range });
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
     expect(receivers[0]).toBe(receivers[1]);
   });
   it("prewarms exactly the explicit bounded usage and quota ranges", async () => {
     const store = new PortableUsageStore("unused");
-    const read = vi.spyOn(store, "read").mockResolvedValue([]);
+    const read = vi.spyOn(store, "prewarm").mockResolvedValue(undefined);
     const readQuota = vi.fn(async () => []);
     const usageRange = { since: "2026-07-01T00:00:00.000Z", until: "2026-07-31T23:59:59.999Z" };
     const quotaRange = { since: "2026-07-07T00:00:00.000Z", until: "2026-07-14T00:00:00.000Z" };

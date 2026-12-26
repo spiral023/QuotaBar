@@ -181,6 +181,19 @@ export class PortableUsageStore {
     });
   }
 
+  /** Populate the validated partition cache without building a disposable report input. */
+  prewarm(range: Range): Promise<void> {
+    return this.exclusive(async () => {
+      await this.prepareStore();
+      const bounds = parseRange(range);
+      const first = bounds.since === undefined ? undefined : monthKey(new Date(bounds.since));
+      const last = bounds.until === undefined ? undefined : monthKey(new Date(bounds.until));
+      for (const file of await this.listPartitions()) {
+        if ((!first || file.month >= first) && (!last || file.month <= last)) await this.readValidEvents(file.filePath);
+      }
+    });
+  }
+
   read(range: Range = {}): Promise<PortableUsageEvent[]> {
     return this.exclusive(async () => {
       await this.prepareStore();
@@ -220,6 +233,7 @@ export class PortableUsageStore {
     acceptMisplaced: false,
   });
   const unique = deduplicateGlobally(snapshots.flatMap(({ events }) => events));
+  if (bounds.since === undefined && bounds.until === undefined) return unique;
   return unique.filter((item) => {
     const occurredAt = Date.parse(item.occurredAt);
     return (bounds.since === undefined || occurredAt >= bounds.since)

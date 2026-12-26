@@ -10,6 +10,25 @@ npm test          # vitest run
 npm run build     # tsc — always run both before completion
 ```
 
+## Local profile performance
+
+After building, run `node tools/benchmark-profile.cjs --local` only with the
+profile owner's consent. It reads the standard monthly QuotaBar usage and
+quota files and scans file metadata under standard Windows and discovered WSL
+roots. It does not import raw conversations or use provider credentials.
+Session and event identifiers are salted, project names are replaced and
+optional quota labels, plans and costs are omitted. The temporary profile
+still contains event times, models, usage and costs. The launcher removes it
+when the run ends. Only timing, memory and counts are printed.
+
+The Electron driver opens a real dashboard, invokes its IPC handlers and
+checks report totals and main-thread responsiveness. A quota write targets
+only the temporary profile. Use `--packaged` to exercise the unpacked ASAR
+under `package-output/profile-performance`. The optional `--baseline` switch
+uses the older `tray-performance` ASAR and reports its timer gaps without
+enforcing the 500 ms ceiling. The synthetic tray benchmark accepts
+`--profile-packaged` to check the same new build.
+
 ## Automated Electron smoke test
 
 Use the Node version in `.nvmrc` and the npm version declared in `package.json`.
@@ -56,6 +75,31 @@ The setup installer was also installed, launched and silently uninstalled in a
 network-isolated Windows Sandbox. Product version was 2.3.1.0 and user settings
 survived the default uninstall. The host installation was not used for this
 acceptance test. A real auto-update installation was not exercised.
+
+## Tray latency under load
+
+Run on Windows without other build, benchmark or test jobs.
+
+```powershell
+npm run build
+node tools/benchmark-tray.cjs
+node tools/benchmark-tray.cjs 600000
+```
+
+The quick check uses the real Electron tray listeners and one hidden popup.
+The large run writes synthetic monthly partitions in a disposable home and
+adds one local source row in each of two passes. It uses offline pricing.
+It checks the stored rows and prices, revision changes, ownership on the
+second pass, native visibility, popup contents, blur and renderer reuse.
+It fails if a click or main-thread heartbeat stalls for a second under load.
+For a local Windows package built with output directory
+`package-output/tray-performance`, append `--packaged` to load the code,
+preload and renderer from its `win-unpacked/resources/app.asar`.
+
+Times are milliseconds from the scheduled synthetic click to the native
+window's show event. The timer can be late when the main thread is blocked.
+This includes that delay and excludes Windows input delivery and physical
+display latency. See [PERFORMANCE.md](PERFORMANCE.md) for measurements.
 
 ## Live workload checks
 
@@ -252,6 +296,14 @@ global ID deduplication. Run `node tools/benchmark-incremental-rollups.cjs` to
 measure a daily read after one changed month with canonical-result verification.
 
 ### Real installed auto-update test
+
+#### Upgrade from the published 3.1.0 installer
+
+Run `npm run build` followed by `node tools/test-update.cjs --from-3.1.0`
+with Windows Sandbox and GitHub CLI available. This pins the original 3.1.0
+installer digest and uses the current sources packaged as 3.1.1 with a guest-only
+loopback feed. The same installation, restart and data retention checks as
+below apply. Results are in `package-output/update-3.1.0/`.
 
 #### Upgrade from the published 3.0.3 installer
 

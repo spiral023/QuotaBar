@@ -26,6 +26,23 @@ function createClient(): { client: PersistentWorkerClient; workers: FakeWorker[]
 }
 
 describe("PersistentWorkerClient", () => {
+  it("drains writes without a timer and rejects late requests before stopping the worker", async () => {
+    vi.useFakeTimers();
+    try {
+      const worker = Object.assign(new FakeWorker(), { terminate: vi.fn() });
+      const client = new PersistentWorkerClient(() => worker, { timeoutMs: null, maxPending: 2 });
+      const write = client.request({ task: "ingest" });
+      const stopped = client.close();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(worker.terminate).not.toHaveBeenCalled();
+      await expect(client.request({ task: "revision" })).rejects.toThrow("closed");
+      worker.emit("message", { id: worker.posted[0].id, ok: true, result: 1 });
+      await expect(write).resolves.toBe(1);
+      await stopped;
+      expect(worker.terminate).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("resolves a request with the matching response result", async () => {
     const { client, workers } = createClient();
     const promise = client.request({ task: "summary" });

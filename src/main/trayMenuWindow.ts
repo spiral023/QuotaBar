@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { BrowserWindow, screen, type Rectangle } from "electron";
 import type { TrayCommand } from "../shared/ipcContract";
 import type { TrayMenuModel } from "./menu";
@@ -22,49 +23,78 @@ export class TrayMenuWindow {
   private window: BrowserWindow | null = null;
   private anchor: Rectangle | null = null;
   private model: TrayMenuModel | null = null;
+  private loaded = false;
+  private revision = 0;
+  private timeout?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly fallback: () => void) {
-    rendererIpc.on("tray:ready", (event, height: number) => {
+    rendererIpc.on("tray:ready", (event, { height, revision }: { height: number; revision: number }) => {
       const win = this.window;
-      if (!win || win.isDestroyed() || win.webContents !== event.sender || !this.anchor) return;
+      if (!win || win.isDestroyed() || win.webContents !== event.sender || !this.anchor || revision !== this.revision) return;
       const area = screen.getDisplayNearestPoint(this.anchor).workArea;
       const bounds = menuBounds(area, this.anchor, height);
-      if (win.getBounds().height !== bounds.height) win.setBounds(bounds);
+      const current = win.getBounds();
+      if (current.height !== bounds.height || current.width !== bounds.width
+        || current.x !== bounds.x || current.y !== bounds.y) win.setBounds(bounds);
+      clearTimeout(this.timeout);
       if (win.isVisible()) return;
       win.show();
       win.focus();
+    });
+    rendererIpc.on("tray:dismiss", event => {
+      const win = this.window;
+      if (win && !win.isDestroyed() && win.webContents === event.sender && win.isVisible()) this.hide(win);
     });
     rendererIpc.on("tray:command", (event, id: TrayCommand) => {
       const win = this.window;
       if (!win || win.isDestroyed() || win.webContents !== event.sender || !win.isVisible()) return;
       const run = this.model?.actions.get(id);
       if (!run) return;
-      if (id !== "startup") win.close();
+      if (id !== "startup") this.hide(win);
       run();
     });
   }
 
   update(model: TrayMenuModel): void {
+    const previous = this.model;
     this.model = model;
-    const win = this.window;
-    if (win && !win.isDestroyed()) {
-      // Send only the fields displayed in the menu. Keep snapshots, identities and
-      // privileged callbacks in the main process.
-      win.webContents.send("tray:state", { providers: model.providers, buttons: model.buttons, updated: model.updated });
-    }
+    if (!this.anchor || !this.loaded) return;
+    // A refresh immediately after opening often produces identical content.
+    // Replace callbacks without rebuilding the DOM under the user's pointer.
+    if (previous?.updated === model.updated && isDeepStrictEqual(previous.buttons, model.buttons)
+      && isDeepStrictEqual(previous.providers, model.providers)) return;
+    this.render(false);
   }
 
-  async show(model: TrayMenuModel, anchor: Rectangle): Promise<void> {
+  private render(opening: boolean): void {
+    const win = this.window;
+    if (!win || win.isDestroyed() || !this.model) return;
+    // Keep callbacks and identities in the main process. Ignore measurements
+    // from an earlier opening or a superseded render.
+    const { providers, buttons, updated } = this.model;
+    win.webContents.send("tray:state", { providers, buttons, updated, opening, revision: ++this.revision });
+  }
+
+  private hide(win: BrowserWindow): void {
+    if (this.window !== win || win.isDestroyed()) return;
+    this.anchor = null;
+    clearTimeout(this.timeout);
+    if (win.isVisible()) win.hide();
+  }
+
+  private fail(win: BrowserWindow): void {
+    if (this.window !== win || win.isDestroyed()) return;
+    const requested = this.anchor !== null;
+    win.destroy();
+    if (requested) this.fallback();
+  }
+
+  /** Load once without stealing focus. A failed preload must never pop up a menu. */
+  async prepare(model: TrayMenuModel): Promise<void> {
+    if (this.window && !this.window.isDestroyed()) return;
     this.model = model;
-    if (this.window && !this.window.isDestroyed()) {
-      this.update(model);
-      if (this.window.isVisible()) this.window.focus();
-      return;
-    }
-    this.anchor = anchor;
-    const display = screen.getDisplayNearestPoint(anchor);
     const win = new BrowserWindow({
-      ...menuBounds(display.workArea, anchor),
+      width: 411, height: 672,
       frame: false, show: false, skipTaskbar: true, alwaysOnTop: true,
       resizable: false, maximizable: false, minimizable: false, fullscreenable: false,
       backgroundColor: "#0d1015",
@@ -74,26 +104,45 @@ export class TrayMenuWindow {
       },
     });
     this.window = win;
+    this.loaded = false;
     const file = path.join(__dirname, "../../src/renderer/tray.html");
-    hardenRendererWindow(win, file, "tray");
-    win.once("closed", () => { if (this.window === win) this.window = null; });
-    win.on("blur", () => { if (!win.isDestroyed()) win.close(); });
-    const fail = () => {
-      if (this.window !== win || win.isDestroyed()) return;
-      win.destroy();
-      this.fallback();
-    };
+    win.once("closed", () => {
+      if (this.window !== win) return;
+      clearTimeout(this.timeout);
+      this.window = null;
+      this.anchor = null;
+      this.loaded = false;
+    });
+    win.on("blur", () => this.hide(win));
+    const fail = () => this.fail(win);
     win.webContents.once("render-process-gone", fail);
     win.webContents.once("preload-error", fail);
-    const timeout = setTimeout(() => {
-      if (!win.isDestroyed() && !win.isVisible()) fail();
-    }, 3500);
-    win.once("show", () => clearTimeout(timeout));
-    win.once("closed", () => clearTimeout(timeout));
     try {
+      hardenRendererWindow(win, file, "tray");
       await win.loadFile(file);
-      if (win.isDestroyed()) return;
-      this.update(this.model);
+      if (this.window !== win || win.isDestroyed()) return;
+      this.loaded = true;
+      this.render(true);
     } catch { fail(); }
+  }
+
+  async show(model: TrayMenuModel, anchor: Rectangle): Promise<void> {
+    this.model = model;
+    this.anchor = anchor;
+    const loading = this.prepare(model);
+    const win = this.window;
+    if (!win) return loading;
+    try {
+      if (!win.isVisible()) {
+        clearTimeout(this.timeout);
+        this.timeout = setTimeout(() => this.fail(win), 3500);
+        // Layout can change when moving to a narrower display.
+        const area = screen.getDisplayNearestPoint(anchor).workArea;
+        if (win.getBounds().width !== Math.min(area.width, 411)) win.setBounds(menuBounds(area, anchor));
+      }
+      if (this.loaded) this.render(!win.isVisible());
+      if (win.isVisible()) win.focus();
+    } catch { this.fail(win); }
+    await loading;
   }
 }

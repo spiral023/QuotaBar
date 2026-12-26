@@ -1,11 +1,8 @@
 import { app, shell } from "electron";
 import path from "node:path";
-import { getAppConfigDir, getBonusStatePath, getClaudeProjectsDirs, getCodexConfigPaths, getCodexSessionsDirs, getDebugLogDir, getLegacyQuotaImportManifestPath, getPortableIngestStatePath, getPortableMigrationPath, getPortableQuotaDir, getPortableUsageDir, getUsageSnapshotCachePath, getWindowRatioPath } from "../config/paths";
+import { getAppConfigDir, getBonusStatePath, getClaudeProjectsDirs, getCodexConfigPaths, getCodexSessionsDirs, getDebugLogDir, getLegacyQuotaImportManifestPath, getPortableMigrationPath, getPortableQuotaDir, getUsageSnapshotCachePath, getWindowRatioPath } from "../config/paths";
 import { isNotificationRuleId, loadSettings, normalizeNotificationSettings, updateSettings } from "../config/settings";
-import { enrichPortableEventCosts } from "../portable/costEnrichment";
-import { ingestPortableUsage } from "../portable/ingestion";
-import { beginMigrationRefresh, beginMigrationRefreshRecovery, markMigrationComplete, markMigrationFailed, markMigrationRunning, migrateLegacyData, readCompleteMigrationRevision } from "../portable/migration";
-import { appendQuotaSnapshots } from "../portable/quotaStore";
+import { beginMigrationRefresh, beginMigrationRefreshRecovery, markMigrationFailed, markMigrationRunning, readCompleteMigrationRevision } from "../portable/migration";
 import { recoverEmptyUpdateLock } from "../portable/rootLock";
 import { getSharedUsageStore } from "../portable/usageStore";
 import { readCodexSpeedTierFromPaths } from "../pricing/codex-cost-calculator";
@@ -29,7 +26,8 @@ import { parseRuntimeCliArgs } from "./cli";
 import { createIncrementalLegacyQuotaImport, createPortableIngestionLifecycle, createPortableIngestionRunner, preparePortableData, preparePortableDataWithRetry, refreshPortableData, type PortableIngestionLifecycle } from "./debugBackfill";
 import { snapshotEvent } from "./debugEvents";
 import { DebugRecorder } from "./debugRecorder";
-import { DetailsWindowController } from "./detailsWindow";
+import { DetailsWindowController, portableDataIsReady } from "./detailsWindow";
+import { UsageWorkerClient } from "./usageWorkerClient";
 import { configureHttpProxy } from "./httpClient";
 import { registerLifecycleEvents } from "./lifecycleEvents";
 import { closeLogging, initializeLogging, log } from "./logging";
@@ -161,8 +159,8 @@ if (!app.requestSingleInstanceLock()) {
       const bonusStatePath = getBonusStatePath();
       const bonusTracker = new BonusResetTracker(await loadBonusStateFile(bonusStatePath));
       const refreshLoop = new RefreshLoop(providers, store, settings.pollIntervalSeconds, settings.providerTimeoutMs, pricingEngine, recorder, windowRatioTracker, bonusTracker);
-      const portableUsageStore = getSharedUsageStore(getPortableUsageDir());
       const portablePricingResolver = new HistoricalPricingResolver(new LiteLLMFetcher(runtimeSettings.pricingOfflineMode));
+      const usage = new UsageWorkerClient(getPortableMigrationPath(), portablePricingResolver, getPortableQuotaDir());
       sourceChangeWatcher = watchSourceRoots([
         ...getClaudeProjectsDirs({ claudeRoots: runtimeSettings.claudeRoots ?? [], codexHomes: runtimeSettings.codexHomes ?? [] }),
         ...getCodexSessionsDirs({ claudeRoots: runtimeSettings.claudeRoots ?? [], codexHomes: runtimeSettings.codexHomes ?? [] }),
@@ -174,12 +172,10 @@ if (!app.requestSingleInstanceLock()) {
           codexHomes: currentSettings.codexHomes ?? [],
         };
         const codexSpeed = await readCodexSpeedTierFromPaths(getCodexConfigPaths(pathContext));
-        return await ingestPortableUsage({
-          store: portableUsageStore,
-          statePath: getPortableIngestStatePath(),
+        return usage.ingest({
           claudeProjectsDirs: getClaudeProjectsDirs(pathContext),
           codexSessionsDirs: getCodexSessionsDirs(pathContext),
-          enrichCosts: (events) => enrichPortableEventCosts(events, portablePricingResolver, codexSpeed),
+          codexSpeed,
         });
       };
       const tray = new TrayController(providers, refreshLoop, async () => {
@@ -192,6 +188,12 @@ if (!app.requestSingleInstanceLock()) {
           if (changedKeys.includes("providerOrder")) {
             tray.setProviderOrder(savedSettings.providerOrder);
           }
+        },
+        {
+          portableDataIsReady: () => portableDataIsReady(getPortableMigrationPath(), usage),
+          readRecent: range => usage.readRecent(range),
+          runReports: query => usage.runReports(query),
+          allTimeSummary: input => usage.summary(input),
         },
       );
       tray.setDetailsWindow(detailsWindow);
@@ -209,7 +211,7 @@ if (!app.requestSingleInstanceLock()) {
         logDir: getDebugLogDir(),
         quotaDir: getPortableQuotaDir(),
         manifestPath: getLegacyQuotaImportManifestPath(),
-        append: appendQuotaSnapshots,
+        append: (_root, snapshots) => usage.appendQuota(snapshots),
       });
       const startPortableData = async (): Promise<void> => {
         let portableReady = false;
@@ -217,20 +219,15 @@ if (!app.requestSingleInstanceLock()) {
           beginMigration: () => markMigrationRunning(getPortableMigrationPath()),
           ingestProviderEvents: ingestPortableSources,
           readLegacyRecords: () => readBackfillDayRecords(getDebugLogDir()),
-          reconcileLegacy: (records) => migrateLegacyData({
-            store: portableUsageStore,
-            records,
-            statePath: getPortableMigrationPath(),
-            finalizeState: false,
-          }),
+          reconcileLegacy: records => usage.reconcileLegacy(records),
           readLegacyQuota: () => legacyQuotaImport.read(),
           migrateQuota: (snapshots) => legacyQuotaImport.migrate(snapshots),
-          completeMigration: (revision) => markMigrationComplete(getPortableMigrationPath(), revision, portableUsageStore),
+          completeMigration: revision => usage.completeMigration(revision),
           failMigration: (code, expectation) => markMigrationFailed(
             getPortableMigrationPath(),
             code,
             expectation,
-            portableUsageStore,
+            getSharedUsageStore(),
           ),
           prewarmConsumers: () => detailsWindow.prewarmAnalytics(),
           onStageComplete: (stage, durationMs, count) => {
@@ -253,29 +250,18 @@ if (!app.requestSingleInstanceLock()) {
           portableIngestionLifecycle = createPortableIngestionLifecycle(createPortableIngestionRunner(async () => {
             const refresh = await refreshPortableData({
               readCompleteRevision: () => readCompleteMigrationRevision(getPortableMigrationPath()),
-              readStoreRevision: () => portableUsageStore.getRevision(),
+              readStoreRevision: () => usage.getRevision(),
               recoverRefresh: () => beginMigrationRefreshRecovery(getPortableMigrationPath()),
               ingestProviderEvents: ingestPortableSources,
               beginRefresh: (revision) => beginMigrationRefresh(getPortableMigrationPath(), revision),
               readLegacyRecords: () => readBackfillDayRecords(getDebugLogDir()),
-              reconcileLegacy: (records, owner) => migrateLegacyData({
-                store: portableUsageStore,
-                records,
-                statePath: getPortableMigrationPath(),
-                finalizeState: false,
-                expectedOwner: owner,
-              }),
-              completeMigration: (revision, owner) => markMigrationComplete(
-                getPortableMigrationPath(),
-                revision,
-                portableUsageStore,
-                owner,
-              ),
+              reconcileLegacy: (records, owner) => usage.reconcileLegacy(records, owner),
+              completeMigration: (revision, owner) => usage.completeMigration(revision, owner),
               failMigration: (code, expectation) => markMigrationFailed(
                 getPortableMigrationPath(),
                 code,
                 expectation,
-                portableUsageStore,
+                getSharedUsageStore(),
               ),
               refreshConsumers: () => detailsWindow.prewarmAnalytics(),
               onStageComplete: (stage, durationMs, count) => {
@@ -354,7 +340,7 @@ if (!app.requestSingleInstanceLock()) {
       refreshLoop.onRefresh((snapshots) => {
         notificationService.onRefresh(snapshots);
         detailsWindow.notifyUpdate(snapshots);
-        trackRefreshWrite(appendQuotaSnapshots(getPortableQuotaDir(), snapshots.map(snapshotEvent)).catch((err: unknown) => {
+        trackRefreshWrite(usage.appendQuota(snapshots.map(snapshotEvent)).catch((err: unknown) => {
           log.warn(`Portable quota snapshot save failed${errnoSuffix(err)}`);
         }));
         trackRefreshWrite(saveCachedSnapshots(usageSnapshotCachePath, snapshots).catch((err: unknown) => {
@@ -395,6 +381,7 @@ if (!app.requestSingleInstanceLock()) {
           sourceChangeWatcher?.close();
           sourceChangeWatcher = undefined;
           await lifecycle?.stop();
+          await usage.close();
         },
         flushNotifications: () => notificationService.flush(),
         flushRecorder: () => recorder.flush(),

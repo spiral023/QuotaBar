@@ -31,6 +31,24 @@ async function writeFile(filePath: string, content: string): Promise<void> {
 }
 
 describe("collectSystemData", () => {
+  it("limits concurrent metadata reads even in a large session folder", async () => {
+    const dir = path.join(homeDir, ".codex", "sessions");
+    await Promise.all(Array.from({ length: 64 }, (_, i) => writeFile(path.join(dir, i + ".jsonl"), "{}")));
+    let active = 0, peak = 0;
+    const original = fs.lstat;
+    const spy = vi.spyOn(fs, "lstat").mockImplementation(async (file, options) => {
+      if (path.dirname(String(file)) !== dir) return original(file, options);
+      peak = Math.max(peak, ++active);
+      try { return await original(file, options); } finally { active--; }
+    });
+    try {
+      const report = await collectSystemData({ homeDir, appConfigDir, env: {} });
+      expect(report.totals).toMatchObject({ fileCount: 64, totalBytes: 128 });
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(8);
+    } finally { spy.mockRestore(); }
+  });
+
   it("detects Codex and Claude from credentials and local data without reading file contents", async () => {
     const codexHome = path.join(homeDir, ".codex");
     const claudeRoot = path.join(homeDir, ".config", "claude");
