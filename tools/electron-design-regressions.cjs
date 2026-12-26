@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { setTimeout: pause } = require('node:timers/promises');
+const { isDeepStrictEqual } = require('node:util');
 
 const capture = (page, output, file) => page.screenshot({ animations: 'disabled', path: path.join(output, file + '.png') });
 
@@ -101,6 +103,19 @@ async function planner(page, output, electron) {
   await page.waitForFunction(() => !document.querySelector('[data-plan-provider="codex"]'));
 }
 
+// waitForFunction treats an async predicate's Promise as truthy even when
+// the eventual value is false. Await each IPC result before deciding to reload.
+async function waitForSavedPanels(page, key, expected) {
+  const deadline = Date.now() + 10000;
+  let actual;
+  do {
+    actual = await page.evaluate(async field => (await QB.ipc.invoke('settings:get')).liveLayout[field], key);
+    if (isDeepStrictEqual(actual, expected)) return;
+    await pause(50);
+  } while (Date.now() < deadline);
+  assert.deepEqual(actual, expected, 'Saved Live layout: ' + key);
+}
+
 async function layout(page, output, electron) {
   await page.click('#tab-live');
   await page.click('#live-customize');
@@ -113,7 +128,7 @@ async function layout(page, output, electron) {
   await page.uncheck('#layout-costs');
   for (const key of ['accounts', 'advisor', 'agents', 'stats']) await page.uncheck('[data-panel="' + key + '"]');
   await page.click('#layout-save');
-  await page.waitForFunction(async () => (await QB.ipc.invoke('settings:get')).liveLayout.hidden.length === 4);
+  await waitForSavedPanels(page, 'hidden', ['accounts', 'advisor', 'agents', 'stats']);
   for (const selector of ['#linked-accounts', '#workload-planner', '#agent-monitor', '#right-panel', '#content .b-cost']) {
     assert.equal(await page.locator(selector).first().isVisible(), false, selector);
   }
@@ -141,7 +156,7 @@ async function layout(page, output, electron) {
   }
   const agents = page.locator('[data-fold="agents"]');
   if (await agents.getAttribute('aria-expanded') === 'true') await agents.press('Enter');
-  await page.waitForFunction(async () => (await QB.ipc.invoke('settings:get')).liveLayout.collapsed.length === 4);
+  await waitForSavedPanels(page, 'collapsed', ['accounts', 'advisor', 'agents', 'stats']);
   await page.reload();
   await page.waitForSelector('#live-customize:enabled');
   await page.waitForFunction(() => document.getElementById('agent-summary').textContent.includes('30m'));
@@ -154,7 +169,7 @@ async function layout(page, output, electron) {
   await capture(page, output, 'live-folded');
   await agents.click();
   await page.waitForSelector('#agent-list .agent-grid strong');
-  await page.waitForFunction(async () => !(await QB.ipc.invoke('settings:get')).liveLayout.collapsed.includes('agents'));
+  await waitForSavedPanels(page, 'collapsed', ['accounts', 'advisor', 'stats']);
   await page.reload();
   await page.waitForSelector('#agent-list .agent-grid strong');
   assert.equal(await agents.getAttribute('aria-expanded'), 'true');
@@ -163,7 +178,7 @@ async function layout(page, output, electron) {
   for (const key of ['accounts', 'advisor', 'stats']) await page.click('[data-fold="' + key + '"]');
   await page.waitForSelector('#linked-readings .linked-ok');
   await page.waitForSelector('#stats-body .qs-grid');
-  await page.waitForFunction(async () => (await QB.ipc.invoke('settings:get')).liveLayout.collapsed.length === 1);
+  await waitForSavedPanels(page, 'collapsed', ['agents']);
   await electron.evaluate(() => global.smokeController.hide());
   await page.waitForFunction(() => QB.windowVisible === false, null, { polling: 100 });
   await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
