@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.1.1 - 2026-12-26
+
+- Open the tray menu faster while QuotaBar imports usage or reconciles a large history. The menu reuses its window and can open before account checks finish.
+- Keep the dashboard responsive while loading History, comparing sessions and saving quota updates. Large reports reuse data already loaded in the background.
+- Load only the selected Quick Stats period on refresh. Analytics and Models start loading when you hover over, focus or open their tabs.
+- Reuse unchanged months when showing weekly quota history and speed up the System scan for large session folders.
+
 ## 3.1.0 - 2026-12-26
 
 - Choose **Live → Customize** to hide optional sections or costs on provider cards. QuotaBar remembers collapsed sections and keeps primary quotas and warnings visible.
