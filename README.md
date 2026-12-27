@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="logos/gh-hero.png" alt="QuotaBar Screenshot" width="100%">
+  <img src="logos/gh-hero.png" alt="QuotaBar's Windows tray menu showing Claude and Codex usage, reset times and API-equivalent costs" width="100%">
 </p>
 
 <p align="center">
@@ -227,6 +227,10 @@ Portable export archives are portable across Windows accounts. On import, saved 
 
 Click the tray icon to open the menu. Use the arrow keys to select an action, Enter to run it and Escape to close the menu. Choose **Open dashboard** for the main window. The top bar lets you refresh, pin the window or switch between dashboard and compact mode.
 
+![Live dashboard with five-hour and weekly limits, reset countdowns and the top five models by cost](logos/gh-live.png)
+
+*All screenshots use sample data. This Live view has the workload advisor and agent monitor hidden.*
+
 - **Live** shows the quota windows each provider reports. Select a provider's arrow for forecasts, reset times and window budgets where available. Drag a provider card or focus it and use Alt with an arrow key to change the order.
 - Select **Customize** on **Live** to hide costs and ROI on the provider cards, additional accounts, the workload advisor, the agent monitor or Quick stats and top models. Choose **Apply** to save. **Show all** restores visibility. Primary limits and quota warnings stay visible. Use each section's arrow to collapse it while keeping its header. QuotaBar remembers these choices across restarts. Compact Insights keeps its own Quick stats expansion state.
 - **Workload advisor** compares the remaining weekly quota with your personal daily budget. Open **Daily budget** to set a weekly reserve and weekend weight. Suggestions identify a possible shortfall, parallel sessions or concentrated model spending. All recommendations run locally. You choose whether to act on them.
@@ -242,6 +246,8 @@ Click the tray icon to open the menu. Use the arrow keys to select an action, En
 **Chart** and **Table** show per-period costs and tokens from the portable usage store. Hover over or focus a token total to see input, output, cache reads and cache writes. **Projects** compares known API costs across the selected dates and providers. Expand a project to see its cost share, sessions, providers and models. Choose **View project history** to filter the chart, table and daily **Sessions** view. Use **Clear project filter** to return to all projects.
 
 Select a daily bar or date to see which projects, sessions and models contributed to that day's cost. Projects with the same folder name share one group. Account anonymization also hides project names in these details.
+
+![History showing daily output tokens split between Claude and Codex over 30 days](logos/gh-history.png)
 
 An asterisk marks partial pricing. The known amount excludes missing prices, while the token count still includes the affected usage. QuotaBar hides ROI for incomplete totals. See [How QuotaBar calculates tokens and costs](docs/how-quotabar-calculates.md) for calculation rules and historical limitations.
 
@@ -286,7 +292,11 @@ The script reads primary five-hour and weekly usage from the local cache, makes 
 
 **Distribution** compares model usage over time. Expand **Model statistics** for totals, trends and rankings. **Benchmarks** compares scores and effective costs. Select a model in the chart or ranking for its breakdown. **Token types** shows token shares and costs across providers. In **Details**, select a model for usage dates and cache efficiency or choose **All 14 columns** to sort by any metric.
 
+![Models showing daily output tokens by model and each provider's share](logos/gh-models.png)
+
 ## Analytics Tab
+
+![Analytics overview with daily API-equivalent costs, provider shares and a breakdown of input, output and cache tokens](logos/gh-analytics.png)
 
 | Section | Details |
 | --- | --- |
