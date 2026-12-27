@@ -4,9 +4,6 @@
 
 <h1 align="center">QuotaBar for Windows</h1>
 
-> [!CAUTION]
-> **100% vibe-coded.** This app was built entirely with AI assistance — by someone who is not a programmer. It works surprisingly well for what it is, but bugs are not an exception here, they're part of the deal. Numbers may be wrong. Calculations may be off. Use at your own risk, and treat everything the app shows you with a healthy dose of skepticism.
-
 <p align="center">
   Know your AI spend at a glance — quota progress bars, API-equivalent costs, and usage history for Claude and Codex, right in the Windows tray.
 </p>
@@ -333,6 +330,8 @@ QuotaBar prorates each plan over its active portion of the selected period, usin
 Hover over or focus the information icon next to a provider’s cost in Live for the token breakdown in the active cost window. For the full calculation model, see [docs/how-quotabar-calculates.md](docs/how-quotabar-calculates.md).
 
 ## Development
+
+I built QuotaBar entirely with AI assistance. Usage figures and cost estimates can be inaccurate, so double-check important numbers with your provider.
 
 ### Setup
 
