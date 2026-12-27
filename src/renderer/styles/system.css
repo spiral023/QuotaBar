@@ -57,7 +57,8 @@
 .sys-delete-row, .sys-del-con-row { display: flex; gap: 9px; width: 100%; padding: 14px 0; border-bottom: 1px solid var(--border); align-items: center; text-align: left; }
 .sys-del-con-row { display: block; position: relative; }
 .sys-del-label, .sys-del-con-name { font-weight: 600; }
-.sys-del-con-size { margin-left: 10px; }
+.sys-del-con-name { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.sys-del-con-size { font-size: 12px; font-weight: 400; color: var(--t300); }
 .sys-del-note, .sys-del-size, .sys-del-con-text { font-size: 12px; color: var(--t300); margin-top: 4px; }
 .sys-del-size { margin-left: auto; white-space: nowrap; }
 .sys-delete-row:hover { background: #ffffff04; }

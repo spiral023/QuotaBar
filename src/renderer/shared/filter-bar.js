@@ -32,6 +32,7 @@
     const gaps = typeof showEmpty === 'boolean';
     return `<div class="view-head filter-head">
       <h1>${title}</h1>
+      ${prefix === 'mod' ? `<div id="mod-load-status" class="muted" role="status" hidden>${reloadIcon}<span></span></div>` : ''}
       <div class="filter-actions">
         <details class="filter-provider" id="${prefix}-provider">
           <summary class="qb-btn"><span id="${prefix}-provider-label">${providerName(provider)}</span>${chevron}</summary>

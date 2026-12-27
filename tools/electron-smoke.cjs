@@ -14,6 +14,10 @@ delete process.env.ELECTRON_RUN_AS_NODE;
   await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'quotabar-smoke', version: require('../package.json').version, main: path.resolve('tools/electron-smoke-main.cjs') }));
   let electron;
   try {
+    // An empty cache file is still a valid selection for cleanup.
+    const cache = path.join(root, '.quotabar-win', 'cache');
+    await fs.mkdir(cache, { recursive: true });
+    await fs.writeFile(path.join(cache, 'usage-snapshots.json'), '');
     electron = await _electron.launch({
       args: [root],
       env: { ...process.env, QB_FIXTURE_ROOT: root, USERPROFILE: root, HOME: root }
@@ -235,6 +239,10 @@ delete process.env.ELECTRON_RUN_AS_NODE;
     onboarding.on('pageerror', error => errors.push(error.message));
     onboarding.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await onboarding.waitForSelector('.agent-card');
+    assert.equal(await onboarding.isVisible('#agent-hint'), true);
+    assert.equal(await onboarding.locator('main').evaluate(el => el.scrollHeight <= el.clientHeight), true);
+    assert.equal(await onboarding.isVisible('.footer-status'), false);
+    assert.match(await onboarding.textContent('#btn-start'), /Finish setup/);
     assert.equal(await onboarding.evaluate(() => performance.getEntriesByType('resource').some(entry => /^https?:/.test(entry.name))), false);
     assert.equal(await onboarding.evaluate(() => QB.ipc.invoke('settings:get').then(() => false, () => true)), true);
     await onboarding.screenshot({ animations: 'disabled', path: path.join(output, 'onboarding.png') });

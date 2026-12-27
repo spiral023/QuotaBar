@@ -35,6 +35,7 @@
 #open-dashboard:hover { color: var(--green); }
 .footer-ts { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .footer-status { min-width: 0; }
+.footer-ts.account-warning { color: var(--yellow); }
 
 /* Settings */
 .settings-wrap .qb-panel { padding-block: 16px 21px; }

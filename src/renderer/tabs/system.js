@@ -4,7 +4,7 @@
 window.QB = window.QB || {};
 
 (function () {
-  const { statusLabel, kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, folderIcon, fmtSeconds, fmtOptionalSeconds, uniqueStrings, newestDate, formatDateTime, relativeTime, refreshIcon, warnIcon, deleteGroupRow, groupSizeBytes, dataSourcesPanelHtml } = QB.systemView;
+  const { statusLabel, kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, folderIcon, fmtSeconds, fmtOptionalSeconds, uniqueStrings, newestDate, formatDateTime, relativeTime, refreshIcon, warnIcon, deleteGroupRow, groupStats, dataSourcesPanelHtml } = QB.systemView;
   const RELEASES_URL = 'https://github.com/spiral023/QuotaBar/releases/latest';
 
   let _data = null;
@@ -622,12 +622,13 @@ window.QB = window.QB || {};
       if (_transferBusy || _deleteRefreshBlocked) return;
       const selected = [...wrap.querySelectorAll('.sys-delete-row.selected')];
       const groups = selected.map((row) => DELETE_GROUPS.find((g) => g.id === row.dataset.deleteGroup)).filter(Boolean);
-      const totalBytes = groups.reduce((sum, g) => sum + groupSizeBytes(g.pathIds, _data?.app?.paths ?? []), 0);
+      const stats = groups.map(g => groupStats(g.pathIds, _data?.app?.paths ?? []));
+      const empty = stats.every(item => item.empty);
+      const action = groups.length === 1 ? 'Delete ' + groups[0].label.toLowerCase() : 'Delete selected data';
 
-      const rows = groups.map((g) => {
-        const size = groupSizeBytes(g.pathIds, _data?.app?.paths ?? []);
+      const rows = groups.map((g, index) => {
         return `<div class="sys-del-con-row">
-          <div class="sys-del-con-name">${QB.esc(g.label)}${size > 0 ? `<span class="sys-del-con-size">${fmtBytes(size)}</span>` : ''}</div>
+          <div class="sys-del-con-name">${QB.esc(g.label)}<span class="sys-del-con-size">${stats[index].label}</span></div>
           <div class="sys-del-con-text">${QB.esc(g.consequence)}</div>
           <button type="button" class="dialog-close" data-omit="${g.id}" aria-label="Remove ${QB.esc(g.label)} from selection">×</button>
         </div>`;
@@ -642,8 +643,8 @@ window.QB = window.QB || {};
         <div class="sys-del-footer" style="margin-top:8px">
           <div class="sys-del-result" id="sys-del-result2"></div>
           <button class="qb-btn sys-action" id="sys-del-back">Back</button>
-          <button class="qb-btn sys-action danger" id="sys-del-execute">
-            Confirm delete · ${fmtBytes(totalBytes)}
+          <button class="qb-btn sys-action danger" id="sys-del-execute" ${empty ? 'disabled' : ''}>
+            ${QB.esc(action)}
           </button>
         </div>`;
 
@@ -665,7 +666,7 @@ window.QB = window.QB || {};
       });
       wrap.querySelector('#sys-del-back')?.focus();
       wrap.querySelector('#sys-del-execute')?.addEventListener('click', async () => {
-        if (_transferBusy || _deleteRefreshBlocked || _stagedPortableImport) return;
+        if (empty || _transferBusy || _deleteRefreshBlocked || _stagedPortableImport) return;
         setTransferBusy(wrap, true);
         wrap.querySelector('#sys-del-back').disabled = true;
         const resultEl = wrap.querySelector('#sys-del-result2');
@@ -824,7 +825,7 @@ window.QB = window.QB || {};
     if (!btn) return;
     const totalBytes = selected.reduce((sum, row) => {
       const group = DELETE_GROUPS.find((g) => g.id === row.dataset.deleteGroup);
-      return group ? sum + groupSizeBytes(group.pathIds, _data?.app?.paths ?? []) : sum;
+      return group ? sum + groupStats(group.pathIds, _data?.app?.paths ?? []).bytes : sum;
     }, 0);
     btn.disabled = selected.length === 0;
     btn.textContent = selected.length === 0 ? 'Review selection' : `Review selection · ${fmtBytes(totalBytes)}`;

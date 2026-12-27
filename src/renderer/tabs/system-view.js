@@ -2,13 +2,18 @@
 'use strict';
 
 (function () {
-  function groupSizeBytes(pathIds, appPaths) {
-    const ids = new Set(pathIds);
-    return appPaths.filter((p) => ids.has(p.id) && p.exists).reduce((sum, p) => sum + p.totalBytes, 0);
+  function groupStats(pathIds, appPaths) {
+    const paths = appPaths.filter(p => pathIds.includes(p.id));
+    const items = paths.filter(p => p.exists);
+    const bytes = items.reduce((sum, p) => sum + p.totalBytes, 0);
+    const empty = paths.length === pathIds.length && paths.every(p => p.exists === false);
+    const label = empty ? 'Nothing to delete' : !items.length ? 'Size unavailable'
+      : `${items.length} ${items.length === 1 ? 'item' : 'items'} · ${fmtBytes(bytes)}`;
+    return { bytes, empty, label };
   }
 
   function deleteGroupRow(group, appPaths) {
-    const size = groupSizeBytes(group.pathIds, appPaths);
+    const stats = groupStats(group.pathIds, appPaths);
     return `<button type="button" class="sys-delete-row" aria-pressed="false" data-delete-group="${QB.esc(group.id)}">
       <div class="sys-del-check-box">
         <svg class="sys-del-check-mark" width="10" height="10" viewBox="0 0 10 10" fill="none"
@@ -20,7 +25,7 @@
         <div class="sys-del-label">${QB.esc(group.label)}</div>
         <div class="sys-del-note">${QB.esc(group.note)}</div>
       </div>
-      <div class="sys-del-size">${size > 0 ? fmtBytes(size) : '—'}</div>
+      <div class="sys-del-size">${stats.label}</div>
     </button>`;
   }
 
@@ -249,5 +254,5 @@
     </svg>`;
   }
 
-  QB.systemView = { displayPath, statusLabel, kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, folderIcon, fmtSeconds, fmtOptionalSeconds, uniqueStrings, newestDate, formatDateTime, relativeTime, githubIcon, refreshIcon, warnIcon, trashIcon, plusIcon, saveIcon, deleteGroupRow, groupSizeBytes, dataSourcesPanelHtml };
+  QB.systemView = { displayPath, statusLabel, kpi, agentCard, fmtCount, fmtBytes, categoryCard, pathRow, openPath, folderIcon, fmtSeconds, fmtOptionalSeconds, uniqueStrings, newestDate, formatDateTime, relativeTime, githubIcon, refreshIcon, warnIcon, trashIcon, plusIcon, saveIcon, deleteGroupRow, groupStats, dataSourcesPanelHtml };
 })();

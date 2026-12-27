@@ -562,10 +562,12 @@ function _cost(data) {
 
 function _buildOverview(data) {
   const partial = !!data.partialPricing?.[_provider];
-  const api = _cost(data);
+  const api = data.apiCostUSD?.[_provider === 'all' ? 'total' : _provider];
   const plan = data.subscriptionCostUSD?.[_provider === 'all' ? 'total' : _provider] ?? 0;
   const roi = data.roiFactor?.[_provider === 'all' ? 'combined' : _provider] ?? 0;
-  const amount = partial && !api ? '—' : `$${api.toFixed(2)}`;
+  const money = value => !Number.isFinite(api) || !Number.isFinite(value) || (partial && !value) ? '—'
+    : value > 0 && value < 0.01 ? '&lt;$0.01' : `$${value.toFixed(2)}`;
+  const amount = money(api);
   const ret = partial || !plan ? '—' : `${roi.toFixed(2)}×`;
   const c = _provider === 'codex' ? {} : data.totalTokens?.claude ?? {};
   const x = _provider === 'claude' ? {} : data.totalTokens?.codex ?? {};
@@ -578,7 +580,7 @@ function _buildOverview(data) {
   const total = parts.reduce((sum, item) => sum + item[1], 0);
   const kpis = [
     [partial ? 'Known API cost' : 'Estimated API cost', amount],
-    [partial ? 'Known daily avg.' : 'Daily average', partial && !api ? '—' : `$${(api / Math.max(1, data.windowDays || 1)).toFixed(2)}`],
+    [partial ? 'Known daily avg.' : 'Daily average', money(api / Math.max(1, data.windowDays || 1))],
     ['Total tokens', QB.fmtTokens(total)],
     ['Sessions', _pick(data.sessionStats, {}).count ?? 0],
   ];

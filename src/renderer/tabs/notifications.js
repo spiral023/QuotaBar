@@ -166,7 +166,7 @@ function buildNotificationsHTML(ns) {
       <div class="qb-row"><h2>Notification history</h2><span class="muted" id="notif-seg-history"></span></div>
       <div id="notif-history-list"><div class="empty">Loading…</div></div>
     </section>
-    <div class="qb-row notif-savebar" id="notif-savebar">
+    <div class="qb-row notif-savebar" id="notif-savebar" hidden>
       <span id="notif-savebar-text" role="status" class="muted"></span>
       <button class="qb-btn" id="notif-discard-btn">Discard</button>
       <button class="qb-btn primary" id="notif-save-btn">Save changes</button>
@@ -278,7 +278,6 @@ function selectView(wrap, view) {
     button.setAttribute('aria-pressed', String(button.dataset.seg === view));
   });
   wrap.querySelectorAll('.notif-view').forEach(v => { v.hidden = v.dataset.view !== view; });
-  wrap.querySelector('#notif-savebar').hidden = view === 'history' && !dirty;
   wrap.scrollTop = 0;
 }
 
@@ -386,7 +385,12 @@ function updateSaveBar(wrap) {
   const bar = wrap.querySelector('#notif-savebar');
   const diff = countChanges(JSON.parse(initialSnapshot), collectPayload(wrap));
   dirty = diff > 0;
-  bar.hidden = currentView === 'history' && !dirty;
+  const newlyVisible = bar.hidden && dirty;
+  bar.hidden = !dirty && !saving;
+  if (newlyVisible && wrap.contains(document.activeElement)) {
+    const field = document.activeElement;
+    (field.closest('.notif-rule') || field).scrollIntoView({ block: 'nearest' });
+  }
   wrap.querySelector('#notif-savebar-text').textContent = dirty
     ? `${diff} unsaved ${diff === 1 ? 'change' : 'changes'}` : 'No changes';
   wrap.querySelector('#notif-discard-btn').disabled = saving || !dirty;

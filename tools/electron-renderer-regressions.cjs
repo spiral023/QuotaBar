@@ -10,7 +10,7 @@ module.exports = async function rendererRegressions(electron, page, output) {
   try {
     await page.click('#mod-load-btn');
     await page.waitForSelector('#mod-load-status:not([hidden])');
-    assert.match(await page.textContent('#mod-load-status'), /Preparing data/);
+    assert.match(await page.textContent('#mod-load-status'), /Refreshing · Showing previous data/);
     await page.click('#mod-metric-pills [data-metric="input"]');
     assert.equal(await page.isVisible('#mod-stack-canvas'), true);
     await page.screenshot({ animations: 'disabled', path: path.join(output, 'models-preparing.png') });
@@ -81,7 +81,7 @@ module.exports = async function rendererRegressions(electron, page, output) {
     await page.waitForFunction(() => window.__rendererAudit.pending.length === 2);
     await page.evaluate(() => {
       const audit = window.__rendererAudit;
-      audit.data = cost => ({ ...structuredClone(audit.baseline), dailyBuckets: [{ date: '2026-01-01', days: 1, claudeUSD: cost, codexUSD: 0 }] });
+      audit.data = cost => ({ ...structuredClone(audit.baseline), windowDays: 365, dailyBuckets: [{ date: '2026-01-01', days: 1, claudeUSD: cost, codexUSD: 0 }] });
       audit.pending[1](audit.data(.22));
     });
     await page.waitForFunction(() => Chart.getChart(document.getElementById('an-line-canvas'))?.data.datasets[0].data[0] === .22);
@@ -90,6 +90,7 @@ module.exports = async function rendererRegressions(electron, page, output) {
     assert.equal(await page.evaluate(() => Chart.getChart(document.getElementById('an-line-canvas')).data.datasets[0].data[0]), .22);
     const labels = await page.evaluate(() => Chart.getChart(document.getElementById('an-line-canvas')).scales.y.ticks.map(tick => tick.label));
     assert.equal(new Set(labels).size, labels.length, 'Sub-dollar cost ticks must remain distinct');
+    assert.equal(await page.locator('#an-overview-kpis strong').nth(1).textContent(), '<$0.01');
     await page.screenshot({ animations: 'disabled', path: path.join(output, 'analytics-request-order.png') });
     await page.evaluate(() => { QB.clearAnalyticsCache(); void QB.renderAnalytics(); });
     await page.waitForFunction(() => window.__rendererAudit.pending.length === 3);

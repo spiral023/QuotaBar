@@ -17,8 +17,12 @@ async function loadAgents() {
     const { agents, version } = await QB.ipc.invoke('onboarding:agents');
     document.getElementById('version').textContent = 'QuotaBar ' + version;
     const detected = agents.some(a => a.status !== 'not_found');
-    document.getElementById('agent-status').textContent = detected ? 'Local agents detected' : 'No local agents detected';
-    document.querySelector('.status-dot').style.background = detected ? 'var(--green)' : 'var(--t400)';
+    document.querySelector('.footer-status').hidden = !detected;
+    document.getElementById('agent-hint').hidden = detected;
+    if (detected) {
+      document.getElementById('agent-status').textContent = 'Local agents detected';
+      document.querySelector('.status-dot').style.background = 'var(--green)';
+    }
 
     list.innerHTML = agents.map(a => {
       const badge = STATUS_BADGES[a.status] ?? STATUS_BADGES.not_found;

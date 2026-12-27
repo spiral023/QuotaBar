@@ -103,6 +103,7 @@ async function planner(page, output, electron) {
   assert.match(await panel.textContent(), /within 72 hours/);
   assert.match(await panel.textContent(), /14\.0% used today/);
   await panel.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  assert.match(await panel.textContent(), /% of daily target/);
   await capture(page, output, 'workload-advisor');
   await page.click('#planner-settings');
   await page.waitForFunction(() => document.getElementById('inp-weekend').value === '100');
@@ -133,6 +134,7 @@ async function planner(page, output, electron) {
   await page.waitForFunction(() => document.getElementById('linked-readings').textContent.includes('Stale'));
   assert.equal(await page.locator('#linked-readings .linked-ok').count(), 2);
   assert.match(await page.textContent('#linked-readings'), /5h 10.0% used/);
+  assert.equal(await page.textContent('#footer-ts'), '1 additional account stale');
   await capture(page, output, 'additional-accounts');
   await electron.evaluate(() => global.smokePlanner(false));
   await page.waitForFunction(() => !document.querySelector('[data-plan-provider="codex"]'));
@@ -304,9 +306,14 @@ async function analysis(page, output, electron) {
   assert.equal(report.view, 'projects');
   await project.locator('button').click();
   await page.waitForSelector('#hr-kpi-tokens');
-  assert.equal(await page.locator('.hr-kpi-val').first().textContent(), amount);
+  assert.equal(await page.locator('.hr-kpi-val').first().textContent(), amount.replace(/\*$/, ''));
+  if (amount.endsWith('*')) {
+    assert.equal(await page.locator('.hr-kpi-lbl').first().textContent(), 'Known API cost');
+    assert.equal(await page.isVisible('.hr-pricing'), true);
+  }
   await select(page, 'history', 'sessions');
   await page.waitForSelector('#hr-day .hr-project');
+  assert.match(await page.locator('#hr-day .hr-last').first().textContent(), /^Last \d\d:\d\d$/);
   assert.equal(await page.locator('#hr-day .hr-project').count(), 1);
   await electron.evaluate(() => global.smokeExport('csv'));
   await page.selectOption('#hr-export', 'csv');
@@ -348,8 +355,10 @@ async function alerts(page) {
   await page.click('[data-category="0"]');
   const threshold = page.locator('.notif-extra-field[data-rule="highUsage"]');
   assert.equal(await page.locator('.notif-rule-toggle').count(), 13);
+  assert.equal(await page.isVisible('#notif-savebar'), false);
   await page.click('[data-category="2"]');
   await page.check('.notif-rule-toggle[data-rule="burnRateSpike"]');
+  assert.equal(await page.isVisible('#notif-savebar'), true);
   await page.fill('input[data-key="factor"]', '2.5');
   await page.click('[data-category="3"]');
   await page.check('.notif-rule-toggle[data-rule="cacheHitDrop"]');
@@ -429,12 +438,15 @@ async function plans(page, output) {
   await page.click('[data-act="change"]');
   await page.fill('#pl-start', '2019-01-01T10:00');
   await page.click('#pl-ok');
-  assert.match(await page.textContent('#pl-err'), /after the current plan/);
+  assert.equal(await page.locator('#pl-start-begin').count(), 0);
+  assert.equal(await page.getAttribute('#pl-start', 'aria-invalid'), 'true');
+  assert.match(await page.textContent('#pl-start-error'), /Earliest start: 02 Mar 2020.*12:24/);
   await page.fill('#pl-amount', '22.80');
-  await page.fill('#pl-start', '2022-05-01T04:05');
   await page.click('[data-cur="EUR"]');
   assert.ok(await page.textContent('#pl-fx-preview'));
   await capture(page, output, 'plan-change');
+  await page.fill('#pl-start', '2022-05-01T04:05');
+  assert.equal(await page.isVisible('#pl-start-error'), false);
   await page.click('[data-cur="USD"]');
   await page.click('#pl-ok');
   await page.waitForSelector('#pl-ok', { state: 'detached' });
@@ -501,6 +513,9 @@ async function portable(electron, page, output) {
   await page.click('#sys-delete-confirm');
   await page.click('[data-omit="logs"]');
   assert.equal(await page.locator('#sys-del-step-confirm [data-omit]').count(), 1);
+  assert.equal((await page.textContent('#sys-del-execute')).trim(), 'Delete cache');
+  assert.equal(await page.textContent('.sys-del-con-size'), '1 item · 0 B');
+  assert.equal(await page.isEnabled('#sys-del-execute'), true);
   await capture(page, output, 'review-cleanup');
   await page.click('#sys-del-back');
   assert.equal(await page.getAttribute('[data-delete-group="logs"]', 'aria-pressed'), 'false');

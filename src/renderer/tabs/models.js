@@ -88,12 +88,13 @@ window.QB = window.QB || {};
     const status = document.getElementById('mod-load-status');
     const showStatus = (message) => {
       if (status) {
-        status.textContent = message;
+        status.querySelector('span').textContent = message;
         status.hidden = false;
       } else {
         container.innerHTML = `<div class="empty"><span>${QB.esc(message)}</span></div>`;
       }
     };
+    if (_data && status) showStatus('Refreshing · Showing previous data');
     if (!_data) {
       container.innerHTML = '<div class="empty"><div class="loading-dots"><span></span><span></span><span></span></div></div>';
     }
@@ -101,7 +102,7 @@ window.QB = window.QB || {};
       const result = await loadData();
       if (generation !== _generation) return;
       if (QB.isPortableDataPreparing(result)) {
-        showStatus('Preparing data…');
+        if (!status) showStatus('Preparing data…');
         QB.schedulePortableDataRetry('models', () => QB.renderModels());
         return;
       }
@@ -252,7 +253,6 @@ window.QB = window.QB || {};
 
     container.innerHTML = `
       <div id="mod-root">
-        <div id="mod-load-status" class="muted" role="status" hidden></div>
         ${QB.filterBar.html({ prefix: 'mod', title: 'Models', sections, reload: true, ...filters() })}
         <section class="qb-panel mod-chart-sec" data-pane="distribution">
           <div class="qb-row mod-chart-hd">

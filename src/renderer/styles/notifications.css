@@ -45,6 +45,7 @@
 .notif-note { margin-top: 12px; }
 .notif-pending { margin-top: 14px; padding: 12px; border-radius: 9px; background: var(--bg-input); }
 .notif-pending .is-pending { display: flex; align-items: center; gap: 7px; margin-top: 9px; font-size: 12px; color: var(--t300); }
+#notifications-content:has(.notif-savebar:not([hidden])) { scroll-padding-bottom: 68px; }
 .notif-savebar { position: sticky; bottom: -14px; padding: 12px 0; background: var(--bg-base); }
 #notif-savebar-text { margin-right: auto; }
 #notif-history-list { margin-top: 8px; }
@@ -57,6 +58,7 @@
 .notif-hist-entry small { display: block; color: var(--t400); font-size: 11px; }
 .notif-hist-entry .muted { margin-block: 2px; }
 @media (max-width: 800px) {
+  .notif-view[data-view="rules"] { min-height: 0; }
   .notif-rail button { padding-inline: 8px; }
   .notif-columns { grid-template-columns: minmax(0, 1fr) 114px 90px 48px; }
   .notif-field-box { padding-inline: 5px; }

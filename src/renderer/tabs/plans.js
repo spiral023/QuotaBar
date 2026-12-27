@@ -249,9 +249,11 @@ function _renderEditor() {
       <span class="muted" id="pl-fx-preview"></span>
     </div>
     <div class="pl-f-grid">
-      <label class="pl-f">Start · Local time
-        <input id="pl-start" class="qb-field" type="datetime-local" value="${_toLocalInputValue(e.startsAt)}">
-      </label>
+      <div class="pl-f">
+        <label for="pl-start">Start · Local time</label>
+        <input id="pl-start" class="qb-field" type="datetime-local" value="${_toLocalInputValue(e.startsAt)}" aria-describedby="pl-start-error">
+        <span id="pl-start-error" role="alert" hidden></span>
+      </div>
       <label class="pl-f">End · Optional
         <span class="pl-end-wrap">
           <input id="pl-end" class="qb-field" type="datetime-local" value="${_toLocalInputValue(e.endsAt)}">
@@ -259,7 +261,7 @@ function _renderEditor() {
         </span>
       </label>
     </div>
-    <button class="qb-link" id="pl-start-begin" aria-label="Use first recorded day for ${prov.label}">Since start</button>
+    ${e._mode === 'change' ? '' : `<button class="qb-link" id="pl-start-begin" aria-label="Use first recorded day for ${prov.label}">Since start</button>`}
     <div id="pl-err" class="qb-notice error" role="alert" hidden></div>
     <div class="qb-row dialog-actions">
       <button class="qb-btn" id="pl-cancel">Cancel</button>
@@ -303,14 +305,20 @@ function _renderEditor() {
   updatePreview();
 
   const beginBtn = $('pl-start-begin');
-  beginBtn.addEventListener('click', async () => {
+  const start = $('pl-start');
+  start.addEventListener('input', () => {
+    if (!start.value && !start.hasAttribute('aria-invalid')) return;
+    _validateStart(start);
+  });
+  beginBtn?.addEventListener('click', async () => {
     const original = beginBtn.textContent;
     beginBtn.disabled = true;
     beginBtn.textContent = '…';
     const first = await _firstUsageDate(e.provider);
     if (!wrap.isConnected) return;
     if (first) {
-      $('pl-start').value = first + 'T00:00';
+      start.value = first + 'T00:00';
+      _validateStart(start);
       beginBtn.textContent = original;
     } else {
       beginBtn.textContent = 'No data';
@@ -329,10 +337,37 @@ function _renderEditor() {
   wrap.showModal();
 }
 
+function _validateStart(input) {
+  let message = '';
+  const current = _editing._mode === 'change' && _plans.find(p => p.id === _editing._fromId);
+  const time = Date.parse(input.value);
+  if (!Number.isFinite(time)) {
+    message = 'Please enter a start date.';
+  } else if (current) {
+    // The local editor accepts whole minutes. The previous start itself is excluded.
+    const first = (Math.floor(Date.parse(current.startsAt) / 60000) + 1) * 60000;
+    const display = date => new Intl.DateTimeFormat('en-GB', {
+      day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+    }).format(date);
+    if (time < first) {
+      message = 'Earliest start: ' + display(first);
+    } else if (current.endsAt && time >= Date.parse(current.endsAt)) {
+      message = 'Start before ' + display(Date.parse(current.endsAt)) + '.';
+    }
+  }
+  const error = document.getElementById('pl-start-error');
+  error.textContent = message;
+  error.hidden = !message;
+  if (message) input.setAttribute('aria-invalid', 'true');
+  else input.removeAttribute('aria-invalid');
+  return !message;
+}
+
 async function _submitEditor(currency) {
   const name = document.getElementById('pl-name').value.trim();
   const amount = parseFloat(document.getElementById('pl-amount').value);
-  const startsAt = document.getElementById('pl-start').value;
+  const start = document.getElementById('pl-start');
+  const startsAt = start.value;
   const endVal = document.getElementById('pl-end').value;
   const err = document.getElementById('pl-err');
 
@@ -343,7 +378,11 @@ async function _submitEditor(currency) {
 
   if (!name) return showErr('Please enter a name.');
   if (!Number.isFinite(amount) || amount < 0) return showErr('Amount must be 0 or greater.');
-  if (!startsAt) return showErr('Please enter a start date.');
+  err.hidden = true;
+  if (!_validateStart(start)) {
+    start.focus();
+    return;
+  }
   if (document.getElementById('pl-end').validity.badInput) return showErr('Enter a complete end date or clear it.');
   // Keep precision and the original UTC offset when only another field was edited.
   const instant = (local, previous) => previous && local === _toLocalInputValue(previous)
@@ -366,12 +405,6 @@ async function _submitEditor(currency) {
     : [..._plans, rec];
   if (_editing._mode === 'change') {
     const current = _plans.find(p => p.id === _editing._fromId);
-    if (Date.parse(rec.startsAt) <= Date.parse(current.startsAt)) {
-      return showErr('The new plan must start after the current plan began.');
-    }
-    if (current.endsAt && Date.parse(rec.startsAt) >= Date.parse(current.endsAt)) {
-      return showErr('The new price must start before the current plan ends.');
-    }
     plans = plans.map(p => p.id === current.id ? { ...p, endsAt: rec.startsAt } : p);
   }
   const ok = document.getElementById('pl-ok');

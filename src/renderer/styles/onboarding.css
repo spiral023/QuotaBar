@@ -2,11 +2,15 @@
 main { flex: 1; overflow-y: auto; }
 .welcome { width: min(704px, calc(100% - 2 * var(--gutter))); margin: 30px auto; }
 .welcome header { margin-bottom: 10px; }
+.welcome:has(#agent-hint:not([hidden])) { margin-block: 20px; gap: 10px; }
 .welcome h1 { font: 700 28px 'Syne', system-ui, sans-serif; letter-spacing: -1px; }
 .welcome h1 span { color: var(--green); }
 .welcome p { color: var(--t200); margin-top: 9px; }
 .welcome h2 { margin-bottom: 10px; }
 .agent-card { min-height: 72px; }
+#agent-hint { display: flex; align-items: center; gap: 10px; padding-block: 6px; }
+#agent-hint b { color: var(--green); }
+#version { margin-left: auto; }
 .agent-info { flex: 1; }
 .agent-card img { width: 33px; height: 33px; object-fit: contain; }
 .agent-card.is-muted img { filter: grayscale(1); opacity: .65; }

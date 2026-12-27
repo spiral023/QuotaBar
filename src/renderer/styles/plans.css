@@ -21,12 +21,14 @@
 #pl-amount { flex: 1; }
 .pl-chips { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 7px; }
 .pl-chip:hover { border-color: var(--t400); }
-.pl-f-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pl-f-grid { display: grid; align-items: start; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .pl-f-grid input { padding-inline: 5px; }
 .pl-end-wrap { position: relative; }
 .pl-ongoing { display: none; pointer-events: none; position: absolute; inset: 0 34px 0 10px; align-items: center; }
 #pl-end.empty-end:not(:focus)::-webkit-datetime-edit { visibility: hidden; }
 #pl-end.empty-end:not(:focus) + .pl-ongoing { display: flex; }
+#pl-start[aria-invalid="true"] { border-color: var(--red); }
+#pl-start-error { color: var(--red); }
 #pl-start-begin { margin-top: 7px; }
 .view-compact .pl-dialog { max-width: min(340px, calc(100vw - 24px)); }
 .view-compact .pl-f-grid { grid-template-columns: 1fr; gap: 0; }

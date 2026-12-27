@@ -320,7 +320,7 @@ function dayProjectRows(rows) {
     const sessions = project.sessions.sort(byCost).map((row, i) => {
       const provider = row.provider === 'claude' ? 'Claude' : 'Codex';
       const last = Date.parse(row.lastActivity);
-      const time = Number.isFinite(last) ? ` <small>· Last ${clock.format(last)}</small>` : '';
+      const time = Number.isFinite(last) ? ` <small class="hr-last">Last ${clock.format(last)}</small>` : '';
       const logo = row.provider === 'claude' ? 'claude' : 'codex';
       const models = (row.modelBreakdowns || []).slice().sort(byCost).map(model => {
         const name = model.model || 'Unknown model';
@@ -530,8 +530,11 @@ function _renderResults(report, agg) {
   results.innerHTML = `
     <div class="qb-stack" data-pane="chart">
       <section class="hr-summary-row qb-panel">
-        <div class="hr-kpi"><div class="hr-kpi-lbl">${partial ? '* Partial pricing' : 'API cost'}</div>
-          <div class="hr-kpi-val">${displayCost(totals.costUSD ?? 0, partial, 2)}</div></div>
+        <div class="hr-kpi"><div class="hr-kpi-lbl">${partial ? 'Known API cost' : 'API cost'}</div>
+          <div class="hr-price">
+            <div class="hr-kpi-val">${partial && !totals.costUSD ? '—' : displayCost(totals.costUSD ?? 0, false, 2)}</div>
+            ${partial ? '<span class="qb-tag warn hr-pricing" tabindex="0" data-tip="Only known costs are included. Providers with missing prices are marked with *.">Partial pricing <span class="info-icon" aria-hidden="true">i</span></span>' : ''}
+          </div></div>
         <div class="hr-kpi"><div class="hr-kpi-lbl">Claude</div>
           <div class="hr-kpi-val">${displayCost(claudeCost, claudeSums?.partialPricing, 2)}</div></div>
         <div class="hr-kpi"><div class="hr-kpi-lbl">Codex</div>
@@ -606,6 +609,7 @@ function _renderResults(report, agg) {
       : '<div class="qb-panel"><h2>Daily usage</h2><p>Session details are available for individual days.</p><button class="qb-btn" id="hr-daily">Switch to Day</button></div>'}
     </div>`;
 
+  QB.portalTip?.bindDataTips(results, '.hr-pricing[data-tip]');
   sections.sync();
   if (sections.current === 'projects') void loadComparison();
   _renderChart();

@@ -1,4 +1,9 @@
 /* Model distribution */
+#mod-load-status { display: flex; align-items: center; gap: 7px; margin-right: auto; margin-left: 8px; }
+#mod-load-status svg { flex: none; }
+@media (max-width: 680px) {
+  #mod-load-status { margin-left: 0; }
+}
 .mod-chart-hd, .mod-scatter-head, .mod-cost-head { flex-wrap: wrap; }
 #mod-metric-pills, .mod-benchmark-switch { flex-wrap: wrap; }
 #mod-metric-pills button, .mod-benchmark-switch button { padding-inline: 9px; }

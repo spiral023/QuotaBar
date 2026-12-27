@@ -109,10 +109,15 @@
     }));
     const saved = count === null ? 'unavailable' : String(count);
     const expiryTip = dates.length ? 'Saved reset expiries\n' + dates.join('\n') : 'Saved resets reported by the provider. Availability may vary.';
-    const progress = daily?.target ? Math.min(100, 100 * daily.spent / daily.target) : 0;
+    const usage = daily?.target ? 100 * daily.spent / daily.target : 0;
+    const over = daily && daily.spent > daily.target;
+    const progress = over ? 100 : usage;
+    const targetLabel = !daily ? 'Budget unavailable'
+      : !daily.target ? (over ? 'Over target · No budget planned' : 'No budget planned')
+      : `${Math.round(usage)}% of daily target${over ? ' · Over target' : ''}`;
     return `<div class="planner-item" data-plan-provider="${provider.id}">
       <div class="qb-row"><strong>${name(provider.id)}</strong>
-        <span class="${daily && !daily.left ? 'b-warn' : ''}">${daily ? pct(daily.left) + ' left today' : 'Budget unavailable'}</span>
+        <span class="${daily && !daily.left ? 'b-warn' : ''}">${targetLabel}</span>
       </div>
       ${daily ? `<div class="plan-track"><i style="width:${progress}%;background:${QB.providerColor(provider.id)}"></i></div>
         <div class="muted" tabindex="0" data-tip="Share of weekly quota measured since ${clock(daily.at)}. The daily target is a guide, not a provider limit.">Weekly quota · ${pct(daily.spent)} used today · ${pct(daily.target)} planned</div>` : ''}

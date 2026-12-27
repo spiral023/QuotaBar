@@ -136,7 +136,7 @@ describe("models request ordering", () => {
     const reload = h.document.requireElementById("mod-load-btn");
     await reload.click();
     expect(reload.disabled).toBe(false);
-    expect(h.document.requireElementById("mod-load-status").textContent).toContain("Preparing");
+    expect(h.document.requireElementById("mod-load-status").querySelector("span")?.textContent).toContain("Showing previous data");
     expect(h.document.requireElementById("mod-stack-source").textContent).toContain("2%");
     h.timers.advanceBy(500);
     await flush();

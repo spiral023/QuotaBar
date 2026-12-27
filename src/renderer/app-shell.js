@@ -631,6 +631,13 @@
       updateFooter();
       footerTimer = setInterval(updateFooter, 5000);
     }
+    // Null means additional accounts are enabled but have not reported yet.
+    let accountWarning = null;
+    QB.setAccountWarning = message => {
+      accountWarning = message;
+      updateFooter();
+    };
+
     function updateFooter() {
       const el = document.getElementById('footer-ts');
       const snapshots = _lastSnapshots ?? [];
@@ -639,13 +646,14 @@
       const offline = !snapshots.length || failed.length === snapshots.length;
       const label = offline ? 'Live data unavailable' : failed.length ? 'Some limits unavailable'
         : stale.length > 1 ? 'Readings are stale' : stale.length ? `${stale[0].provider === 'codex' ? 'Codex' : 'Claude'} data is stale`
-        : 'All systems online';
-      document.body.style.setProperty('--health-color', offline ? 'var(--gray)' : stale.length || failed.length ? 'var(--yellow)' : 'var(--green)');
+        : accountWarning === null ? 'Primary accounts online' : accountWarning || 'All systems online';
+      document.body.style.setProperty('--health-color', offline ? 'var(--gray)' : stale.length || failed.length || accountWarning ? 'var(--yellow)' : 'var(--green)');
       const sec = lastRefreshedAt ? Math.max(0, Math.round((Date.now() - lastRefreshedAt.getTime()) / 1000)) : null;
       const time = sec === null ? 'Waiting for data' : sec < 10 ? 'Checked just now' :
         'Checked ' + (sec < 60 ? sec + 's ago' : Math.floor(sec / 60) + 'm ago');
       document.getElementById('header-ts').textContent = time;
-      el.textContent = document.body.classList.contains('view-compact') && !stale.length && !failed.length ? time : label;
+      el.classList.toggle('account-warning', !!accountWarning && label === accountWarning);
+      el.textContent = document.body.classList.contains('view-compact') && !offline && !stale.length && !failed.length && !accountWarning ? time : label;
     }
 
     // ── Refresh-Fuse ──────────────────────────────────────────────
