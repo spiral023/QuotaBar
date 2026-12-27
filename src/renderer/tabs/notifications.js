@@ -137,7 +137,7 @@ function buildNotificationsHTML(ns) {
   const labels = ['Global settings', ...RULE_GROUPS.map(g => g.label)];
   return `
     <div class="view-head notif-head">
-      <h1>Notifications</h1>
+      <h1>Alerts</h1>
       <label class="qb-row notif-master-wrap"><span>Enable alerts</span>${toggle('notif-master', ns.enabled, 'Enable alerts')}</label>
       <div class="qb-segment notif-segment" role="group" aria-label="Notification views">
         <button class="notif-seg-btn" data-seg="rules">Rules</button>
@@ -224,6 +224,12 @@ function buildRuleGroup(group, index) {
 }
 
 const suffixes = { factor: '×', claudeThresholdPercent: '% Claude', codexThresholdPercent: '% Codex', cooldownMinutes: 'min', minutesBeforeReset: 'min before', thresholdPercent: '%', minDeltaPercent: '% delta', staleMinutes: 'min stale' };
+function fieldText(field) {
+  const minutes = Number(field.value);
+  if (field.dataset.key === 'cooldownMinutes' && minutes > 0 && minutes % 60 === 0) return minutes / 60 + ' h';
+  return field.value + ' ' + suffixes[field.dataset.key];
+}
+
 function ruleField(def, cfg, ex) {
   const cls = ex.key === 'cooldownMinutes' ? 'notif-cooldown-field' : 'notif-extra-field';
   const fallback = cls === 'notif-cooldown-field' ? 60 : ex.min;
@@ -231,9 +237,10 @@ function ruleField(def, cfg, ex) {
     <span class="notif-field-label">${ex.label}</span>
     <span class="qb-field notif-field-box">
       <input class="${cls}" type="number" min="${ex.min}" max="${ex.max}" step="${ex.step ?? 1}" required
-        aria-label="${def.label} · ${ex.label}" data-rule="${def.id}" data-key="${ex.key}"
+        aria-label="${def.label} · ${ex.label}${ex.key === 'cooldownMinutes' ? ' (minutes)' : ''}" data-rule="${def.id}" data-key="${ex.key}"
         style="width:${String(ex.max).length + (ex.step ? 2 : .5)}ch" value="${QB.esc(cfg[ex.key] ?? fallback)}">
-      ${suffixes[ex.key]}
+      <span class="notif-unit">${suffixes[ex.key]}</span>
+      ${ex.key === 'cooldownMinutes' ? '<span aria-hidden="true" class="cooldown-display"></span>' : ''}
     </span>
   </label>`;
 }
@@ -338,7 +345,9 @@ function refreshCounts(wrap) {
   wrap.querySelectorAll('.notif-rule:not(.is-pending)').forEach(rule => {
     const fields = Array.from(rule.querySelectorAll('.notif-extra-field'));
     if (!fields.length) fields.push(rule.querySelector('input[type=number]'));
-    rule.querySelector('.notif-value').textContent = fields.map(field => field.value + ' ' + suffixes[field.dataset.key]).join(' · ');
+    const cooldown = rule.querySelector('.notif-cooldown-field');
+    rule.querySelector('.cooldown-display').textContent = fieldText(cooldown);
+    rule.querySelector('.notif-value').textContent = fields.map(fieldText).join(' · ');
   });
 }
 

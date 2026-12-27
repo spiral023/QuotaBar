@@ -448,11 +448,8 @@
 
   function axisValueColor(value) {
     const v = Math.max(0, Math.min(1, value));
-    if (v <= 0) return '#ff4b5c';
-    if (v >= 1) return '#52d017';
-    if (Math.abs(v - 0.5) < 1e-9) return '#ffd21a';
-    if (v < 0.5) return mixHex('#ff4b5c', '#ffd21a', v / 0.5);
-    return mixHex('#ffd21a', '#52d017', (v - 0.5) / 0.5);
+    return v < 0.5 ? mixHex('#ed997b', '#b4bdcb', v * 2)
+      : mixHex('#b4bdcb', '#a2cc80', (v - 0.5) * 2);
   }
 
   function mixHex(a, b, t) {

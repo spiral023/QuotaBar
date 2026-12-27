@@ -389,28 +389,28 @@ describe("scatterPoints", () => {
     });
   });
 
-  it("colors score axis text from low red through yellow to high green", () => {
+  it("colors score axis text from low salmon through neutral to high sage", () => {
     const scale = calc.scatterAxisColorScale([
       { x: 1, y: 50 },
       { x: 5, y: 70 },
       { x: 9, y: 90 },
     ]);
 
-    expect(scale.scoreColor(50)).toBe("#ff4b5c");
-    expect(scale.scoreColor(70)).toBe("#ffd21a");
-    expect(scale.scoreColor(90)).toBe("#52d017");
+    expect(scale.scoreColor(50)).toBe("#ed997b");
+    expect(scale.scoreColor(70)).toBe("#b4bdcb");
+    expect(scale.scoreColor(90)).toBe("#a2cc80");
   });
 
-  it("colors cost axis text from cheap green through yellow to expensive red", () => {
+  it("colors cost axis text from cheap sage through neutral to expensive salmon", () => {
     const scale = calc.scatterAxisColorScale([
       { x: 1, y: 50 },
       { x: 5, y: 70 },
       { x: 9, y: 90 },
     ]);
 
-    expect(scale.costColor(1)).toBe("#52d017");
-    expect(scale.costColor(5)).toBe("#ffd21a");
-    expect(scale.costColor(9)).toBe("#ff4b5c");
+    expect(scale.costColor(1)).toBe("#a2cc80");
+    expect(scale.costColor(5)).toBe("#b4bdcb");
+    expect(scale.costColor(9)).toBe("#ed997b");
   });
 
   it("defines the optimum region as cheap and high-score", () => {

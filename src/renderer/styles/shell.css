@@ -61,6 +61,12 @@
   .logo-name { font-size: 17px; }
   .tab-btn { justify-content: center; flex: 1; }
   .tab-lbl { position: absolute; clip-path: inset(50%); }
+  .tab-btn::before {
+    content: ''; position: absolute; width: 32px; height: 31px; border-radius: 7px;
+    background: var(--bg-card-hover); opacity: 0; transition: opacity 120ms;
+  }
+  .tab-btn:is(:hover, :focus-visible)::before { opacity: 1; }
+  .tab-icon { position: relative; }
   .tab-btn.active::after { left: 12%; right: 12%; }
   #open-dashboard { display: flex; gap: 8px; align-items: center; }
   #open-dashboard span { font-size: 17px; }

@@ -33,6 +33,10 @@
 .notif-rule .qb-switch { justify-self: end; }
 .notif-field { display: flex; align-items: center; justify-content: flex-end; gap: 6px; cursor: text; }
 .notif-field-box { gap: 3px; padding: 6px 8px; min-height: 30px; }
+.notif-field-box:has(.cooldown-display) { position: relative; }
+.cooldown-display { position: absolute; right: 8px; pointer-events: none; }
+.notif-field-box:focus-within .cooldown-display { display: none; }
+.notif-field-box:not(:focus-within):has(.cooldown-display) :is(input, .notif-unit) { opacity: 0; }
 .notif-field-box:focus-within { outline: 2px solid var(--green); }
 .notif-field-box:has(:invalid) { outline: 2px solid var(--red); }
 .notif-field-box input { background: none; border: 0; text-align: right; font: inherit; }

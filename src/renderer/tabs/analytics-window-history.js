@@ -175,13 +175,13 @@ function _buildWindowHistoryChart() {
       },
       scales: {
         x: {
-          grid: { color: 'rgba(255,255,255,0.04)' }, border: { color: 'rgba(255,255,255,0.07)' },
+          grid: { color: 'rgba(255,255,255,0.03)' }, border: { color: 'rgba(255,255,255,0.07)' },
           ticks: { color: QB.charts.mutedTextColor, font: { family: 'DM Sans', size: 11 },
                    maxTicksLimit: 10, maxRotation: 0 },
         },
         y: {
           beginAtZero: true,
-          grid: { color: 'rgba(255,255,255,0.04)' }, border: { color: 'rgba(255,255,255,0.07)' },
+          grid: { color: 'rgba(255,255,255,0.03)' }, border: { color: 'rgba(255,255,255,0.07)' },
           ticks: { color: QB.charts.mutedTextColor, font: { family: 'DM Sans', size: 11 },
                    callback: (val) => isPct ? val + ' %' : _fmtWin(Number(val)) },
         },

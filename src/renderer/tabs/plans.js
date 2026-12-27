@@ -149,7 +149,7 @@ function _renderUI() {
   const estimated = hasEur && (_fxEstimated || _rate?.estimated);
   c.innerHTML = `
     <div class="view-head">
-      <h1>Subscriptions</h1>
+      <h1>Plans</h1>
       <span class="qb-row muted" data-tip="Plan prices are monthly. ROI and API costs are shown in USD." tabindex="0">
         <span class="info-icon">i</span>Monthly prices · ${hasEur ? 'USD / EUR' : 'USD'}
       </span>

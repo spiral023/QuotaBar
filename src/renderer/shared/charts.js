@@ -41,6 +41,15 @@ QB.charts.mapChangesToIndex = function(changes, dayKeys) {
   }).filter(c => c._index >= 0);
 };
 
+// Match the precision of the tick interval, including narrow price ranges.
+QB.charts.costTick = function(value, _index, ticks = []) {
+  const steps = ticks.slice(1).map((tick, i) => Math.abs(tick.value - ticks[i].value)).filter(step => step > 0);
+  const step = steps.length ? Math.min(...steps) : (Math.abs(value) < 1 ? 0.01 : 1);
+  let digits = 0;
+  while (digits < 10 && Math.abs(step - Number(step.toFixed(digits))) > 1e-8 * step) digits++;
+  return '$' + Number(value).toFixed(digits);
+};
+
 QB.charts.createLine = function(ctx, labels, datasets, opts) {
   const stacked = !!opts?.stackedBars;
   const isTokens = opts?.yFormat === 'tokens';
@@ -51,13 +60,7 @@ QB.charts.createLine = function(ctx, labels, datasets, opts) {
                : isRoi  ? (v) => Number(v).toFixed(1) + '×'
                : isRate ? (v) => '$' + Number(v).toFixed(2)
                : isMinutes ? (v) => Number(v).toFixed(0) + ' min'
-               :          (v, _index, ticks) => {
-                   const steps = (ticks || []).slice(1).map((tick, i) => Math.abs(tick.value - ticks[i].value)).filter(step => step > 0);
-                   const step = steps.length ? Math.min(...steps) : (Math.abs(Number(v)) < 1 ? 0.01 : 1);
-                   let digits = 0;
-                   while (digits < 6 && Math.abs(step - Number(step.toFixed(digits))) > 1e-9 * Math.max(1, step)) digits++;
-                   return '$' + Number(v).toFixed(digits);
-                 };
+               : QB.charts.costTick;
   const tipFmt = isTokens
     ? item => ` ${item.dataset.label}: ${QB.fmtTokens(item.parsed.y)}`
     : isRoi
@@ -105,7 +108,7 @@ QB.charts.createLine = function(ctx, labels, datasets, opts) {
         },
         y: {
           stacked,
-          grid: { color: '#303541' },
+          grid: { color: '#303541bf' },
           border: { color: 'rgba(255,255,255,0.07)' },
           ticks: {
             color: QB.charts.mutedTextColor,
@@ -170,7 +173,7 @@ QB.charts.createStackedBar = function(ctx, labels, datasets, opts) {
         },
         y: {
           stacked: true,
-          grid: { color: 'rgba(255,255,255,0.04)' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
           border: { display: false },
           beginAtZero: true,
           ticks: {
@@ -278,7 +281,7 @@ QB.weeklyBudgetChart = function (ctx, series, forecast, windowEndIso, provider =
           type: 'linear',
           min: histData.length > 0 ? histData[0].x : undefined,
           max: xMax,
-          grid: { color: 'rgba(255,255,255,0.04)' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
           // Genau ein Tick je Kalendertag (lokale Mitternacht) erzwingen, damit
           // auch in schmalen Fenstern alle Wochentage sichtbar bleiben.
           afterBuildTicks: (scale) => {
@@ -306,7 +309,7 @@ QB.weeklyBudgetChart = function (ctx, series, forecast, windowEndIso, provider =
         y: {
           min: 0,
           max: 100,
-          grid: { color: 'rgba(255,255,255,0.04)' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
           ticks: { color: '#a4aebe', font: { family: 'DM Sans', size: 11 }, callback: (v) => `${v}%` },
         },
       },
@@ -376,7 +379,7 @@ QB.charts.createStacked100 = function(ctx, labels, datasets, opts) {
           stacked: true,
           min: 0,
           max: 100,
-          grid: { color: 'rgba(255,255,255,0.04)' },
+          grid: { color: 'rgba(255,255,255,0.03)' },
           border: { display: false },
           ticks: {
             color: '#a4aebe',

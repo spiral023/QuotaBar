@@ -65,6 +65,18 @@ describe("live renderer helpers", () => {
       .toContain(snapshot.identity.email);
   });
 
+  it("keeps stale warnings in the card header with a refresh action even without a short window", () => {
+    const helpers = loadLiveHelpers();
+    for (const windows of [[], [{ name: "fiveHour", usedPercent: 25 }]]) {
+      const html = helpers.renderStandard({ provider: "codex", status: "stale", windows }, "Codex", "", 1);
+      expect(html).toMatch(/class="card-head"[^]*?b-stale[^]*?card-detail/);
+      expect(html.match(/b-stale/g)).toHaveLength(1);
+      expect(html).toContain("Last reading unknown");
+      expect(html).toContain('data-live-action="refresh"');
+      expect(html).not.toContain("Invalid Date");
+    }
+  });
+
   it("shows a known zero separately from partial or unavailable pricing", () => {
     const helpers = loadLiveHelpers();
     const badge = (amount: number, missingPricingModels?: string[]) => helpers.renderStandard({
@@ -128,7 +140,7 @@ describe("live renderer helpers", () => {
 
     expect(html).toContain("Wk 1%");
     expect(html).toContain("Weekly");
-    expect(html).not.toContain("5-Hour");
+    expect(html).not.toContain("5-hour");
   });
 
   it("renders the weekly trend chart for a weekly-only budget", () => {
@@ -202,7 +214,7 @@ describe("live renderer helpers", () => {
       ],
     }, "Codex", "", 1);
 
-    expect(html).toContain("5-Hour");
+    expect(html).toContain("5-hour");
     expect(html).toContain("Weekly");
   });
 
@@ -226,7 +238,7 @@ describe("live renderer helpers", () => {
       1,
     );
 
-    expect(html).toContain("5-Hour");
+    expect(html).toContain("5-hour");
     expect(html).toContain("Weekly");
   });
 });

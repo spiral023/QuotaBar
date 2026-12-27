@@ -667,6 +667,24 @@ window.QB = window.QB || {};
   }
 
   let _focusBenchmark;
+  const isSelected = point => point.model === _focusBenchmark?.model && point.provider === _focusBenchmark?.provider;
+  const selectionRing = {
+    id: 'benchmarkSelection',
+    afterDatasetsDraw(chart) {
+      const points = chart.data.datasets[0].pointsMeta;
+      const index = points.findIndex(isSelected);
+      const dot = chart.getDatasetMeta(0).data[index];
+      if (!dot || dot.skip) return;
+      const { ctx } = chart;
+      ctx.save();
+      ctx.strokeStyle = QB.providerColor(points[index].provider);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(dot.x, dot.y, dot.options.radius + 3.5, 0, 2 * Math.PI);
+      ctx.stroke();
+      ctx.restore();
+    },
+  };
   function modelLabel(row) {
     const logo = row.provider === 'claude' ? 'claude' : row.provider === 'codex' ? 'codex' : '';
     return `${logo ? `<img src="../../logos/${logo}.png" width="17" height="17" alt="${logo}">` : ''}${QB.esc(shortName(row.model))}`;
@@ -682,8 +700,8 @@ window.QB = window.QB || {};
       card.innerHTML = '<h2>Score unavailable</h2><p class="muted">Check the dates, pricing and minimum token share.</p>';
       return;
     }
-    const row = matches.find(m => m.model === _focusBenchmark) || matches[0];
-    _focusBenchmark = row.model;
+    const row = matches.find(isSelected) || matches[0];
+    _focusBenchmark = row;
     card.innerHTML = `<h2 class="mod-model" tabindex="0" data-tip="${QB.esc(row.model)}">${modelLabel(row)}</h2>
       <div class="mod-index"><b>${row.score}</b> ${QB.esc(benchmarkAxisTitle(benchmark))}</div>
       <div class="an-track"><i style="width:${clamp(row.score,0,100)}%;background:${QB.providerColor(row.provider)}"></i></div>
@@ -697,8 +715,9 @@ window.QB = window.QB || {};
         <td>$${m.costUSD.toFixed(2)}</td><td>${m.sharePct.toFixed(1)}%</td></tr>`).join('')}</tbody>`;
     for (const button of list.querySelectorAll('button')) {
       button.addEventListener('click', () => {
-        _focusBenchmark = matches[button.dataset.select].model;
+        _focusBenchmark = matches[button.dataset.select];
         renderBenchmarkList(rows, pts, benchmark);
+        _scatterChart?.draw();
         list.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
       });
     }
@@ -708,7 +727,8 @@ window.QB = window.QB || {};
     const hit = active.find(a => a.datasetIndex === 0);
     if (!hit) return;
     const points = chart.data.datasets[0].pointsMeta;
-    _focusBenchmark = points[hit.index].model;
+    _focusBenchmark = points[hit.index];
+    chart.draw();
     const benchmark = selectedBenchmark();
     renderBenchmarkList(calc.tableRows(visibleDays(), benchmark.scores), points, benchmark);
   }
@@ -779,7 +799,7 @@ window.QB = window.QB || {};
     _scatterChart = new Chart(ctx, {
       type: 'bubble',
       data,
-      plugins: [SCATTER_OPTIMUM_PLUGIN],
+      plugins: [SCATTER_OPTIMUM_PLUGIN, selectionRing],
       options: {
         responsive: true,
         maintainAspectRatio: false,
@@ -808,13 +828,13 @@ window.QB = window.QB || {};
         scales: {
           x: {
             title: { display: true, text: '$ / MTok (effective)', color: '#a4aebe', font: { size: 11 } },
-            grid: { color: 'rgba(255,255,255,0.04)' }, border: { display: false },
+            grid: { color: 'rgba(255,255,255,0.03)' }, border: { display: false },
             ticks: { color: (ctx) => axisColors.costColor(tickValue(ctx)), font: { family: 'DM Sans', size: 11 },
-                     callback: (v) => '$' + Number(v).toFixed(1) },
+                     callback: QB.charts.costTick },
           },
           y: {
             title: { display: true, text: benchmarkAxisTitle(benchmark), color: '#a4aebe', font: { size: 11 } },
-            grid: { color: 'rgba(255,255,255,0.04)' }, border: { display: false },
+            grid: { color: 'rgba(255,255,255,0.03)' }, border: { display: false },
             ticks: { color: (ctx) => axisColors.scoreColor(tickValue(ctx)), font: { family: 'DM Sans', size: 11 } },
           },
         },

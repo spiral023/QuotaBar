@@ -46,7 +46,7 @@
       ${sections.nav()}
       <div class="filter-actions">
         <div class="qb-segment" id="${prefix}-agg-pills" role="group" aria-label="Resolution">${buttons('agg', resolutions, agg)}</div>
-        ${gaps ? `<button class="qb-btn hr-tgl${showEmpty ? ' active' : ''}" id="${prefix}-empty-toggle" data-tip="Show empty time units" aria-pressed="${showEmpty}">Gaps</button>` : ''}
+        ${gaps ? `<button class="qb-btn hr-tgl${showEmpty ? ' active' : ''}" id="${prefix}-empty-toggle" data-tip="Show empty time units" aria-pressed="${showEmpty}">Show gaps</button>` : ''}
       </div>
     </div>
     <dialog class="qb-dialog filter-dialog" id="${prefix}-dialog" aria-labelledby="${prefix}-dialog-title">

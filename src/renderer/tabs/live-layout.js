@@ -67,9 +67,11 @@
     });
   }
 
-  function toggle(key) {
+  function toggle(button) {
+    const key = button.dataset.fold;
     const prev = layout();
     if (!prev) return;
+    byId(button.getAttribute('aria-controls')).classList.add('fold-motion');
     const collapsed = expanded(key) ? [...prev.collapsed, key] : prev.collapsed.filter(k => k !== key);
     persist({ ...prev, collapsed });
   }
@@ -82,7 +84,7 @@
   }
 
   for (const button of dashboard.querySelectorAll('[data-fold]')) {
-    button.addEventListener('click', () => toggle(button.dataset.fold));
+    button.addEventListener('click', () => toggle(button));
   }
   byId('live-customize').onclick = openDialog;
   byId('layout-dismiss').onclick = () => dialog.close();

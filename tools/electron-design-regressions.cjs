@@ -12,6 +12,41 @@ async function select(page, tab, section) {
   assert.equal(await view.evaluate(el => el.scrollWidth > el.clientWidth + 1), false, `${tab}/${section} overflows`);
 }
 
+async function motion(page) {
+  // Query animations in their first frame, independent of the test machine's frame rate.
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion });
+    await page.click('#tab-notifications');
+    await page.waitForSelector('.notif-seg-btn[data-seg="rules"].active');
+    const indicators = await page.evaluate(async () => {
+      const move = async selector => {
+        const button = document.querySelector(selector);
+        button.click();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        return button.getAnimations({ subtree: true }).map(a => a.effect.pseudoElement).filter(Boolean);
+      };
+      const segment = await move('.notif-seg-btn[data-seg="history"]');
+      await move('.notif-seg-btn[data-seg="rules"]');
+      const tab = await move('#tab-live');
+      return { tab, segment };
+    });
+    const reduce = reducedMotion === 'reduce';
+    assert.deepEqual(indicators.tab, reduce ? [] : ['::after']);
+    assert.deepEqual(indicators.segment, reduce ? [] : ['::before']);
+    const changed = await page.evaluate(() => {
+      const update = usedPercent => QB.renderLive([{ provider: 'claude', status: 'ok',
+        windows: [{ name: 'fiveHour', usedPercent }, { name: 'weekly', usedPercent: 40 }] }]);
+      update(25);
+      update(32);
+      const animated = selector => document.querySelector(selector).getAnimations().length;
+      return [animated('[data-limit="fiveHour"] .bar-fill'), animated('[data-limit="fiveHour"] strong'),
+        animated('[data-limit="weekly"] .bar-fill'), animated('[data-limit="weekly"] strong')];
+    });
+    assert.deepEqual(changed, reduce ? [0, 0, 0, 0] : [1, 1, 0, 0]);
+  }
+  await page.emulateMedia({ reducedMotion: null });
+}
+
 async function live(page, output) {
   await page.click('#tab-live');
   await page.click('[data-fold="agents"]');
@@ -133,7 +168,8 @@ async function layout(page, output, electron) {
     assert.equal(await page.locator(selector).first().isVisible(), false, selector);
   }
   assert.equal(await page.locator('[data-provider-card]:visible').count(), 2);
-  assert.equal(await page.isVisible('#live-notices'), true);
+  await page.waitForSelector('[data-provider="codex"] .card-head .b-stale');
+  await page.waitForSelector('[data-provider="codex"] .reading-note [data-live-action="refresh"]');
   const inactive = await page.evaluate(async () => {
     const calls = [];
     const old = QB.ipc;
@@ -319,6 +355,18 @@ async function alerts(page) {
   await page.check('.notif-rule-toggle[data-rule="cacheHitDrop"]');
   await page.fill('input[data-key="codexThresholdPercent"]', '84');
   await page.click('[data-category="0"]');
+  const cooldown = page.locator('.notif-cooldown-field[data-rule="resetCreditExpiry"]');
+  const display = page.locator('[data-rule-id="resetCreditExpiry"] .cooldown-display');
+  assert.equal(await display.textContent(), '24 h');
+  await cooldown.focus();
+  assert.equal(await display.isVisible(), false);
+  assert.equal(await cooldown.inputValue(), '1440');
+  await cooldown.fill('90');
+  await cooldown.blur();
+  assert.equal(await display.textContent(), '90 min');
+  await cooldown.fill('120');
+  await cooldown.blur();
+  assert.equal(await display.textContent(), '2 h');
   await page.check('.notif-rule-toggle[data-rule="resetCreditExpiry"]');
   await threshold.fill('87');
   // Simulate a Windows toast muting another rule while a draft is open.
@@ -338,6 +386,7 @@ async function alerts(page) {
   const saved = await page.evaluate(async () => (await QB.ipc.invoke('settings:get')).notifications);
   assert.equal(saved.rules.highUsage.thresholdPercent, 87);
   assert.equal(saved.rules.resetCreditExpiry.enabled, true);
+  assert.equal(saved.rules.resetCreditExpiry.cooldownMinutes, 120);
   assert.equal(saved.rules.burnRateSpike.factor, 2.5);
   assert.equal(saved.rules.burnRateSpike.enabled, true);
   assert.equal(saved.rules.cacheHitDrop.codexThresholdPercent, 84);
@@ -461,6 +510,9 @@ async function portable(electron, page, output) {
 }
 
 exports.dashboard = async (electron, page, output) => {
+  await motion(page);
+  await electron.evaluate(() => global.smokePlanner(false));
+  await page.waitForSelector('#content .b-stale');
   for (const test of [live, analysis, alerts, plans, planner, layout]) {
     await test(page, output, electron);
     process.stdout.write(`Design flow verified: ${test.name}\n`);
@@ -471,6 +523,14 @@ exports.dashboard = async (electron, page, output) => {
 };
 
 exports.compact = async page => {
+  assert.equal(await page.evaluate(() => {
+    const view = document.getElementById('view-dashboard').getBoundingClientRect();
+    const elements = document.querySelectorAll('#content [data-limit], #content [data-live-action="refresh"]');
+    return elements.length === 5 && [...elements].every(element => {
+      const box = element.getBoundingClientRect();
+      return box.height > 0 && box.top >= view.top && box.bottom <= view.bottom;
+    });
+  }), true, 'Both provider limits and the stale refresh action fit without scrolling');
   await page.click('#live-customize');
   await page.waitForSelector('#live-layout-dialog[open]');
   assert.equal(await page.locator('#live-layout-dialog').evaluate(el => el.scrollWidth > el.clientWidth), false);

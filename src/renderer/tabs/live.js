@@ -62,8 +62,11 @@ function staleLabel(snap) {
   const known = Number.isFinite(measured);
   const hint = known ? 'Last successful reading: ' + new Date(measured).toLocaleString()
     : 'The last successful reading could not be dated.';
-  const age = known ? ` · ${Math.max(0, Math.floor((Date.now() - measured) / 60000))}m` : '';
-  return `<span class="b-stale" tabindex="0" data-tip="${QB.esc(hint)}">Stale${age}</span>`;
+  const minutes = Math.max(0, Math.floor((Date.now() - measured) / 60000));
+  const hours = Math.floor(minutes / 60);
+  const age = !known ? '' : minutes < 60 ? ` · ${minutes}m`
+    : ` · ${hours}h` + (minutes % 60 ? ` ${minutes % 60}m` : '');
+  return `<span class="qb-tag warn b-stale" tabindex="0" data-tip="${QB.esc(hint)}">Stale${age}</span>`;
 }
 
 function windowInsightHtml(win, snap) {
@@ -76,7 +79,8 @@ function windowInsightHtml(win, snap) {
   if (warning) status = `<span class="${warning.critical ? 'b-bad' : 'b-warn'}" tabindex="0" data-tip="${QB.esc(warning.message)}">${warning.label}</span>`;
   else if (win.pace?.willLastToReset) status = '<span class="b-ok">On pace</span>';
   else if (Number.isFinite(win.pace?.etaSeconds)) status = `<span class="b-warn">Limit in ~${Math.round(win.pace.etaSeconds / 60)}m</span>`;
-  if (snap.status === 'stale') status = staleLabel(snap);
+  if (snap.status === 'stale') status = '';
+  if (!Number.isFinite(rate) && !status) return '';
   return `<div class="qb-row bar-sub-row">${burn}${status}</div>`;
 }
 
@@ -424,10 +428,10 @@ function quotaHtml(snap, win) {
     reset = `<span class="bar-cd" tabindex="0" data-tip="Reset · ${QB.esc(date.toLocaleString())}">
       <i class="clock-icon"></i><span id="${id}">${countdown(win.resetsAt)}</span> to reset</span>`;
   }
-  return `<div class="bar-group">
+  return `<div class="bar-group" data-limit="${isWeek ? 'weekly' : 'fiveHour'}">
     <div class="bar-meta">
       <strong class="c-${color}">${Number.isFinite(pct) ? Math.round(pct) + '%' : '—'}</strong>
-      <b>${isWeek ? 'Weekly' : '5-Hour'}</b>${reset}
+      <b>${isWeek ? 'Weekly' : '5-hour'}</b>${reset}
     </div>
     ${meterHtml(win)}
     ${isWeek ? budgetSummary(snap) : windowInsightHtml(win, snap)}
@@ -443,6 +447,7 @@ function headerHtml(snap, name, acctIdx, status) {
     ${providerIconHtml(snap.provider)}<h2 class="prov-name">${QB.esc(name)}</h2>
     ${plan ? `<span class="qb-tag prov-plan" data-tip="${QB.esc(snap.planType)}">${QB.esc(plan)}</span>` : ''}
     ${account ? `<span class="prov-account" tabindex="0" data-tip="${QB.esc(account)}">${QB.esc(account)}</span>` : ''}
+    ${snap.status === 'stale' ? staleLabel(snap) : ''}
     ${status || `<button data-wb-toggle="wbc-${QB.esc(snap.provider)}" class="card-detail" aria-label="${QB.esc(name)} · ${label}" data-tip="${label}"><i class="qb-chevron"></i></button>`}
   </div>`;
 }
@@ -473,7 +478,6 @@ function renderStandard(snap, name, delay, acctIdx) {
   const pace = weekly?.pace;
   const extra = other.map(w => `<div class="qb-row bar-sub-row"><span>${QB.esc(w.label || w.name)}</span><b>${Number.isFinite(w.usedPercent) ? Math.round(w.usedPercent) + '%' : '—'}</b></div>`).join('');
   const cost = snap.costFactor;
-  const status = !fiveH && snap.status === 'stale' ? staleLabel(snap) : '';
   const paceHtml = pace ? `<span class="weekly-stage ${paceClass(pace.stage)}" tabindex="0" data-tip="Weekly pace · ${QB.esc(paceLabel(pace.stage))}">${QB.esc(paceLabel(pace.stage))}</span>` : '';
   return `<article class="provider-card" ${providerCardAttrs(snap.provider)} style="${delay}">
     <div class="card-body">
@@ -481,7 +485,6 @@ function renderStandard(snap, name, delay, acctIdx) {
       <span class="sr-only">Highest usage · ${effectiveUsageLabel(effective)}</span>
       ${quotaHtml(snap, fiveH)}${quotaHtml(snap, weekly)}${extra}
       ${!snap.windows.length ? '<div class="no-reading">No quota readings available</div>' : ''}
-      ${status ? `<div class="bar-sub-row">${status}</div>` : ''}
     </div>
     ${budgetDetailHtml(snap, weekly)}
     ${cost || pace || snap.status === 'error' ? `<div class="badges">
@@ -489,6 +492,7 @@ function renderStandard(snap, name, delay, acctIdx) {
       ${snap.status === 'error' ? '<span class="qb-tag warn">Refresh failed</span>' : ''}
       ${costInfoHtml(cost)}
     </div>` : ''}
+    ${noticeHtml(snap)}
   </article>`;
 }
 
@@ -512,15 +516,16 @@ function noticeHtml(snap) {
   const name = QB.esc(providerName(snap.provider));
   if (snap.status === 'stale') {
     const measured = Date.parse(snap.measuredAt);
-    const time = Number.isFinite(measured) ? 'The last successful refresh was at ' + new Date(measured).toLocaleTimeString() + '. ' : '';
-    return `<section class="qb-panel"><h2>${name} · Last known reading</h2>
-      <p class="muted">${time}Quota values may have changed.</p>
-      <button class="qb-btn" data-live-action="refresh">Refresh now</button></section>`;
+    const time = Number.isFinite(measured)
+      ? new Date(measured).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'unknown';
+    return `<div class="reading-note qb-row">
+      <span class="muted" tabindex="0" data-tip="Quota values may have changed.">Last reading ${QB.esc(time)}</span>
+      <button class="qb-btn" data-live-action="refresh" aria-label="Refresh now · ${name} and other providers">Refresh now</button></div>`;
   }
   const warning = quotaWarning(snap.windows.find(w => w.name === 'fiveHour'));
-  return warning ? `<section class="qb-panel"><h2>${name} · Limit approaching</h2>
-    <div class="qb-notice warn">${QB.esc(warning.message)}</div>
-    <button class="qb-link" data-live-action="alerts">Alert rules<i class="qb-chevron"></i></button></section>` : '';
+  return warning ? `<div class="reading-note">
+    <p class="${warning.critical ? 'b-bad' : 'b-warn'}">${QB.esc(warning.message)}</p>
+    <button class="qb-link" data-live-action="alerts">Alert rules<i class="qb-chevron"></i></button></div>` : '';
 }
 
 function showDetail(provider, focus = false) {
@@ -553,11 +558,9 @@ function showDetail(provider, focus = false) {
       ).join('')}</div>`;
     _wbCharts[provider]?.resize?.();
   } else {
-    const alerts = document.getElementById('live-notices');
-    alerts.innerHTML = _snapshots.map(noticeHtml).join('');
     const health = eligible.length !== _snapshots.length
       ? '<div class="qb-row"><button class="qb-link" data-live-action="history">View history</button><button class="qb-btn" data-live-action="refresh">Refresh now</button></div>'
-      : alerts.innerHTML ? '<span class="qb-tag warn">Attention needed</span>'
+      : eligible.some(s => s.status === 'stale') ? ''
       : '<div class="qb-row muted"><span class="marker-key">Elapsed time</span><span id="next-reset"></span></div>';
     head.innerHTML = '<h1>Usage limits</h1>' + health;
     tick();
@@ -604,6 +607,32 @@ function bindLiveDelegates() {
   });
 }
 
+// The cards are replaced on every reading. Match visible meters by provider and limit.
+function visibleMeters(container) {
+  const meters = new Map();
+  if (!QB.liveLayout?.active() || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return meters;
+  for (const group of container.querySelectorAll('[data-limit]')) {
+    const key = group.closest('[data-provider]').dataset.provider + ':' + group.dataset.limit;
+    meters.set(key, { bar: group.querySelector('.bar-fill'), value: group.querySelector('strong') });
+  }
+  return meters;
+}
+
+function animateReadings(container, previous) {
+  if (!previous.size) return;
+  for (const [key, { bar, value }] of visibleMeters(container)) {
+    const old = previous.get(key);
+    if (!old || [old.value, value].some(el => el.textContent === '—')) continue;
+    const from = old.bar.style.getPropertyValue('--pct');
+    const to = bar.style.getPropertyValue('--pct');
+    if (from !== to) bar.animate([{ '--pct': from }, { '--pct': to }], { duration: 200, easing: 'ease-out' });
+    if (old.value.textContent !== value.textContent) {
+      value.animate([{ backgroundColor: 'color-mix(in srgb, var(--prov) 20%, transparent)',
+        color: 'color-mix(in srgb, var(--prov) 35%, white)' }, {}], { duration: 220, easing: 'ease-out' });
+    }
+  }
+}
+
 QB.renderLive = function renderLive(snapshots) {
   const el = document.getElementById('content');
   bindLiveDelegates();
@@ -634,7 +663,9 @@ QB.renderLive = function renderLive(snapshots) {
     providerSeq[snap.provider] = (providerSeq[snap.provider] || 0) + 1;
     return renderCard(snap, i + 1, providerSeq[snap.provider]);
   }).join('');
-  el.innerHTML   = cards;
+  const previous = visibleMeters(el);
+  el.innerHTML = cards;
+  animateReadings(el, previous);
   _snapshots = orderedSnapshots;
   if (!_restored) {
     _restored = true;

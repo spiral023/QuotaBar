@@ -75,7 +75,8 @@
     // ── IPC ──────────────────────────────────────────────────────
 
     QB.ipc.on('quota:update', (data) => {
-      lastRefreshedAt = data.lastRefreshedAt ? new Date(data.lastRefreshedAt) : new Date();
+      const checkedAt = Date.parse(data.lastRefreshedAt);
+      lastRefreshedAt = Number.isFinite(checkedAt) ? new Date(checkedAt) : null;
       clearDashboardDataCache();
       // Models-Tab-Cache invalidieren — beim nächsten Tab-Besuch frisch laden
       if (QB.clearModelsCache) QB.clearModelsCache();
@@ -593,6 +594,7 @@
     // Compact insights
     document.getElementById('insights-toggle').addEventListener('click', async () => {
       const panel = document.getElementById('insights-panel');
+      document.getElementById('insights-body').classList.add('fold-motion');
       const isOpen = panel.classList.toggle('open');
       const toggle = document.getElementById('insights-toggle');
       QB.settings.insightsPanelOpen = isOpen;
@@ -640,8 +642,8 @@
         : 'All systems online';
       document.body.style.setProperty('--health-color', offline ? 'var(--gray)' : stale.length || failed.length ? 'var(--yellow)' : 'var(--green)');
       const sec = lastRefreshedAt ? Math.max(0, Math.round((Date.now() - lastRefreshedAt.getTime()) / 1000)) : null;
-      const time = sec === null ? 'Waiting for data' : sec < 10 ? 'Just now' :
-        (offline || stale.length ? 'Last check ' : 'Updated ') + (sec < 60 ? sec + 's ago' : Math.floor(sec / 60) + 'm ago');
+      const time = sec === null ? 'Waiting for data' : sec < 10 ? 'Checked just now' :
+        'Checked ' + (sec < 60 ? sec + 's ago' : Math.floor(sec / 60) + 'm ago');
       document.getElementById('header-ts').textContent = time;
       el.textContent = document.body.classList.contains('view-compact') && !stale.length && !failed.length ? time : label;
     }

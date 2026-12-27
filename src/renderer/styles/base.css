@@ -132,11 +132,15 @@ svg { flex-shrink: 0; display: block; }
   border: 1px solid var(--border); border-radius: 8px; background: #101319;
 }
 .qb-segment > button, .qb-segment > label {
+  position: relative; isolation: isolate;
   padding: 4px 11px; color: var(--t400); border-radius: 5px;
   min-height: 24px; font-size: 12px; line-height: 16px; white-space: nowrap; cursor: pointer;
 }
 .qb-segment > button:hover:not(:disabled), .qb-segment > label:hover { background: var(--bg-card-hover); color: var(--t100); }
-.qb-segment > button.active, .qb-segment > button.active:hover, .qb-segment > label:has(input:checked) { background: var(--green-bg); color: var(--green); }
+.qb-segment > button.active, .qb-segment > button.active:hover, .qb-segment > label:has(input:checked) { background: transparent; color: var(--green); }
+.qb-segment > button.active::before, .qb-segment > label:has(input:checked)::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--green-bg);
+}
 .qb-sections { display: flex; align-items: stretch; gap: 18px; border-bottom: 1px solid var(--border); }
 .qb-sections > button { position: relative; font-size: 12px; color: var(--t300); min-height: 36px; }
 .qb-sections > button:hover { color: var(--t100); }
