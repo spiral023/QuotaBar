@@ -64,7 +64,9 @@ describe("Claude token refresh boundary", () => {
     mocks.fetch.mockReturnValue(new Promise<Response>((resolve) => { respond = resolve; }));
 
     const first = refreshClaudeToken(fileCredentials);
-    const second = refreshClaudeToken({ ...fileCredentials, sourcePath: "c:/SYNTHETIC/.credentials.json" });
+    // Only Windows paths ignore case
+    const sourcePath = process.platform === "win32" ? "c:/SYNTHETIC/.credentials.json" : fileCredentials.sourcePath;
+    const second = refreshClaudeToken({ ...fileCredentials, sourcePath });
     await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalled());
     respond(tokenResponse());
 

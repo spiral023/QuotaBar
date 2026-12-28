@@ -237,31 +237,28 @@ export class NotificationEngine {
     const now = ctx.now ?? new Date();
 
     const quietNow = isQuietHours(settings.quietHours, now);
-    const lastGlobalFiredAt = state.getLastGlobalFiredAt();
+    const gapMs = settings.minimumGapMinutes * 60_000;
+    const gapActive = gapMs > 0 && now.getTime() - state.getLastGlobalFiredAt() < gapMs;
+    // Only critical events are delivered now. The others must not start their
+    // cooldown, or a condition that still holds afterwards stays silent.
+    const muted = quietNow || gapActive;
 
     const events: NotificationEvent[] = [];
 
     for (const next of current) {
       const prev = previous.find(p => p.provider === next.provider);
       const changed = state.observeAccount(next, prev);
-      if (settings.enabled) events.push(...evaluateProvider(next, prev, settings, state, now, changed));
+      if (settings.enabled) events.push(...evaluateProvider(next, prev, settings, state, now, changed, muted));
     }
 
     let result = deduplicateEvents(events);
 
-    // During quiet hours, suppress non-critical events
-    if (quietNow) result = result.filter(e => e.severity === "critical");
-
-    // Global minimum gap: if another notification was sent recently, suppress non-critical
-    const gapMs = settings.minimumGapMinutes * 60_000;
-    if (gapMs > 0 && now.getTime() - lastGlobalFiredAt < gapMs) {
-      result = result.filter(e => e.severity === "critical");
-    }
+    // During quiet hours, or soon after another notification, suppress non-critical events
+    if (muted) result = result.filter(e => e.severity === "critical");
 
     // Defer reminders behind quota warnings and only mark an expiry after delivery.
     const reminder = settings.rules.resetCreditExpiry;
-    if (!result.length && settings.enabled && reminder.enabled && !quietNow
-        && (gapMs === 0 || now.getTime() - lastGlobalFiredAt >= gapMs)) {
+    if (!result.length && settings.enabled && reminder.enabled && !muted) {
       for (const snapshot of current) {
         const { provider, resetInventory } = snapshot;
         const age = now.getTime() - Date.parse(snapshot.updatedAt);
@@ -298,11 +295,12 @@ function evaluateProvider(
   state: NotificationStateStore,
   now: Date,
   changed: boolean,
+  muted: boolean,
 ): NotificationEvent[] {
   const events: NotificationEvent[] = [];
 
   // Rule 18 runs even when status != ok
-  events.push(...evaluateProviderDataHealth(next, settings, state, now));
+  events.push(...evaluateProviderDataHealth(next, settings, state, now, muted));
 
   // Update stale tracking
   if (next.status === "stale" || next.status === "error") {
@@ -336,7 +334,7 @@ function evaluateProvider(
           body: "This limit applies only to " + limit.label + ". General quota is tracked separately.",
           reason: "Specific limit crossed " + rule.thresholdPercent + "%.", firedAt: localISOString(now),
         });
-        state.recordFired(ruleId, key);
+        if (!muted || ruleId === "criticalUsage") state.recordFired(ruleId, key);
       }
       break;
     }
@@ -346,7 +344,7 @@ function evaluateProvider(
     if (typeof win.usedPercent !== "number") continue;
     const prevWin = prev?.windows.find(w => w.name === win.name);
 
-    if (!changed) events.push(...evaluateWindowRules(next, win, prevWin, settings, state, now));
+    if (!changed) events.push(...evaluateWindowRules(next, win, prevWin, settings, state, now, muted));
 
     // Update per-window state after evaluating all rules so rules can still read
     // the previous resetsAt value.
@@ -365,6 +363,7 @@ function evaluateWindowRules(
   settings: NotificationSettings,
   state: NotificationStateStore,
   now: Date,
+  muted: boolean,
 ): NotificationEvent[] {
   const events: NotificationEvent[] = [];
   const { rules } = settings;
@@ -393,7 +392,7 @@ function evaluateWindowRules(
       firedAt: localISOString(now),
       reason,
     });
-    state.recordFired("confirmedReset", key);
+    if (!muted) state.recordFired("confirmedReset", key);
     state.setResetDetectedAt(snap.provider, win.name, now.getTime());
   };
 
@@ -425,7 +424,7 @@ function evaluateWindowRules(
         firedAt: localISOString(now),
         reason: `usedPercent ${pPrev.toFixed(0)}% -> ${p.toFixed(0)}% (outside scheduled reset)`,
       });
-      state.recordFired("unexpectedReset", key);
+      if (!muted) state.recordFired("unexpectedReset", key);
     }
   }
 
@@ -444,7 +443,7 @@ function evaluateWindowRules(
           firedAt: localISOString(now),
           reason: `resetsAt in ${minutesUntilReset.toFixed(0)} min`,
         });
-        state.recordFired("resetSoon", key);
+        if (!muted) state.recordFired("resetSoon", key);
       }
     }
   }
@@ -462,7 +461,7 @@ function evaluateWindowRules(
         firedAt: localISOString(now),
         reason: `usedPercent crossed ${cfg4.thresholdPercent}%`,
       });
-      state.recordFired("highUsage", key);
+      if (!muted) state.recordFired("highUsage", key);
     }
   }
 
@@ -500,7 +499,7 @@ function evaluateWindowRules(
           firedAt: localISOString(now),
           reason: `etaSeconds=${Math.round(win.pace.etaSeconds)}, minutesUntilReset=${minutesUntilReset.toFixed(0)}`,
         });
-        state.recordFired("projectedDepletion", key);
+        if (!muted) state.recordFired("projectedDepletion", key);
       }
     }
   }
@@ -529,7 +528,7 @@ function evaluateWindowRules(
         firedAt: localISOString(now),
         reason: `pace transitioned to farAhead (delta=${delta}%)`,
       });
-      state.recordFired("farAhead", key);
+      if (!muted) state.recordFired("farAhead", key);
     }
   }
 
@@ -553,7 +552,7 @@ function evaluateWindowRules(
         firedAt: localISOString(now),
         reason: `pace transitioned to farBehind (delta=-${delta}%)`,
       });
-      state.recordFired("farBehind", key);
+      if (!muted) state.recordFired("farBehind", key);
     }
   }
 
@@ -567,6 +566,7 @@ function evaluateProviderDataHealth(
   settings: NotificationSettings,
   state: NotificationStateStore,
   now: Date,
+  muted: boolean,
 ): NotificationEvent[] {
   const cfg = settings.rules.providerDataHealth;
   if (!cfg.enabled) return [];
@@ -590,7 +590,7 @@ function evaluateProviderDataHealth(
           firedAt: localISOString(now),
           reason: `status=${snap.status} for ${staleMinutes.toFixed(0)} min`,
         });
-        state.recordFired("providerDataHealth:stale", key);
+        if (!muted) state.recordFired("providerDataHealth:stale", key);
       }
     }
   } else if ((prevStatus === "stale" || prevStatus === "error") && snap.status === "ok") {
@@ -604,7 +604,7 @@ function evaluateProviderDataHealth(
         firedAt: localISOString(now),
         reason: `status recovered from ${prevStatus} to ok`,
       });
-      state.recordFired("providerDataHealth:recovered", key);
+      if (!muted) state.recordFired("providerDataHealth:recovered", key);
     }
   }
 

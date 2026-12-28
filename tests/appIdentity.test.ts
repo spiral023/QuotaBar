@@ -159,10 +159,12 @@ describe("app identity", () => {
 
   it("labels packaged builds in known install locations as installed builds", async () => {
     setPlatform("win32");
+    // Built with path.join: node:path follows the machine that runs the tests, not setPlatform
+    const localAppData = path.join(os.tmpdir(), "Asi", "AppData", "Local");
     vi.doMock("electron", () => ({
       app: {
         isPackaged: true,
-        getPath: vi.fn((name: string) => name === "exe" ? "C:\\Users\\Asi\\AppData\\Local\\Programs\\QuotaBar\\QuotaBar.exe" : ""),
+        getPath: vi.fn((name: string) => name === "exe" ? path.join(localAppData, "Programs", "QuotaBar", "QuotaBar.exe") : ""),
       },
       shell: {},
     }));
@@ -170,7 +172,7 @@ describe("app identity", () => {
     const { detectAppVariant } = await import("../src/main/appIdentity");
 
     expect(detectAppVariant({
-      env: { LOCALAPPDATA: "C:\\Users\\Asi\\AppData\\Local" },
+      env: { LOCALAPPDATA: localAppData },
     })).toEqual({ id: "installed", label: "Installed" });
   });
 

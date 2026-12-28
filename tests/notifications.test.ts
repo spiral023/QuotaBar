@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   NotificationEngine,
   NotificationStateStore,
@@ -558,6 +558,36 @@ describe("quiet hours", () => {
     const previous = [snap("claude", [{ name: "fiveHour", usedPercent: 93 }])];
     const events = engine.evaluate({ current, previous, settings }, state);
     expect(events.some(e => e.severity === "critical")).toBe(true);
+  });
+
+  it.each([
+    ["quiet hours", { quietHours: { enabled: true, start: "22:00", end: "08:00" } }],
+    ["the minimum gap", { minimumGapMinutes: 30 }],
+  ])("does not spend the cooldown of an alert suppressed by %s", (_, muting) => {
+    const settings = normalizeNotificationSettings({
+      ...muting, rules: { projectedDepletion: { enabled: true } },
+    } as never);
+    const pace = {
+      stage: "ahead", deltaPercent: 10, expectedUsedPercent: 40, actualUsedPercent: 50,
+      etaSeconds: 3600, willLastToReset: false,
+    };
+    const at = (time: string) => {
+      const now = new Date(`2026-06-01T${time}:00`);
+      const resetsAt = new Date(now.getTime() + 4 * 3_600_000).toISOString();
+      const current = [snap("claude", [{ name: "fiveHour", usedPercent: 50, resetsAt, pace }])];
+      return engine.evaluate({ current, previous: current, settings, now }, state).map(e => e.ruleId);
+    };
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-06-01T07:45:00"));
+      if ("minimumGapMinutes" in muting) state.recordGlobalFired();
+      expect(at("07:50")).toEqual([]);
+      vi.setSystemTime(new Date("2026-06-01T08:20:00"));
+      expect(at("08:20")).toEqual(["projectedDepletion"]);
+      expect(at("08:55")).toEqual([]); // delivered once, now its own cooldown applies
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("treats invalid quiet-hours strings as not quiet", () => {
