@@ -88,6 +88,35 @@ async function writeSyntheticZip(target: string, addEntries: (zip: YazlZipFile) 
 }
 
 describe("portable archive service", () => {
+  it("round-trips an older event alongside known short and one-hour cache writes", async () => {
+    const root = await tempRoot();
+    const source = path.join(root, "A", ".quotabar-win");
+    const targetHome = path.join(root, "B");
+    const target = path.join(targetHome, ".quotabar-win");
+    const archive = path.join(root, "mixed.zip");
+    const partition = "usage/events/2026-07.jsonl";
+    const old = JSON.parse(portableEventLine("old", "2026-07-01T10:00:00.000Z"));
+    const short = JSON.parse(portableEventLine("short", "2026-07-01T11:00:00.000Z"));
+    const mix = JSON.parse(portableEventLine("mixed", "2026-07-01T12:00:00.000Z"));
+    const rows = [
+      { ...old, cacheCreationTokens: 10 },
+      { ...short, cacheCreationTokens: 40, cacheCreation1hTokens: 0 },
+      { ...mix, cacheCreationTokens: 90, cacheCreation1hTokens: 60 },
+    ];
+    const bytes = rows.map(row => JSON.stringify(row) + "\n").join("");
+    await put(source, partition, bytes);
+    await put(source, "settings.json", "{}");
+    await put(target, "settings.json", "{}");
+    await exportPortableData(source, archive);
+    expect((await stagePortableImport(archive, target, targetHome)).pending).toBe(true);
+    expect((await applyPendingImport(target)).applied).toBe(true);
+    expect(await readFile(path.join(target, partition), "utf8")).toEqual(bytes);
+    const store = new PortableUsageStore(path.join(target, "usage"));
+    expect(await store.read()).toEqual(rows);
+    const days = await store.readDaily("UTC");
+    expect(days.reduce((n, d) => n + d.reportEvent.cacheCreationTokens, 0)).toBe(140);
+  });
+
   it("exports canonical usage without derived daily rollups or their invalidation marker", async () => {
     const root = await tempRoot();
     const appDir = path.join(root, ".quotabar-win");
@@ -155,6 +184,8 @@ describe("portable archive service", () => {
     await put(appDir, "usage/store-metadata.json", "{\"schemaVersion\":1}");
     await put(appDir, "usage/events/2026-07.jsonl", "portable-event\n");
     await put(appDir, "quota/2026-07.jsonl", "portable-quota\n");
+    const key = "codex:" + "a".repeat(64);
+    await put(appDir, "live-accounts.json", JSON.stringify({ aliases: { [key]: "Private studio" }, pin: key }));
     await put(appDir, "settings.json", "{\"claudeRoots\":[\"C:/Users/Alice/.claude\"]}");
     await put(appDir, "usage/ingest-state.json", "source-secret");
     await put(appDir, "debug/events.jsonl", "debug-secret");
@@ -177,6 +208,10 @@ describe("portable archive service", () => {
     ]);
     const manifest = parseArchiveManifest(zip.getEntry("manifest.json")!.getData());
     expect(manifest.quotaBarVersion).toBe(appVersion);
+    for (const entry of zip.getEntries()) {
+      expect(entry.getData().toString()).not.toContain("Private studio");
+      expect(entry.getData().toString()).not.toContain(key);
+    }
     for (const entry of manifest.entries) {
       verifyArchiveEntryBytes(entry, zip.getEntry(entry.path)!.getData());
     }

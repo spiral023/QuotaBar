@@ -13,6 +13,27 @@ The first run detected 11 of 12 selected changes. Changing the higher price thre
 | Repeated ingestion | Partial logs, active and archived copies, restarts and portable reports | A passing clean import cannot establish that an existing archive is correct. |
 | Interrupted writes | Both stores recover version 1 markers after partial renames. A corrupt staged or committed file blocks the batch. | External changes after preflight can still interrupt a rename. The marker remains available for retry. |
 
+## History review
+
+Choose **System → Portable data → Review history** to run an offline comparison in a separate worker. **Cancel review** stops it. The dashboard uses the configured local roots. Large archives can take several minutes. Only aggregate counts, dates and API estimates pass to the dashboard. The result is discarded when the window closes.
+
+After `npm run build`, run `node tools/preview-usage-coverage.cjs` to review the default local roots. The tool accepts no arguments. Progress goes to standard error and aggregate JSON to standard output. To enforce read-only filesystem access with Node 22, run `node --permission --allow-fs-read=* tools/preview-usage-coverage.cjs`.
+
+Both entry points read monthly usage partitions, local logs and saved price snapshots. They skip links, refuse pending store transactions and never open the writable store, fetch prices, recover transactions, extract archives to disk or offer an apply action. A change to history during the source scan marks the result as stale. Files that change during their own read are skipped. A truncated compressed stream contributes no partial import. Run again when idle if coverage is incomplete.
+
+### Reading the results
+
+- Each distinct stored provider ID is matched, changed, ambiguous, a possible copy or missing its local source. Physical repetitions of an ID are reported separately. Synthetic and legacy rows stay outside the comparison. A missing source can simply mean a log expired.
+- For a missing source, the review checks whether other activity from that session is still visible. It also compares unmatched rows across IDs by provider, timestamp, model and every token category. A unique pairing and a many-to-one or one-to-many match are shown separately. Both sides retain their original classifications. These clues never merge independent requests.
+- A log-only event can be before the first stored event, within the stored period, after its end or from a provider with no stored history. Only the second category is a gap within the observed period. Changing identifiers can produce both an unmatched stored row and a log-only row. Counts are evidence for review, never a deletion or import plan.
+- Repeat candidates must have matching counters in storage and a retained earlier request. Linked copies must match the stored original. A bounded replay can also be identified by thread markers. Unresolved forks remain visible. Missing parents, invalid JSON, unfinished tails and unpaired compaction records are reported separately.
+- Price comparisons require matching counters and either a log-provided cost or a usable historical price. Applying today's profile to past requests would conflate a settings change with a price change. The comparison therefore preserves the recorded tier when only a current setting is available. Estimates for log-only events can use built-in prices. Amounts are API equivalents and do not change subscription charges.
+- Months use UTC. Estimated differences for comparable requests, possible copies and log-only events refer to distinct populations. Do not combine them into a proposed adjustment without checking the underlying records.
+
+### Upgrade behavior
+
+At first ingestion the app saves a per-provider cutoff in its local ingest index. Previously stored events through that instant stay outside automatic imports and missing-price retries. Older logs discovered later are available for review. A provider with an empty store imports all available records. A new compaction replay cannot move a protected stored record to a newer timestamp. Regular polling continues for new activity.
+
 ## Read-only duplicate preview
 
 Run `npm run build` then `node tools/preview-usage-duplicates.cjs`. The command takes no arguments and has no apply mode. It reads the default local Codex sessions and archive plus QuotaBar's monthly usage partitions. It does not open the writable store, acquire a lock, start recovery or save a report. A pending store transaction or a changed partition invalidates the run. The report contains aggregates only. Run while ingestion is idle for a consistent comparison.

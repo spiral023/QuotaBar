@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSettings } from "../src/config/settings";
+import { getAppConfigDir } from "../src/config/paths";
 
 const archiveMocks = vi.hoisted(() => ({
   exportPortableData: vi.fn(),
@@ -69,6 +70,72 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
+describe("Live dashboard boundaries", () => {
+  it("only opens the two public status pages and blocks arbitrary destinations", async () => {
+    new DetailsWindowController(() => null);
+    const open = findIpcHandler("shell:open-url");
+    for (const address of ["https://status.openai.com/", "https://status.claude.com/"]) {
+      expect(await open({}, address)).toEqual({ ok: true });
+      expect(shell.openExternal).toHaveBeenCalledWith(address);
+    }
+    for (const address of ["http://status.openai.com/", "https://status.openai.com/incident",
+      "https://status.claude.com.example.invalid/", "https://status.openai.com/?extra=1"]) {
+      expect(await open({}, address)).toEqual({ ok: false, error: "not_allowed" });
+    }
+    expect(shell.openExternal).toHaveBeenCalledTimes(2);
+  });
+
+  it("consults current status preferences before requesting a public read", async () => {
+    const settings = { ...defaultSettings };
+    const rows = [{ provider: "codex" as const, state: "incident" as const, checkedAt: Date.now() }];
+    const readPublicStatus = vi.fn(async () => rows);
+    new DetailsWindowController(() => null, undefined, undefined, {
+      loadRuntimeSettings: async () => settings, readPublicStatus,
+    });
+    const service = findIpcHandler("service:get");
+    expect(await service({})).toEqual([]);
+    settings.serviceStatusEnabled = true;
+    expect(await service({})).toEqual(rows);
+    settings.serviceStatusEnabled = false;
+    expect(await service({})).toEqual([]);
+    expect(readPublicStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a fresh opaque handle on reopen and keeps hidden identities out of the renderer", async () => {
+    const home = vi.spyOn(os, "homedir").mockReturnValue(tmpDir);
+    try {
+      expect(getAppConfigDir()).toBe(path.join(tmpDir, ".quotabar-win"));
+      const snap = { provider: "codex", status: "ok" as const, updatedAt: new Date().toISOString(),
+        identity: { email: "work@example.invalid", accountId: "workspace-identifier" },
+        windows: [{ name: "weekly" as const, usedPercent: 33 }] };
+      async function open(anonymizeAccounts: boolean) {
+        const send = vi.fn();
+        const controller = new DetailsWindowController(() => null, undefined, undefined, {
+          readAccounts: async () => [],
+        });
+        await controller.setupAccounts({ ...defaultSettings, anonymizeAccounts }, () => {});
+        Object.assign(controller, { win: { isDestroyed: () => false, isVisible: () => true, webContents: { send } } });
+        controller.notifyUpdate([snap]);
+        const packet = send.mock.calls.find(args => args[0] === "quota:update")?.[1];
+        expect(JSON.stringify(packet)).not.toContain("workspace-identifier");
+        return packet.snapshots[0];
+      }
+      const visible = await open(false);
+      expect(visible.identity.email).toBe("work@example.invalid");
+      const handle = visible.liveAccount.handle;
+      expect(await findIpcHandler("accounts:edit")({}, { handle, alias: "Office", pinned: true })).toBe(true);
+      const hidden = await open(true);
+      expect(JSON.stringify(hidden)).not.toMatch(/Office|@example.invalid/);
+      expect(hidden.liveAccount.pinned).toBe(true);
+      expect(hidden.liveAccount.handle).not.toBe(handle);
+      expect(await findIpcHandler("accounts:edit")({}, { handle, pinned: false })).toBe(false);
+      expect(await findIpcHandler("accounts:pin")({})).toMatchObject({ label: "Codex", source: "Primary CLI" });
+      expect(snap.identity.accountId).toBe("workspace-identifier");
+      expect((await open(false)).liveAccount.alias).toBe("Office");
+    } finally { home.mockRestore(); }
+  });
 });
 
 describe("History export privacy", () => {
@@ -152,7 +219,7 @@ describe("analytics summary worker request", () => {
 describe("windowBudget:get provider inputs", () => {
   function budgetHandlerFor(runWorker: ReturnType<typeof vi.fn<(data: Record<string, unknown>) => Promise<unknown>>>): {
     controller: DetailsWindowController;
-    invoke: () => Promise<unknown>;
+    invoke: (mode?: string) => Promise<unknown>;
   } {
     const controller = new DetailsWindowController(() => null, undefined, undefined, {
       portableDataIsReady: vi.fn(async () => true),
@@ -163,7 +230,7 @@ describe("windowBudget:get provider inputs", () => {
     const calls = (ipcMain.handle as unknown as ReturnType<typeof vi.fn>).mock.calls;
     const handler = [...calls].reverse().find((call: unknown[]) => call[0] === "windowBudget:get")?.[1] as
       ((event: unknown, request?: unknown) => Promise<unknown>);
-    return { controller, invoke: () => handler({}, undefined) };
+    return { controller, invoke: mode => handler({}, mode) };
   }
 
   it("passes windowsPerWeek null for a weekly-only provider", async () => {
@@ -199,6 +266,11 @@ describe("windowBudget:get provider inputs", () => {
 
     await expect(invoke()).resolves.toEqual({ perProvider: {} });
     expect(runWorker).not.toHaveBeenCalled();
+    await invoke("expanded");
+    expect(runWorker).toHaveBeenCalledWith(expect.objectContaining({
+      providers: [expect.objectContaining({ windowsPerWeek: null, weeklyUsedPercent: 30,
+        measuredAt: "2026-09-06T00:00:00.000Z", stale: false })],
+    }));
   });
 });
 

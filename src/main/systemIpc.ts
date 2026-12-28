@@ -1,4 +1,5 @@
 import { app, dialog, shell } from "electron";
+import { SERVICE_PAGES } from "../providers/serviceStatus";
 import fs from "node:fs/promises";
 import path from "path";
 import {
@@ -18,6 +19,7 @@ import { detectAppVariant } from "./appIdentity";
 import { flushLogging, log } from "./logging";
 import { formatPathListForLog } from "./pathDiagnostics";
 import { rendererIpc } from "./rendererSecurity";
+import { UsageReviewClient } from "./usageReviewClient";
 import {
   collectSystemData,
   readPortableDataState,
@@ -53,6 +55,12 @@ export function registerSystemIpc(getQuickStatsLoadDurationMs: () => number | nu
   });
 
   rendererIpc.handle("system:portable-status", () => readPortableDataState(getAppConfigDir()));
+
+  const review = new UsageReviewClient();
+  rendererIpc.handle("system:review-usage", event => review.start(getRuntimeAgentRoots(), state => {
+    if (!event.sender.isDestroyed()) event.sender.send("system:review-progress", state);
+  }));
+  rendererIpc.handle("system:cancel-usage-review", () => review.cancel());
 
   rendererIpc.handle("system:export-portable-data", async () => {
     if (archiveOperation !== null || portableImportRestart !== null) return ARCHIVE_BUSY_RESULT;
@@ -168,6 +176,7 @@ export function registerSystemIpc(getQuickStatsLoadDurationMs: () => number | nu
 
   rendererIpc.handle("shell:open-url", async (_, url: unknown) => {
     const ALLOWED = new Set([
+      ...Object.values(SERVICE_PAGES),
       "https://github.com/spiral023/QuotaBar",
       "https://github.com/spiral023/QuotaBar/releases/latest",
       "https://artificialanalysis.ai/methodology/intelligence-benchmarking",

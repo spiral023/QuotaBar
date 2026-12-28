@@ -35,10 +35,16 @@ describe("snapshot cache", () => {
     const reading = snapshot("codex");
     reading.dailyBaseline = { at: reading.updatedAt, usedPercent: 12 };
     reading.resetInventory = { count: 1, expiries: ["2026-05-27T10:00:00.000Z"] };
+    reading.amounts = [{ kind: "balance", balance: 42.50, unit: "credits" }];
+    reading.scopedLimits = [{ id: "spark", label: "Spark", usedPercent: 99, windowSeconds: 18000 }];
+    reading.retryAt = Date.now();
     await saveCachedSnapshots(cachePath, [reading]);
     const [cached] = await loadCachedSnapshots(cachePath);
     expect(cached.dailyBaseline).toEqual(reading.dailyBaseline);
     expect(cached.resetInventory).toBeUndefined();
+    expect(cached.amounts).toBeUndefined();
+    expect(cached.scopedLimits).toBeUndefined();
+    expect(cached.retryAt).toBeUndefined();
   });
 
   it("returns an empty list for missing or invalid cache files", async () => {

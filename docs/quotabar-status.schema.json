@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "QuotaBar local status v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "generatedAt", "providers"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "generatedAt": { "$ref": "#/definitions/instant" },
+    "providers": { "type": "array", "items": { "$ref": "#/definitions/reading" } }
+  },
+  "definitions": {
+    "instant": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "optionalInstant": { "anyOf": [{ "$ref": "#/definitions/instant" }, { "type": "null" }] },
+    "percent": { "type": "number", "minimum": 0, "maximum": 100 },
+    "reading": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "account", "status", "measuredAt", "ageSeconds", "windows"],
+      "properties": {
+        "provider": { "enum": ["claude", "codex"] },
+        "account": { "type": "string", "pattern": "^(Claude|Codex) [1-9][0-9]*$" },
+        "status": { "enum": ["ok", "stale", "unavailable"] },
+        "measuredAt": { "$ref": "#/definitions/optionalInstant" },
+        "ageSeconds": { "type": ["integer", "null"], "minimum": 0 },
+        "windows": { "type": "array", "maxItems": 5, "items": { "$ref": "#/definitions/window" } }
+      },
+      "if": { "properties": { "provider": { "const": "codex" } } },
+      "then": { "properties": { "account": { "type": "string", "pattern": "^Codex " } } },
+      "else": { "properties": { "account": { "type": "string", "pattern": "^Claude " } } }
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "usedPercent", "remainingPercent", "resetsAt"],
+      "properties": {
+        "name": { "enum": ["session", "fiveHour", "weekly", "monthly", "credits"] },
+        "usedPercent": { "$ref": "#/definitions/percent" },
+        "remainingPercent": { "$ref": "#/definitions/percent" },
+        "resetsAt": { "$ref": "#/definitions/optionalInstant" }
+      }
+    }
+  }
+}

@@ -217,57 +217,70 @@ QB.charts.createDoughnut = function(ctx, labels, data, colors, opts) {
   });
 };
 
-/**
- * Weekly-Budget-Verlauf: kumulierte Weekly-% über das aktuelle Fenster,
- * gestrichelte Projektion bis zur Prognose, vertikale 5h-Reset-Marker.
- */
-QB.weeklyBudgetChart = function (ctx, series, forecast, windowEndIso, provider = 'claude') {
-  const histData = series.points.map(p => ({ x: new Date(p.t).getTime(), y: p.weeklyPct }));
+/** Draw the measured samples, ideal pace and projection on one weekly axis.
+ * Neither switching the metric nor reaching the end of a dataset extends a
+ * measured line through a period without observations. */
+QB.weeklyBudgetChart = function (ctx, series, forecast, _windowEndIso, provider = 'claude', remaining, mode = 'remaining') {
+  const convert = points => mode === 'used'
+    ? points.map(p => ({ x: p.x, y: p.y === null ? null : 100 - p.y })) : points;
+  const histData = convert(remaining.actual);
   const datasets = [{
-    label: 'Weekly',
+    label: mode === 'used' ? 'Used' : 'Remaining',
     data: histData,
     borderColor: QB.providerColor(provider),
     backgroundColor: QB.providerColor(provider) + '18',
     borderWidth: 2,
-    pointRadius: 0,
+    pointRadius: context => {
+      const i = context.dataIndex;
+      return histData[i - 1]?.y == null || histData[i + 1]?.y == null ? 2.5 : 0;
+    },
+    pointHitRadius: 5,
+    pointBackgroundColor: QB.providerColor(provider),
     fill: true,
-    tension: 0.2,
-    spanGaps: false, // null-Punkte (Lücke/Reset) unterbrechen Linie + Fläche
+    tension: 0,
+    spanGaps: false,
   }];
-  const projected = forecast?.projection?.map(p => ({ x: p.t, y: p.weeklyPct }));
-  if (histData.length && (projected?.length > 1 || (forecast?.primaryAt && !forecast.primaryLastsUntilReset))) {
-    const last = histData[histData.length - 1];
+  if (remaining.projected.length) {
     datasets.push({
-      label: 'Weekly forecast',
-      data: projected?.length > 1 ? projected : [last, { x: Date.parse(forecast.primaryAt), y: 100 }],
+      label: forecast.primaryKind === 'profile' ? 'Weekly forecast' : 'Linear forecast',
+      data: convert(remaining.projected),
       borderColor: forecast.primaryLastsUntilReset ? '#a4ed70' : '#ff938e',
-      borderWidth: 1.5,
-      borderDash: [5, 4],
+      borderWidth: 2,
+      borderDash: [6, 4],
       pointRadius: 0,
       fill: false,
     });
   }
-  const resetMs = series.fiveHourResets.map(t => new Date(t).getTime());
+  if (remaining.guide.length) datasets.push({
+    label: 'Even use', data: convert(remaining.guide), borderColor: '#a4aebe',
+    borderWidth: 1.5, borderDash: [2, 4], pointRadius: 0, fill: false,
+  });
+  const resetMs = series.fiveHourResets.map(t => Date.parse(t));
   const resetLines = {
     id: 'wbResetLines',
     afterDraw(chart) {
       const { ctx: c, chartArea, scales } = chart;
       if (!scales.x) return;
       c.save();
-      c.strokeStyle = 'rgba(139,144,160,0.35)';
-      c.setLineDash([3, 3]);
-      for (const ms of resetMs) {
-        const x = scales.x.getPixelForValue(ms);
-        if (x < chartArea.left || x > chartArea.right) continue;
-        c.beginPath();
-        c.moveTo(x, chartArea.top);
-        c.lineTo(x, chartArea.bottom);
-        c.stroke();
-      }
+      const markers = (times, stroke, dash) => {
+        c.strokeStyle = stroke;
+        c.setLineDash(dash);
+        for (const ms of times) {
+          const x = scales.x.getPixelForValue(ms);
+          if (!Number.isFinite(x) || x < chartArea.left || x > chartArea.right) continue;
+          c.beginPath();
+          c.moveTo(x, chartArea.top);
+          c.lineTo(x, chartArea.bottom);
+          c.stroke();
+        }
+      };
+      markers(resetMs, 'rgba(139,144,160,0.3)', [3, 3]);
+      markers(remaining.bonuses, '#ffc477', [5, 2]);
       c.restore();
     },
   };
-  const xMax = windowEndIso ? new Date(windowEndIso).getTime() : undefined;
+  const xMax = remaining.guide.at(-1)?.x ?? histData.at(-1)?.x;
+  const xMin = remaining.guide[0]?.x ?? Math.min(histData[0]?.x, xMax - 86400000);
   return new Chart(ctx, {
     type: 'line',
     data: { datasets },
@@ -279,7 +292,7 @@ QB.weeklyBudgetChart = function (ctx, series, forecast, windowEndIso, provider =
       scales: {
         x: {
           type: 'linear',
-          min: histData.length > 0 ? histData[0].x : undefined,
+          min: xMin,
           max: xMax,
           grid: { color: 'rgba(255,255,255,0.03)' },
           // Genau ein Tick je Kalendertag (lokale Mitternacht) erzwingen, damit
@@ -318,7 +331,7 @@ QB.weeklyBudgetChart = function (ctx, series, forecast, windowEndIso, provider =
         tooltip: {
           callbacks: {
             title: (items) => new Date(items[0].parsed.x).toLocaleString('en-US', { weekday: 'short', hour: '2-digit', minute: '2-digit' }),
-            label: (item) => `${item.parsed.y.toFixed(1)} %`,
+            label: (item) => `${item.dataset.label} · ${item.parsed.y.toFixed(1)}%`,
           },
         },
       },

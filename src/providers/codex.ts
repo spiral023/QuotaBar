@@ -7,6 +7,7 @@ import { classifyFetchError } from "../usage/fetchErrorClassifier";
 import { codexResetInventory } from "./resetInventory";
 import { parseRetryAfterMs } from "./claude";
 import { errorSnapshot, UsageProvider, UsageSnapshot, UsageWindow } from "./types";
+import { codexExtras, quotaDate } from "./liveLimits";
 import type { ProviderSettingsLoader } from "./providerRegistry";
 
 const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
@@ -118,7 +119,7 @@ export function normalizeCodexUsageResponse(input: unknown, identity: { accountI
   const windows: UsageWindow[] = [];
   const primary = rateLimit ? asRecord(rateLimit.primary_window) : undefined;
   const secondary = rateLimit ? asRecord(rateLimit.secondary_window) : undefined;
-  const credits = asRecord(root.credits);
+  const extras = codexExtras(root);
 
   const rateLimitWindows = [primary, secondary]
     .map((window) => window ? toRateLimitWindow(window) : undefined)
@@ -130,16 +131,13 @@ export function normalizeCodexUsageResponse(input: unknown, identity: { accountI
         windowCompleteness(candidate) > windowCompleteness(best) ? candidate : best));
     }
   }
-  if (credits && numberFrom(credits.balance) !== undefined) {
-    windows.push({ name: "credits", label: "Credits", remainingPercent: undefined });
-  }
-
-  if (windows.length === 0) return { ...errorSnapshot("codex", "Codex usage response format is not supported", "error"), identity: identity.accountId || identity.email ? identity : undefined };
+  if (!windows.length && !extras.scopedLimits && !extras.amounts) return { ...errorSnapshot("codex", "Codex usage response format is not supported", "error"), identity: identity.accountId || identity.email ? identity : undefined };
 
   return {
     provider: "codex",
     status: "ok",
     planType: stringFrom(root.plan_type),
+    ...extras,
     identity: identity.accountId || identity.email ? { accountId: identity.accountId, email: identity.email } : undefined,
     windows,
     updatedAt: new Date().toISOString()
@@ -173,7 +171,7 @@ function toRateLimitWindow(window: Record<string, unknown>): UsageWindow | undef
   if (!name) return undefined;
 
   const used = numberFrom(window.used_percent) ?? numberFrom(window.usage_percent) ?? percentFromUtilization(window.utilization);
-  const reset = normalizeReset(window.reset_at ?? window.resetsAt);
+  const reset = quotaDate(window.reset_at ?? window.resetsAt);
   return {
     name,
     ...(typeof used === "number" ? { usedPercent: clampPercent(used) } : {}),
@@ -186,15 +184,6 @@ function windowCompleteness(window: UsageWindow): number {
   return (window.usedPercent !== undefined ? 4 : 0)
     + (window.resetsAt !== undefined ? 2 : 0)
     + (window.windowSeconds !== undefined ? 1 : 0);
-}
-
-function normalizeReset(value: unknown): string | undefined {
-  if (typeof value === "number") return new Date((value < 10_000_000_000 ? value * 1000 : value)).toISOString();
-  if (typeof value === "string" && value.trim()) {
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
-  }
-  return undefined;
 }
 
 function summarizeShape(value: unknown): unknown {

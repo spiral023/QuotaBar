@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
+import { liveView } from "../src/providers/liveLimits";
 
 type UsageWindow = {
   name: string;
@@ -48,12 +49,38 @@ function loadLiveHelpers(settings: { anonymizeAccounts?: boolean } = {}): {
     setInterval,
     clearInterval,
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "tabs", "live-details.js"), "utf8"), context);
   const script = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "tabs", "live.js"), "utf8");
   vm.runInContext(script, context);
   return (context.QB as any).__liveTest;
 }
 
 describe("live renderer helpers", () => {
+  it("shows a model-only reading, absolute zero balance, dates and source even without a weekly forecast", () => {
+    const when = "2026-07-14T10:00:00Z";
+    const html = loadLiveHelpers().renderStandard(liveView({
+      status: "ok", provider: "codex", updatedAt: when, windows: [],
+      scopedLimits: [{ id: "spark", label: "Spark", usedPercent: 99, windowSeconds: 18000, resetsAt: when }],
+      amounts: [{ kind: "balance", balance: 0, unit: "credits", expiresAt: when }],
+    }), "Codex", "", 1);
+    for (const value of ["Spark 99% used", "0.00 credits", "Expires Jul", "Resets Jul", "Codex CLI login", "Last success Jul"]) {
+      expect(html).toContain(value);
+    }
+    expect(html).not.toContain("No quota readings");
+  });
+
+  it("renders a stale rate limit with a retry time and does not invent a service outage", () => {
+    const html = loadLiveHelpers().renderStandard(liveView({
+      status: "stale", provider: "claude", updatedAt: new Date().toISOString(), windows: [],
+      measuredAt: "2026-03-08T14:00:00Z", retryAt: Date.now() + 300000,
+      amounts: [{ kind: "extra", used: 12.5, unit: "USD", limit: null }],
+    }), "Claude", "", 1);
+    expect(html).toContain("Rate limited · Retry after");
+    expect(html).toContain("12.50 USD used · No cap");
+    expect(html).not.toContain("Incident");
+    expect(html).toContain("Last success Mar");
+  });
+
   it("keeps the account out of markup until a user setting explicitly permits it", () => {
     const snapshot = { provider: "codex", status: "ok", windows: [], identity: { email: "fixture@example.invalid" } };
     for (const settings of [{}, { anonymizeAccounts: true }]) {

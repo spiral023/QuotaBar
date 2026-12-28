@@ -3,7 +3,139 @@
 Langfristiges Register für Performance-Analysen, Messwerte und offene Optimierungen.
 
 Erstanalyse: 2026-09-05
-Last updated: 2026-12-26
+Last updated: 2026-12-28
+
+## History insights and one-shot reports — 2026-12-28
+
+Windows x64, Node 22.24.0, local files, separate processes with file writes
+disabled by Node permissions. A full-range run processed about 454,000 stored
+records across 16 monthly files, with Europe/Vienna calendar boundaries.
+The table shows single runs. RSS is the peak for each Node process, including
+the runtime. It does not measure total desktop memory or idle retention.
+
+| Operation | Original time | Batched time | Original peak RSS | Batched peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Compare saved rates | 6.816 s | 6.678 s | 448 MiB | 203 MiB |
+| Daily JSON report | 7.377 s | 7.424 s | 445 MiB | 212 MiB |
+
+Result digests agreed after excluding the report generation timestamp.
+The change reduces retained events. These timings do not establish a speedup.
+
+- The CLI reuses the daily accumulator for daily, weekly and monthly reports.
+  Price details and these reports retain IDs to detect duplicates and sort
+  batches of up to 8,192 records. Keeping the last 4,096 handles small clock
+  inversions across batches. A run that sorted the entire history again at the
+  first inversion took 19.232 s for prices and 17.794 s for the daily report.
+  Late records outside the retained range still trigger a full canonical sort.
+  Project, session and hourly reports also retain the selected event range.
+- On-demand turn analysis runs in a separate cancellable worker. It builds a
+  session index without retaining the event history, reads one transcript at
+  a time and throttles progress messages. One restricted run scanned 257
+  matching transcripts against the full index in 29.874 s with 111 MiB peak
+  RSS. Only a single dated source directory was available to the process.
+  Remaining work includes measuring a full multi-root scan and long-idle
+  desktop memory after repeated large requests.
+
+## Live quota and idle polling — 2026-12-28
+
+Windows x64, Node 22.24.0, Electron 45.5.0. All measurements used synthetic
+data. The idle option is off by default. The following counts are per primary
+provider, with successful requests and no cooldown. The fake clock starts
+already idle and includes both the initial check and the tick at one hour.
+
+| Selected interval | Fixed checks | Idle checks | Longest idle interval | Maximum extra polling delay |
+| --- | ---: | ---: | ---: | ---: |
+| 30 s | 121 | 41 | 90 s | 60 s |
+| 60 s | 61 | 21 | 180 s | 120 s |
+| 120 s | 31 | 11 | 360 s | 240 s |
+| 300 s | 13 | 7 | 600 s | 300 s |
+
+The delay describes an unexpected threshold crossing just after a check.
+Actual notification delivery also depends on network latency, provider
+cooldowns and notification settings. The loop postpones at most two ticks
+and never extends an interval past ten minutes. With a two-minute interval,
+opening the UI or detecting agent activity at second 359 produced one
+immediate check and the next at second 479. Repeat wake events did not
+produce duplicate checks. See `tests/refreshLoop.test.ts`.
+
+Five separate Node processes per mode ran `tools/benchmark-polling.cjs`,
+alternating the order across pairs. Each measured 200 simulated idle hours
+after ten warmups with two in-memory primary providers at 120 s. Fixed polling
+made 12,400 calls versus 4,400 with the idle setting. Median process CPU
+time for the batch was 672 ms versus 469 ms. Median process peak RSS was
+83.32 MiB versus 63.42 MiB. The numbers include the test clock and event
+loop. They only describe the scheduler and synthetic quota handling.
+
+The weekly budget worker processed 100,000 usage events plus 40,320 quota
+samples for two providers over 28 days. Eleven timed runs after three
+warmups took 108.8–150.2 ms, median 120.7 ms. The current weekly series
+returned 1,873 measured points and 14 projection points per provider.
+The worker uses exact boundaries for resets and the last real measurement.
+In 21 paired runs after five warmups, grouping the same 100,000 events took
+a median 102.4 ms with date parsing for every row and 46.5 ms with ordered
+comparisons for canonical UTC timestamps and normalization of other formats.
+All 26 pairs returned identical groups and current-window totals.
+
+Repeated Live benchmarks on the same machine compared commit `bbc12cb` with
+the current tree including the earlier ingestion changes. Each started with
+100,000 synthetic events, 200 simulated active sessions and ten extra accounts.
+The initial alternating runs exposed a race between concurrent dashboard reads.
+The final three runs below include the fix and check all ten replies.
+Each request received all ten accounts. Ten initial provider requests were
+followed by no additional provider calls during the burst. The folded agent
+monitor produced no child nodes or additional partition reads.
+
+| Median per run | bbc12cb | Current |
+| --- | ---: | ---: |
+| Tray CPU, % of one logical core over 16 s | 3.71 | 3.16 |
+| Live CPU, same measure | 19.69 | 22.36 |
+| Tray working sets, MiB | 647 | 688 |
+| Live working sets, MiB | 450 | 471 |
+| Folded monitor refresh, median of 21 calls, ms | 23.8 | 21.4 |
+| Ten concurrent cached account reads, ms | 4.6 | 6.6 |
+| All-time daily history, ms | 1583 | 1149 |
+| Four-row anonymized project export, ms | 1117 | 874 |
+| Largest main timer gap during export, ms | 21 | 17 |
+
+The sum of working sets includes shared pages and a populated store. These
+are point samples. Memory and cached account read time
+were higher in these runs. CPU results varied with host load and startup.
+The comparison covers both phases and cannot isolate the cost of each feature.
+
+A 12-minute Electron run (`node tools/electron-soak.cjs 12 --live`) made
+72 navigation and resize cycles, visited the quota charts ten times and
+added eight synthetic events to an initial 100,000. After warmup, from the
+271 s sample to 721 s, the collected renderer heap went from 6.88 to
+7.51 MiB and the main heap from 44.43 to 43.06 MiB. The renderer kept six
+charts and 2,923–2,932 DOM nodes. The run passed both heap growth checks.
+This short run does not establish long-term memory behavior.
+
+Open measurements include a full workday with the tray hidden, battery
+consumption, provider network latency and notification delivery with real
+accounts. Idle polling, public service status and additional accounts remain
+independent opt-ins. The measurements do not use an authenticated session.
+
+## Compressed rollouts and history review — 2026-12-27
+
+Windows x64, Node 22.24.0. Four explicit read-only scans of a large profile
+with about 443,000 stored provider events, 6,200 source files and 3,182
+Zstandard rollouts took 359, 554, 615 and 687 seconds. All 3,182 compressed
+files decoded. The third process peaked at 1,832 MiB of working set. Concurrent
+test runs and growing logs varied between measurements. These are size and
+latency observations for a manual review, not a controlled speed comparison.
+
+- Run the review in a separate cancellable worker. Stream compressed frames
+  without temporary extraction, keep a bounded recent rollout cache for
+  parent checks and send progress plus aggregate results to the renderer.
+- Normal ingestion checks size and timestamps, indexes changed IDs once per
+  pass and skips unchanged pre-upgrade archives when both file timestamps
+  precede the protected boundary. Linked parents can still be read on demand.
+- Live cost windows use stored daily aggregates and exact partial-day events.
+  Recompute after the first import and subsequent changes without waiting
+  for another quota fetch. Never decompress the entire archive on each poll.
+- Remaining work includes measuring peak memory on larger stores and evaluating
+  a partitioned comparison if keeping the stored IDs in memory becomes costly.
+  The explicit review has no persistent audit cache.
 
 ## Dashboard and large local profiles — 2026-12-26
 

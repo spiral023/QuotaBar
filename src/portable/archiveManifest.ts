@@ -312,6 +312,8 @@ export function sanitizeImportedSettings(imported: unknown, _targetHome: string)
   return {
     // Never enable new account requests on a different machine through an import.
     additionalAccounts: false,
+    serviceStatusEnabled: false,
+    adaptivePolling: false,
     openRouterEnabled: false,
     deepSeekEnabled: false,
     budgetReservePercent: normalized.budgetReservePercent,

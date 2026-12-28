@@ -21,6 +21,7 @@ export class UsageStore {
           updatedAt: next.updatedAt,
           errorKind: next.errorKind,
           errorCode: next.errorCode,
+          retryAt: next.retryAt,
           errorMessage: next.errorMessage
         });
       } else {

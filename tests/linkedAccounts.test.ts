@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RateLimitError } from "../src/shared/errors";
 import { defaultSettings } from "../src/config/settings";
 import { sanitizeImportedSettings } from "../src/portable/archiveManifest";
-import { LinkedAccounts, balanceMetrics } from "../src/providers/linkedAccounts";
+import { LinkedAccounts, balanceMetrics, bindingFor, loginBinding } from "../src/providers/linkedAccounts";
 import { validIpcArguments } from "../src/shared/ipcContract";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), claude: vi.fn(), codex: vi.fn(), candidates: vi.fn() }));
@@ -58,6 +58,80 @@ describe("additional account readings", () => {
     expect(mocks.claude.mock.calls.length).toBe(1);
     const plain = await reader.read({ ...settings, anonymizeAccounts: false }, []);
     expect(plain[1].label).toContain("private@example.invalid");
+  });
+
+  it("separates users in the same workspace and refreshes only the pinned login", async () => {
+    const people = ["first", "second", "SECOND", "third"].map((user, i) => ({
+      credentials: { accountId: "team", email: user + "@example.invalid", accessToken: "fixture-" + i },
+    }));
+    mocks.candidates.mockResolvedValue(people);
+    mocks.codex.mockImplementation(async ({ accountId, email }) => ({
+      status: "ok", identity: { accountId, email }, windows: [{ name: "weekly", usedPercent: 18 }],
+    }));
+    const settings = { ...defaultSettings, additionalAccounts: true, anonymizeAccounts: true };
+    const key = loginBinding("codex", people[1].credentials)!;
+    const reader = new LinkedAccounts();
+    const pinned = await reader.read(settings, [], undefined, key);
+    expect(mocks.claude).not.toHaveBeenCalled();
+    expect(mocks.codex).toHaveBeenCalledTimes(1);
+    expect(pinned).toHaveLength(1);
+    expect(bindingFor(pinned[0])).toBe(key);
+    expect(JSON.stringify(pinned)).not.toContain(key);
+    expect(JSON.stringify(pinned)).not.toContain("@example.invalid");
+    mocks.claude.mockRejectedValue(new Error("offline"));
+    const full = (await reader.read(settings, [])).filter(row => row.provider === "codex");
+    expect(full).toHaveLength(2);
+    expect(bindingFor(full[0])).not.toBe(bindingFor(full[1]));
+    expect(mocks.codex).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a known pin and its cooldown when the very first reading is rate limited", async () => {
+    vi.useFakeTimers();
+    const people = ["first", "second"].map(accountId => ({
+      credentials: { accountId, accessToken: "fixture-" + accountId },
+    }));
+    mocks.candidates.mockResolvedValue(people);
+    mocks.codex.mockRejectedValueOnce(new RateLimitError(90000))
+      .mockResolvedValueOnce({ status: "ok", windows: [{ name: "weekly", usedPercent: 12 }] });
+    const settings = { ...defaultSettings, additionalAccounts: true };
+    const key = loginBinding("codex", people[1].credentials)!;
+    const reader = new LinkedAccounts();
+    const read = () => reader.read(settings, [], undefined, key);
+    const rows = await read();
+    expect(rows).toHaveLength(1);
+    expect(bindingFor(rows[0])).toBe(key);
+    expect(rows[0]).toMatchObject({ status: "limited", retryAt: Date.now() + 90000, metrics: [] });
+    expect(rows[0].measuredAt).toBeUndefined();
+    mocks.candidates.mockResolvedValueOnce([people[0]]);
+    expect(await read()).toEqual([]);
+    vi.advanceTimersByTime(89999);
+    const [restored] = await read();
+    expect(restored.status).toBe("limited");
+    expect(restored.id).not.toBe(rows[0].id);
+    expect(mocks.codex).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect((await read())[0].metrics).toEqual(["Week 12.0% used"]);
+  });
+
+  it("retires a removed pin during background reads while preserving other providers' cached readings", async () => {
+    const reader = new LinkedAccounts();
+    const settings = { ...defaultSettings, deepSeekEnabled: true, additionalAccounts: true };
+    vi.stubEnv("DEEPSEEK_API_KEY", "synthetic-first");
+    mocks.candidates.mockResolvedValue([]);
+    mocks.claude.mockResolvedValue({ status: "ok", windows: [{ name: "weekly", usedPercent: 13 }] });
+    mocks.fetch.mockResolvedValueOnce(Response.json({ balance_infos: [{ currency: "USD", total_balance: "8.00" }] }))
+      .mockResolvedValueOnce(Response.json({ balance_infos: [{ currency: "USD", total_balance: "4.00" }] }));
+    const [claude, first] = await reader.read(settings, []);
+    const read = () => reader.read(settings, [], undefined, bindingFor(first)!);
+    vi.stubEnv("DEEPSEEK_API_KEY", "synthetic-second");
+    expect(await read()).toEqual([]);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    vi.stubEnv("DEEPSEEK_API_KEY", "synthetic-first");
+    const [next] = await read();
+    expect(next.id).not.toBe(first.id);
+    expect(next.metrics.join(" ")).toContain("4.00");
+    expect((await reader.read(settings, []))[0].id).toBe(claude.id);
+    expect(mocks.claude).toHaveBeenCalledTimes(1);
   });
 
   it("does not list a single expired primary login as an additional account", async () => {

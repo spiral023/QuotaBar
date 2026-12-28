@@ -189,6 +189,7 @@ window.QB = window.QB || {};
       </div>
 
       <div class="qb-pair" data-pane="portable">
+        <section class="qb-panel sys-review" id="sys-review"></section>
         <section class="qb-panel sys-local">
           <div class="qb-row"><h2>Local data</h2><span class="muted">${fmtBytes(report.app.totals.totalBytes)}</span></div>
           <div class="sys-path-list">${local.map(item => pathRow(item, 'QuotaBar')).join('')}</div>
@@ -245,6 +246,7 @@ window.QB = window.QB || {};
       </dialog>
       <div id="sys-update-panel-container" data-pane="updates">${updatePanelHtml(_update, report.app?.variant)}</div>`;
     sections.bind(wrap, () => { wrap.scrollTop = 0; });
+    QB.mountUsageReview?.(wrap.querySelector('#sys-review'));
     QB.portalTip?.bindDataTips(wrap, '[data-tip]');
     bindEvents(wrap);
     if (preparing(report.app)) QB.schedulePortableDataRetry?.('system', refreshReadiness);

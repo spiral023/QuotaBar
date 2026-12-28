@@ -12,6 +12,7 @@ export function computeBackoffMs(
     : MIN_RETRY_MS;
   const base = Math.max(retryAfter, MIN_RETRY_MS);
   const exponent = Math.max(0, consecutive - 1);
-  const scaled = Math.min(MAX_RETRY_MS, base * 2 ** exponent);
+  // Cap our additional exponential delay, never shorten a provider's retry time.
+  const scaled = Math.max(base, Math.min(MAX_RETRY_MS, base * 2 ** exponent));
   return scaled + Math.floor(random() * JITTER_MAX_MS);
 }

@@ -58,7 +58,32 @@ export interface ResetInventory {
   expiries: string[];
 }
 
+export interface ScopedLimit {
+  id: string;
+  label: string;
+  windowSeconds: number;
+  usedPercent: number;
+  resetsAt?: string;
+}
+
+export interface LiveAmount {
+  kind: "balance" | "monthly" | "extra";
+  unit: string;
+  balance?: number;
+  used?: number;
+  /** null means the provider explicitly reports no cap. */
+  limit?: number | null;
+  available?: boolean;
+  unlimited?: boolean;
+  expiresAt?: string;
+  resetsAt?: string;
+}
+
 export interface UsageSnapshot {
+  /** Live only. Separate from the general quota, cost estimates and reset grants. */
+  scopedLimits?: ScopedLimit[];
+  amounts?: LiveAmount[];
+  retryAt?: number;
   resetInventory?: ResetInventory;
   dailyBaseline?: { at: string; usedPercent: number };
   provider: string;

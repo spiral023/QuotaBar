@@ -48,10 +48,12 @@ interface PartitionCacheEntry {
 export interface IngestJournalWrite {
   delta: unknown;
   startWith?: PortableIngestJournalBase;
+  protectedThrough?: PortableIngestState["protectedThrough"];
 }
 
 interface IngestStateWrite {
   snapshot?: string;
+  protectedThrough?: PortableIngestState["protectedThrough"];
   journal?: { contents: string; flag: "a" | "w" };
 }
 
@@ -389,6 +391,7 @@ export class PortableUsageStore {
       throw new Error("Invalid portable ingest state");
     }
     return this.exclusive(() => this.reconcileUnlocked(events, {
+      protectedThrough: sanitized.protectedThrough,
       snapshot: `${JSON.stringify(sanitized, null, 2)}\n`,
     }));
   }
@@ -406,6 +409,7 @@ export class PortableUsageStore {
       throw new Error("Invalid portable ingest state");
     }
     return this.exclusive(() => this.reconcileUnlocked(events, {
+      protectedThrough: write.protectedThrough,
       journal: { contents, flag: write.startWith ? "w" : "a" },
     }));
   }
@@ -445,6 +449,14 @@ export class PortableUsageStore {
     let existing = 0;
     for (const item of incomingById.values()) {
       const stored = storedById.get(item.id);
+      // Compaction IDs survive a replay with a newer timestamp. Check the
+      // committed event too, while the partition lock is held.
+      const boundary = ingestState.protectedThrough;
+      if (stored && boundary && boundary[stored.provider] !== -1
+        && Date.parse(stored.occurredAt) <= boundary[stored.provider]) {
+        existing++;
+        continue;
+      }
       if (!stored) {
         inserted += 1;
       } else if (equalPortableEvents(stored, item)) {

@@ -12,6 +12,28 @@ function snap(provider: string): UsageSnapshot {
 }
 
 describe("UsageStore", () => {
+  it("preserves live detail only for the same stale reading and clears the retry on recovery", () => {
+    const reading: UsageSnapshot = {
+      ...snap("codex"), status: "ok", identity: { accountId: "team", email: "one@example.invalid" },
+      amounts: [{ kind: "balance", balance: 42.5, unit: "credits" }],
+      scopedLimits: [{ id: "spark", label: "Spark", usedPercent: 99, windowSeconds: 18000 }],
+    };
+    const retryAt = Date.parse("2026-05-26T10:20:00.000Z");
+    const failed: UsageSnapshot = { ...snap("codex"), status: "error", windows: [], retryAt, updatedAt: "2026-05-26T10:01:00Z" };
+    const store = new UsageStore([reading]);
+    store.update([failed]);
+    expect(store.get("codex")).toMatchObject({ status: "stale", measuredAt: reading.updatedAt, retryAt,
+      amounts: reading.amounts, scopedLimits: reading.scopedLimits });
+    store.update([{ ...reading, updatedAt: "2026-05-26T10:21:00Z", amounts: undefined, scopedLimits: undefined }]);
+    expect(store.get("codex")?.retryAt).toBeUndefined();
+    expect(store.get("codex")?.amounts).toBeUndefined();
+    expect(store.get("codex")?.scopedLimits).toBeUndefined();
+    store.update([reading]);
+    store.update([{ ...failed, identity: { accountId: "team", email: "two@example.invalid" } }]);
+    expect(store.get("codex")?.status).toBe("error");
+    expect(store.get("codex")?.amounts).toBeUndefined();
+    expect(store.get("codex")?.scopedLimits).toBeUndefined();
+  });
   it("keeps the original reading across retries until recovery", () => {
     const reading = { ...snap("codex"), status: "ok" as const };
     const store = new UsageStore([reading]);

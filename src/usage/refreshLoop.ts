@@ -18,6 +18,9 @@ export type RefreshListener = (snapshots: UsageSnapshot[]) => void;
 export class RefreshLoop {
   private readonly lifetime = new AbortController();
   private timer: NodeJS.Timeout | null = null;
+  private idle?: () => boolean;
+  private deferredTicks = 0;
+  private lastAgentActivity = -Infinity;
   private inFlight: Promise<UsageSnapshot[]> | null = null;
   private readonly listeners = new Set<RefreshListener>();
   private readonly backoff = new Map<string, number>(); // provider.id → expiry timestamp (ms)
@@ -37,7 +40,7 @@ export class RefreshLoop {
   constructor(
     private readonly providers: UsageProvider[],
     private readonly store: UsageStore,
-    private readonly intervalSeconds: number,
+    private intervalSeconds: number,
     private readonly timeoutMs: number,
     private readonly pricingEngine?: PricingEngine,
     private readonly recorder?: DebugRecorder,
@@ -50,9 +53,59 @@ export class RefreshLoop {
     return () => this.listeners.delete(listener);
   }
 
+  /** Keep a single timer at the selected cadence. Returning from idle can
+   * therefore restore normal polling by the very next scheduled tick. */
+  configurePolling(seconds: number, idle?: () => boolean): void {
+    const changed = seconds !== this.intervalSeconds;
+    this.intervalSeconds = seconds;
+    this.idle = idle;
+    this.deferredTicks = 0;
+    if (this.timer && changed) {
+      clearInterval(this.timer);
+      this.schedule();
+    }
+  }
+
+  noteAgentActivity(): void {
+    this.lastAgentActivity = Date.now();
+    this.catchUpAfterIdle();
+  }
+
+  /** Resume only a postponed check. Start a new cadence to avoid a second
+   * provider request if the next scheduled tick is just about to fire. */
+  catchUpAfterIdle(): void {
+    if (!this.timer || !this.deferredTicks) return;
+    clearInterval(this.timer);
+    this.schedule();
+    void this.refreshNow("interval").catch(() => log.warn("Could not resume a deferred quota check"));
+  }
+
+  private canWait(): boolean {
+    if (!this.idle || this.deferredTicks >= 2 || Date.now() - this.lastAgentActivity < 600_000) return false;
+    // Keep the idle interval within the ten-minute freshness threshold.
+    if ((this.deferredTicks + 2) * this.intervalSeconds > 600) return false;
+    try { if (!this.idle()) return false; } catch { return false; }
+    const horizon = Date.now() + Math.min(3 * this.intervalSeconds, 600) * 1000;
+    return this.providers.every(provider => {
+      const snap = this.store.get(provider.id);
+      if (!snap || snap.status === "error" || snap.status === "stale") return false;
+      return [...snap.windows, ...snap.scopedLimits ?? []].every(w => {
+        const reset = Date.parse(w.resetsAt ?? "");
+        return (w.usedPercent ?? 0) < 80 && (!Number.isFinite(reset) || reset > horizon);
+      });
+    });
+  }
+
+  private schedule(): void {
+    this.timer = setInterval(() => {
+      if (this.canWait()) this.deferredTicks++;
+      else void this.refreshNow("interval");
+    }, this.intervalSeconds * 1000);
+  }
+
   start(): void {
     if (this.timer || this.lifetime.signal.aborted) return;
-    this.timer = setInterval(() => void this.refreshNow("interval"), this.intervalSeconds * 1000);
+    this.schedule();
     void this.refreshNow("interval");
   }
 
@@ -68,7 +121,7 @@ export class RefreshLoop {
     this.listeners.clear();
   }
 
-  async recomputeCost(): Promise<void> {
+  async recomputeCost(notify = true): Promise<void> {
     if (!this.pricingEngine || this.lifetime.signal.aborted) return;
     const snapshots = this.store.getAll();
     for (const snapshot of snapshots) {
@@ -85,10 +138,12 @@ export class RefreshLoop {
         this.lastCostWindow = win;
       }
     }
-    for (const listener of this.listeners) listener(this.store.getAll());
+    // Publishing imported prices is not a new provider snapshot.
+    if (notify) for (const listener of this.listeners) listener(this.store.getAll());
   }
 
   refreshNow(trigger: RefreshTrigger = "interval"): Promise<UsageSnapshot[]> {
+    this.deferredTicks = 0;
     if (this.lifetime.signal.aborted) return Promise.resolve(this.store.getAll());
     // Publish the shared promise before any provider or listener can re-enter.
     this.inFlight ??= Promise.resolve().then(async () => {
@@ -225,7 +280,7 @@ export class RefreshLoop {
         const message = `${provider.id} rate-limited (#${consecutive}), backing off for ${Math.round(backoffMs / 1000)}s [${ctx}]`;
         if (consecutive === 1) log.warn(message);
         else log.debug(message);
-        return errorSnapshot(provider.id, toErrorMessage(error), "error");
+        return { ...errorSnapshot(provider.id, toErrorMessage(error), "error"), retryAt: this.backoff.get(provider.id) };
       }
       const cls = classifyFetchError(error);
       this.markOffline(provider.id, cls);

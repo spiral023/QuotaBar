@@ -39,6 +39,20 @@
 .sys-local summary { margin: 12px 0; cursor: pointer; color: var(--t200); }
 .sys-local p { margin-top: 12px; }
 .sys-portable { position: sticky; top: 0; }
+.sys-review { grid-column: 1 / -1; min-width: 0; }
+.sys-review .qb-row { flex-wrap: wrap; gap: 12px; }
+.sys-review .qb-row > div { flex: 1 1 280px; }
+.sys-review p { margin: 4px 0 0; line-height: 1.5; }
+.sys-review details { padding-top: 12px; }
+.sys-review summary { cursor: pointer; font-weight: 600; }
+.sys-review-months { overflow-x: auto; }
+.sys-review-months table { min-width: 450px; }
+#sys-review-progress:not(:empty) { margin-top: 12px; color: var(--t300); }
+.sys-review-table { width: 100%; margin: 12px 0; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.sys-review-table :is(td, th) { text-align: right; padding: 7px 4px; border-bottom: 1px solid var(--border); }
+.sys-review-table th:first-child { text-align: left; }
+.sys-review-table tbody th { color: var(--t300); font-weight: 400; }
+.sys-review-table td { min-width: 72px; }
 .sys-portable .qb-row { flex-wrap: wrap; }
 .sys-portable .qb-notice { margin-top: 18px; }
 .sys-transfer-actions { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; margin-block: 16px; }

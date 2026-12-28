@@ -40,7 +40,11 @@
       : metrics;
     const action = row.id && row.status !== 'missing'
       ? `<button class="qb-link" data-refresh-account="${QB.esc(row.id)}" aria-label="Refresh ${QB.esc(row.label)}" ${waiting ? 'disabled' : ''} aria-busy="${busy}">${busy ? 'Checking…' : 'Refresh'}</button>` : '';
-    return `<div class="linked-row"><strong>${QB.esc(row.label)}</strong>
+    const alias = QB.settings?.anonymizeAccounts === false && row.liveAccount?.alias;
+    const label = alias ? row.label.split(' · ')[0] + ' · ' + alias : row.label;
+    const source = ['codex', 'claude'].includes(row.provider) ? 'Additional CLI' : 'API key';
+    const editor = QB.accountEditor?.accountButton(row.liveAccount, label, source, 'qb-link', row.label);
+    return `<div class="linked-row"><strong>${editor || QB.esc(label)}</strong>
       <span class="linked-metrics ${row.status === 'ok' ? 'linked-ok' : 'muted'}">${QB.esc(metrics)}</span>
       <span class="linked-compact">${QB.esc(compact)}</span>
       ${action}<small class="${stale ? 'b-warn' : 'muted'}">${QB.esc(note)}</small></div>`;
@@ -59,9 +63,10 @@
     const list = document.getElementById('linked-readings');
     const s = QB.settings;
     const enabled = s?.additionalAccounts || s?.openRouterEnabled || s?.deepSeekEnabled;
-    const scope = [s?.additionalAccounts, s?.openRouterEnabled, s?.deepSeekEnabled].join(',');
+    const scope = [s?.additionalAccounts, s?.openRouterEnabled, s?.deepSeekEnabled, s?.anonymizeAccounts].join(',');
     if (scope !== accountScope) {
       accountScope = scope;
+      list.textContent = '';
       QB.setAccountWarning?.(enabled ? null : '');
     }
     panel.hidden = !enabled || !QB.liveLayout.shown('accounts');

@@ -1,11 +1,11 @@
 import {
-  calculateCostBreakdown,
   scaleBreakdownTo,
   sumBreakdown,
   type CostBreakdown,
 } from "../pricing/cost-calculator";
 import type { CodexTier } from "../pricing/codex-log-reader";
-import { codexBreakdown, codexPricingModel, storedCodexTier } from "../pricing/codex-pricing";
+import { codexPricingModel, storedCodexTier } from "../pricing/codex-pricing";
+import { costForUsage } from "../pricing/portableCost";
 import type { VersionedModelPricing } from "../pricing/historical-pricing-resolver";
 import type { PortableUsageEvent } from "./types";
 
@@ -85,25 +85,22 @@ export async function enrichPortableEventCosts(
       const speed = event.provider === "codex"
         ? storedCodexTier(event.pricingVersion) ?? codexSpeed
         : recorded ?? "standard";
-      const calculated = event.provider === "codex"
-        ? codexBreakdown(event, price.pricing, speed)
-        : calculateCostBreakdown({
-            speed: recorded,
-            input_tokens: event.inputTokens,
-            output_tokens: event.outputTokens,
-            cache_creation_input_tokens: event.cacheCreationTokens,
-            cache_read_input_tokens: event.cacheReadTokens,
-          }, price.pricing);
+      const calculated = costForUsage(event, price.pricing, speed);
       if (!calculated) continue;
       const components = event.costUSD === undefined
         ? calculated
         : authoritativeComponents(calculated, event.costUSD);
+      const via = event.provider === "codex" ? /^pending(;via=(?:profile|config));/.exec(event.pricingVersion ?? "")?.[1] ?? "" : "";
       result[index] = {
         ...event,
         costUSD: event.costUSD ?? sumBreakdown(components),
+        ...(event.costUSD === undefined && price.origin ? {
+          priceOrigin: model !== event.model || event.modelOrigin === "assumed" ? "estimated" as const : price.origin,
+        } : {}),
+        ...(!event.tierOrigin && !storedCodexTier(event.pricingVersion) ? { tierOrigin: "default" as const } : {}),
         ...components,
         pricingVersion: event.provider === "codex" || recorded
-          ? `${price.pricingVersion};speed=${speed}`
+          ? `${price.pricingVersion}${via};speed=${speed}`
           : price.pricingVersion,
       };
     }

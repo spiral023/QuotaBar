@@ -33,6 +33,148 @@ function makeProvider(id: string, fetchFn: () => Promise<UsageSnapshot>): UsageP
 }
 
 describe("RefreshLoop lifecycle", () => {
+  it("uses the chosen cadence while active, respects a new interval and never adds a second timer", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(async () => okSnap("codex"));
+    const loop = new RefreshLoop([makeProvider("codex", fetch)], new UsageStore(), 60, 10_000);
+    try {
+      loop.configurePolling(60, () => false);
+      loop.start();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      loop.configurePolling(30, () => false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetch).toHaveBeenCalledTimes(5);
+      loop.configurePolling(30);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(fetch).toHaveBeenCalledTimes(6);
+      loop.shutdown();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { loop.shutdown(); vi.useRealTimers(); }
+  });
+
+  it.each([30, 60, 120, 300])("counts polls and worst-case idle alert delay over an hour at %is", async seconds => {
+    vi.useFakeTimers();
+    const compare = async (adaptive: boolean) => {
+      const start = Date.now();
+      const calls: number[] = [];
+      const fetch = async () => {
+        calls.push(Date.now() - start);
+        return okSnap("codex");
+      };
+      const loop = new RefreshLoop([makeProvider("codex", fetch)], new UsageStore(), seconds, 10_000);
+      if (adaptive) loop.configurePolling(seconds, () => true);
+      loop.start();
+      await vi.advanceTimersByTimeAsync(3600000);
+      loop.shutdown();
+      return calls;
+    };
+    try {
+      const fixed = await compare(false);
+      const adaptive = await compare(true);
+      expect(fixed).toHaveLength(1 + 3600 / seconds);
+      const expected = seconds === 300 ? 600 : seconds * 3;
+      expect(adaptive).toHaveLength(1 + 3600 / expected);
+      expect(fixed[1]).toBe(seconds * 1000);
+      expect(adaptive[1]).toBe(expected * 1000);
+      expect(adaptive[1] - fixed[1]).toBe((expected - seconds) * 1000);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["visible", "activity"])("catches up a delayed reading once on %s and restarts the normal timer", async wake => {
+    vi.useFakeTimers();
+    let idle = true;
+    const fetch = vi.fn(async () => okSnap("codex"));
+    const store = new UsageStore();
+    const loop = new RefreshLoop([makeProvider("codex", fetch)], store, 120, 10_000);
+    try {
+      loop.configurePolling(120, () => idle);
+      loop.start();
+      await vi.advanceTimersByTimeAsync(60000);
+      loop.catchUpAfterIdle();
+      await vi.advanceTimersByTimeAsync(299000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(Date.now() - Date.parse(store.get("codex")!.updatedAt)).toBe(359000);
+      if (wake === "activity") loop.noteAgentActivity();
+      else { idle = false; loop.catchUpAfterIdle(); }
+      loop.catchUpAfterIdle();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(Date.now() - Date.parse(store.get("codex")!.updatedAt)).toBeLessThanOrEqual(1);
+      await vi.advanceTimersByTimeAsync(119998);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      loop.stop();
+      loop.catchUpAfterIdle();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { loop.shutdown(); vi.useRealTimers(); }
+  });
+
+  it("never stretches a long custom interval beyond the ten-minute freshness threshold", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(async () => okSnap("codex"));
+    const loop = new RefreshLoop([makeProvider("codex", fetch)], new UsageStore(), 450, 10_000);
+    try {
+      loop.configurePolling(450, () => true);
+      loop.start();
+      await vi.advanceTimersByTimeAsync(900000);
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally { loop.shutdown(); vi.useRealTimers(); }
+  });
+
+  it("keeps polling for new agent activity, retry windows, alerts and imminent resets even when idle", async () => {
+    vi.useFakeTimers();
+    let idle = true;
+    const fetch = vi.fn(async () => okSnap("codex"));
+    const store = new UsageStore();
+    const loop = new RefreshLoop([makeProvider("codex", fetch)], store, 60, 10_000);
+    try {
+      loop.configurePolling(60, () => idle);
+      loop.start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await loop.refreshNow("manual");
+      expect(fetch).toHaveBeenCalledTimes(2);
+      idle = false;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      idle = true;
+      loop.noteAgentActivity();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetch).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(600_000);
+      for (const change of [
+        { windows: [{ name: "weekly" as const, usedPercent: 81 }] },
+        { scopedLimits: [{ id: "spark", label: "Spark", usedPercent: 99, windowSeconds: 18000 }] },
+        { windows: [{ name: "weekly" as const, usedPercent: 5, resetsAt: new Date(Date.now() + 180000).toISOString() }] },
+        { status: "stale" as const, retryAt: Date.now() + 30_000 },
+      ]) {
+        await loop.refreshNow("manual");
+        store.update([{ ...okSnap("codex"), ...change }]);
+        const count = fetch.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(fetch).toHaveBeenCalledTimes(count + 1);
+      }
+    } finally { loop.shutdown(); vi.useRealTimers(); }
+  });
+
+  it("does not bypass provider cooldown when the user returns or refreshes manually", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(async () => okSnap("codex")).mockRejectedValueOnce(new RateLimitError(150000));
+    const loop = new RefreshLoop([makeProvider("codex", fetch)], new UsageStore(), 30, 10_000);
+    try {
+      loop.configurePolling(30, () => true);
+      loop.start();
+      await vi.advanceTimersByTimeAsync(60000);
+      loop.noteAgentActivity();
+      await loop.refreshNow("dashboard");
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally { loop.shutdown(); vi.useRealTimers(); }
+  });
+
   it("aborts pending providers on shutdown and never publishes their late results", async () => {
     vi.useFakeTimers();
     let release!: (snapshot: UsageSnapshot) => void;
@@ -61,6 +203,21 @@ describe("RefreshLoop lifecycle", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("updates the stored cost display without recording another provider refresh", async () => {
+    const store = new UsageStore([okSnap("claude")]);
+    const pricing = new PricingEngine(defaultSettings);
+    vi.spyOn(pricing, "calculateFactor").mockResolvedValue({
+      apiCostUSD: 42, subscriptionCostUSD: 20, factor: 2.1, isEstimate: false, label: "2.1x",
+    });
+    const loop = new RefreshLoop([], store, 60, 10_000, pricing);
+    const publish = vi.fn();
+    loop.onRefresh(publish);
+    await loop.recomputeCost(false);
+    expect(store.get("claude")?.costFactor?.apiCostUSD).toBe(42);
+    expect(publish).not.toHaveBeenCalled();
+    loop.shutdown();
   });
 
   it("does not mutate cached cost or notify listeners when repricing finishes during shutdown", async () => {

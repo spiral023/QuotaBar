@@ -9,7 +9,7 @@ import {
 import {
   listCodexSourceFilesStrict,
   preferActiveCodexSessions,
-  readCodexTokensFromFilesStrict,
+  createCodexScan,
   type CodexSourceFileRef,
   type CodexTokenEvent,
 } from "../pricing/codex-log-reader";
@@ -21,6 +21,7 @@ import {
 } from "../pricing/jsonl-reader";
 import { fromClaudeEntries, fromCodexEvents } from "./eventAdapters";
 import { ClaudeClaims } from "./claudeClaims";
+import { CodexClaims } from "./codexClaims";
 import { PORTABLE_COST_ENRICHMENT_VERSION } from "./costEnrichment";
 import {
   applyPortableIngestJournal,
@@ -61,6 +62,8 @@ export interface PortableSourceFingerprint {
 
 export interface IngestPortableUsageOptions {
   store?: IngestionStore;
+  /** Capture the pre-upgrade boundary once. Backfills require a separate, explicit decision. */
+  protectExistingHistory?: boolean;
   /** Must resolve exactly to the supplied store's canonical ingest-state.json path. */
   statePath?: string;
   claudeProjectsDirs?: string | string[];
@@ -212,8 +215,6 @@ async function ingestExclusive(
   store: IngestionStore,
   statePath: string,
 ): Promise<IngestPortableUsageResult> {
-  const readClaude = options.readClaude ?? readClaudeUsageEntriesFromFilesStrict;
-  const readCodex = options.readCodex ?? readCodexTokensFromFilesStrict;
   const statSource = options.statSource ?? statSourceStrict;
   const errors: IngestError[] = [];
   try {
@@ -223,6 +224,21 @@ async function ingestExclusive(
   }
   const loaded = await readStateCached(statePath);
   const previousState = loaded.state;
+  let protectedThrough = previousState.protectedThrough;
+  let initial: PortableUsageEvent[] | undefined;
+  // Advance an older installation's boundary exactly once. Re-reading a growing transcript
+  // must not add identities, rates or revised counters to rows that already existed.
+  const establishBoundary = options.protectExistingHistory && !previousState.evidenceBoundary;
+  if (establishBoundary) {
+    if (!store.read) throw new Error("History boundary unavailable");
+    initial = await store.read();
+    protectedThrough = protectedThrough ? { ...protectedThrough } : { claude: -1, codex: -1 };
+    for (const event of initial) {
+      protectedThrough[event.provider] = Math.max(protectedThrough[event.provider], Date.parse(event.occurredAt));
+    }
+  }
+  const eligible = (provider: PortableProvider, timestamp: string) =>
+    !protectedThrough || protectedThrough[provider] === -1 || Date.parse(timestamp) > protectedThrough[provider];
   const passStartedAt = (options.now ?? Date.now)();
   const costRetryIntervalMs = options.costRetryIntervalMs ?? COST_RETRY_INTERVAL_MS;
   const retryDue = (attemptedAt: number): boolean => passStartedAt - attemptedAt >= costRetryIntervalMs;
@@ -240,8 +256,16 @@ async function ingestExclusive(
   // Source records are only ever replaced, never mutated, so cached records can
   // be shared and a changed record is recognizable by identity.
   const nextSources: PortableIngestState["sources"] = { ...previousState.sources };
+  const legacyKeys = Object.keys(nextSources).filter(key => !isCurrentIngestSourceState(nextSources[key]));
   const discovery = await collectKnownSources(options, errors);
   const knownSources = discovery.sources;
+  const codexClaims = new CodexClaims(previousState);
+  const scanCodex = createCodexScan(knownSources.filter(source => source.provider === "codex").map(source => source.ref),
+    codexClaims.hooks());
+  const readClaude = async (refs: SourceFileRef[]) => (await (options.readClaude ?? readClaudeUsageEntriesFromFilesStrict)(refs))
+    .filter(entry => eligible("claude", entry.timestamp));
+  const readCodex = async (refs: CodexSourceFileRef[]) => (await (options.readCodex ? options.readCodex(refs) : scanCodex(refs[0])))
+    .filter(entry => eligible("codex", entry.timestamp));
   const sourceByKey = new Map(knownSources.map((source) => [source.key, source]));
   const currentKeys = new Set(sourceByKey.keys());
   const unavailableKeys = new Set<string>();
@@ -259,8 +283,9 @@ async function ingestExclusive(
     repairAttempted = true;
     let stored: PortableUsageEvent[];
     try {
-      stored = await store.read();
-      const candidates = stored.filter((event) => event.source !== "legacy-reconciliation" && !hasCompleteCost(event));
+      stored = initial ?? await store.read();
+      const candidates = stored.filter((event) => event.source !== "legacy-reconciliation" && !hasCompleteCost(event)
+        && eligible(event.provider, event.occurredAt));
       repairedEvents = candidates.length > 0 ? await enrichCosts(candidates.map(clonePortableEvent)) : [];
       if (!preservesCostOnlyChanges(candidates, repairedEvents)) throw new Error("invalid cost enrichment");
       repairedCostsComplete = repairedEvents.every(hasCompleteCost);
@@ -269,7 +294,8 @@ async function ingestExclusive(
     }
   }
 
-  let activityChanged = loaded.rewriteRequired;
+  initial = undefined;
+  let activityChanged = loaded.rewriteRequired || !!establishBoundary;
   for (const [key, source] of Object.entries(nextSources)) {
     if (!isCurrentIngestSourceState(source) || currentKeys.has(sourceKey(source.provider, source.path))) continue;
     if (source.active !== false && isUnderFailedRoot(source, discovery.failedRoots)) {
@@ -282,10 +308,12 @@ async function ingestExclusive(
 
   const fingerprints = new Map<string, Omit<PortableSourceFingerprint, "isFile">>();
   const previousByKey = new Map<string, CurrentIngestSourceState>();
-  const changedKeys: string[] = [];
+  const changedKeys = new Set<string>();
   let changed = 0;
   for (const source of knownSources) {
-    const previous = findPreviousSource(nextSources, source);
+    // Both the snapshot and journal validators enforce canonical keys.
+    const record = nextSources[source.key];
+    const previous = isCurrentIngestSourceState(record) ? record : undefined;
     if (previous) previousByKey.set(source.key, previous);
     let fingerprint: PortableSourceFingerprint;
     try {
@@ -301,13 +329,19 @@ async function ingestExclusive(
     }
     const value = { size: fingerprint.size, mtimeNs: fingerprint.mtimeNs, ctimeNs: fingerprint.ctimeNs };
     fingerprints.set(source.key, value);
+    // Unchanged pre-upgrade archives belong to the explicit review. They
+    // remain discoverable as parents and become eligible after a file change.
+    if (!previous && protectedThrough && protectedThrough.codex > 0
+      && source.provider === "codex" && source.path.endsWith(".jsonl.zst")
+      && BigInt(value.mtimeNs) < BigInt(protectedThrough.codex) * 1_000_000n
+      && BigInt(value.ctimeNs) < BigInt(protectedThrough.codex) * 1_000_000n) continue;
     if (!previous || !previous.active || previous.pendingPricing || !sameFingerprint(previous, value)) {
       // Already read at exactly this fingerprint and its events reconciled; only
       // the missing price kept it out of the state, so reading it again is moot.
       const pending = retryMemo?.unresolved.get(source.key);
       if (pending && pending.fingerprint === fingerprintKey(value) && !retryDue(pending.attemptedAt)) continue;
       changed += 1;
-      changedKeys.push(source.key);
+      changedKeys.add(source.key);
     }
   }
 
@@ -318,18 +352,19 @@ async function ingestExclusive(
     await readSource(sourceByKey.get(key) as KnownSource, readClaude, readCodex, options.enrichCosts, batches, failedKeys, errors, claudeClaims);
   }
 
-  const collisionOwners = new Set<string>();
+  const collisionOwners = new Set(codexClaims.childrenToRecheck().filter(key => fingerprints.has(key)));
   const activeOwners = new Map<string, CurrentIngestSourceState>();
   for (const [key, source] of Object.entries(nextSources)) {
     if (isCurrentIngestSourceState(source) && source.active) activeOwners.set(key, source);
   }
+  const changedIds = new Set<string>();
   for (const [changedKey, events] of batches) {
-    const ids = new Set([
-      ...events.map(({ id }) => id),
-      ...(previousByKey.get(changedKey)?.eventIds ?? []),
-    ]);
+    for (const event of events) changedIds.add(event.id);
+    for (const id of previousByKey.get(changedKey)?.eventIds ?? []) changedIds.add(id);
+  }
+  if (changedIds.size) {
     for (const [ownerKey, owner] of activeOwners) {
-      if (owner.eventIds.some((id) => ids.has(id))) collisionOwners.add(ownerKey);
+      if (!batches.has(ownerKey) && owner.eventIds.some(id => changedIds.has(id))) collisionOwners.add(ownerKey);
     }
   }
   for (const ownerKey of [...collisionOwners].sort(compareText)) {
@@ -338,10 +373,13 @@ async function ingestExclusive(
     }
   }
   claudeClaims.resolve(previousState);
+  codexClaims.resolve(batches);
+  const included = (event: PortableUsageEvent) => event.provider === "claude"
+    ? claudeClaims.includes(event) : codexClaims.includes(event);
   const unresolvedCostKeys = new Set<string>();
   if (enrichCosts) {
     for (const [sourceKey, events] of batches) {
-      if (events.some((event) => claudeClaims.includes(event) && !hasCompleteCost(event))) unresolvedCostKeys.add(sourceKey);
+      if (events.some((event) => included(event) && !hasCompleteCost(event))) unresolvedCostKeys.add(sourceKey);
     }
   }
 
@@ -364,8 +402,8 @@ async function ingestExclusive(
   for (const source of knownSources) {
     const events = batches.get(source.key);
     if (!events) continue;
-    incoming.push(...events.filter(event => !protectedIds.has(event.id) && claudeClaims.includes(event)));
-    const wasChanged = changedKeys.includes(source.key);
+    incoming.push(...events.filter(event => !protectedIds.has(event.id) && included(event)));
+    const wasChanged = changedKeys.has(source.key);
     const intersectsProtected = events.some(({ id }) => protectedIds.has(id));
     if (wasChanged && !intersectsProtected) successfulChanged += 1;
     const sourceFingerprint = fingerprints.get(source.key);
@@ -381,14 +419,15 @@ async function ingestExclusive(
     if (!intersectsProtected && (!pending || claims.claudeClaims)) {
       const fingerprint = fingerprints.get(source.key);
       if (fingerprint) {
-        removeLegacySource(nextSources, source);
+        removeLegacySource(nextSources, source, legacyKeys);
         nextSources[source.key] = {
           provider: source.provider,
           path: source.path,
           ...fingerprint,
           processedAt: new Date().toISOString(),
-          eventIds: [...new Set(events.filter(event => claudeClaims.includes(event)).map(({ id }) => id))].sort(),
+          eventIds: [...new Set(events.filter(included).map(({ id }) => id))].sort(),
           ...claims,
+          ...codexClaims.state(source.key),
           ...(pending ? { pendingPricing: true } : {}),
           active: true,
         };
@@ -422,6 +461,8 @@ async function ingestExclusive(
     : previousState.costEnrichmentVersion;
   const nextState: PortableIngestState = {
     schemaVersion: PORTABLE_STORE_VERSION,
+    ...(protectedThrough ? { protectedThrough } : {}),
+    ...(establishBoundary || previousState.evidenceBoundary ? { evidenceBoundary: true as const } : {}),
     ...(nextCostEnrichmentVersion !== undefined
       ? { costEnrichmentVersion: nextCostEnrichmentVersion }
       : {}),
@@ -521,6 +562,8 @@ const COST_ENRICHMENT_FIELDS = new Set([
   "cacheCreationCostUSD",
   "cacheReadCostUSD",
   "pricingVersion",
+  "priceOrigin",
+  "tierOrigin",
 ]);
 
 function preservesCostOnlyChanges(
@@ -709,7 +752,8 @@ function planJournalWrite(
   const previousState = loaded.state;
   if (!store.reconcileWithIngestJournal || !journal || loaded.rewriteRequired) return undefined;
   if (journal.snapshotBytes < limits.minSnapshotBytes) return undefined;
-  if (nextState.costEnrichmentVersion !== previousState.costEnrichmentVersion) return undefined;
+  if (nextState.costEnrichmentVersion !== previousState.costEnrichmentVersion
+    || nextState.protectedThrough !== previousState.protectedThrough) return undefined;
   const delta: PortableIngestStateDelta = {};
   for (const [key, record] of Object.entries(nextState.sources)) {
     if (previousState.sources[key] === record) continue;
@@ -723,7 +767,11 @@ function planJournalWrite(
   const entryBytes = Buffer.byteLength(serializePortableIngestJournalEntry(delta), "utf8");
   const existingBytes = journal.usable ? journal.bytes : 0;
   if (existingBytes + entryBytes > journal.snapshotBytes * limits.maxSnapshotShare) return undefined;
-  return journal.usable ? { delta } : { delta, startWith: journal.base };
+  return {
+    delta,
+    ...(!journal.usable ? { startWith: journal.base } : {}),
+    ...(nextState.protectedThrough ? { protectedThrough: nextState.protectedThrough } : {}),
+  };
 }
 
 async function readStateRecovering(statePath: string): Promise<LoadedState> {
@@ -830,19 +878,10 @@ async function cleanupCorruptStateFiles(rootDir: string): Promise<void> {
   }
 }
 
-function findPreviousSource(
-  sources: PortableIngestState["sources"],
-  source: KnownSource,
-): CurrentIngestSourceState | undefined {
-  const direct = sources[source.key];
-  if (isCurrentIngestSourceState(direct)) return direct;
-  return Object.values(sources).find((candidate): candidate is CurrentIngestSourceState => isCurrentIngestSourceState(candidate)
-    && candidate.provider === source.provider && canonicalPath(candidate.path) === canonicalPath(source.path));
-}
-
-function removeLegacySource(sources: PortableIngestState["sources"], source: KnownSource): void {
-  for (const [key, candidate] of Object.entries(sources)) {
-    if (isCurrentIngestSourceState(candidate)) continue;
+function removeLegacySource(sources: PortableIngestState["sources"], source: KnownSource, legacyKeys: string[]): void {
+  for (const key of legacyKeys) {
+    const candidate = sources[key];
+    if (!candidate || isCurrentIngestSourceState(candidate)) continue;
     const sameOwnedPath = candidate.provider === source.provider && typeof candidate.path === "string"
       && canonicalPath(candidate.path) === canonicalPath(source.path);
     if (sameOwnedPath || canonicalPath(key) === canonicalPath(source.path)) delete sources[key];

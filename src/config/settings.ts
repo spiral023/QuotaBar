@@ -150,6 +150,8 @@ export function normalizeLiveLayout(value?: Partial<LiveLayout> | null): LiveLay
 
 export interface Settings {
   additionalAccounts: boolean;
+  serviceStatusEnabled: boolean;
+  adaptivePolling: boolean;
   openRouterEnabled: boolean;
   deepSeekEnabled: boolean;
   budgetReservePercent: number;
@@ -182,6 +184,8 @@ export interface Settings {
 
 export const defaultSettings: Settings = {
   additionalAccounts: false,
+  serviceStatusEnabled: false,
+  adaptivePolling: false,
   openRouterEnabled: false,
   deepSeekEnabled: false,
   budgetReservePercent: 0,
@@ -391,6 +395,8 @@ export function normalizeSettings(settings: Settings): Settings {
     pollIntervalSeconds: Math.max(15, Math.floor(Number(settings.pollIntervalSeconds) || defaultSettings.pollIntervalSeconds)),
     providerTimeoutMs: Math.max(1000, Math.floor(Number(settings.providerTimeoutMs) || defaultSettings.providerTimeoutMs)),
     additionalAccounts: settings.additionalAccounts === true,
+    serviceStatusEnabled: settings.serviceStatusEnabled === true,
+    adaptivePolling: settings.adaptivePolling === true,
     openRouterEnabled: settings.openRouterEnabled === true,
     deepSeekEnabled: settings.deepSeekEnabled === true,
     budgetReservePercent: clampPct(settings.budgetReservePercent, defaultSettings.budgetReservePercent),

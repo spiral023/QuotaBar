@@ -10,6 +10,22 @@ npm test          # vitest run
 npm run build     # tsc — always run both before completion
 ```
 
+## Usage accounting and history review
+
+Run `npm test -- tests/usageComparisonCases.test.ts tests/usageCoverage.test.ts tests/usageReviewEvidence.test.ts tests/requestPricing.test.ts tests/usageWindow.test.ts` for the cross-provider scenarios, thresholds, read-only comparison, archive handling and stored rolling costs. All fixtures are synthetic. Run `node tools/check-usage-mutations.mjs` to verify that the tests detect intentional accounting errors. See [usage verification](docs/usage-verification.md).
+
+Run `npm run test:electron` with the repository's Node version. The isolated desktop test checks the review summary, monthly details, cancellation, stored live costs and the empty first-run state. It creates a temporary compressed rollout outside the onboarding profile.
+
+## Read-only reports and local status
+
+Run `npm test -- tests/projectIdentity.test.ts tests/priceDetails.test.ts tests/turnDetails.test.ts tests/historyInsights.test.ts tests/readOnlyCommand.test.ts tests/terminalStatus.test.ts tests/usageCoverage.test.ts`. The fixtures include equal folder names, legacy rows, recorded zero, partial prices, conflicting turn ownership, overlapping tools, missing measurements, cancellation and upgrade boundaries.
+
+After `npm run build`, run `node tools/report-cli-smoke.cjs --electron`. Both Node and Electron use a temporary home. The check parses the complete redirected output, checks nonzero exit codes for invalid flags and a pending transaction and compares the test data folder before and after each command. On Windows the terminal tests also check the installed PowerShell editions. The [local status schema](docs/quotabar-status.schema.json) and example use only synthetic values.
+
+To include the packaged entry point, use a fresh output directory with `node node_modules/electron-builder/cli.js --win --dir --publish never --config.directories.output=package-output/preflight-reports --config.electronDist=node_modules/electron/dist`. Run `node tools/report-cli-smoke.cjs --electron --packaged`. This also checks the bundled PowerShell helper byte for byte, parses the documented pipelines with the available Windows PowerShell editions and verifies that no temporary command profiles remain.
+
+Run `npm run test:electron` to exercise **History → Projects** and **Insights** in real Electron windows. Check local name editing and reset, privacy, time zones, price sources and differences, turn progress and cancellation, and both export formats without costs. The suite compares an America/New_York daily JSON export with costs and a UTC project export without costs to separate CLI processes reading the same fixture. It excludes the generation time and rounds USD fields to 12 decimal places. The fixture supplies the only permitted rollout folder. Inspect the `history-*.png` screenshots under `package-output/smoke/`. Never point these checks at a personal profile.
+
 ## Local profile performance
 
 After building, run `node tools/benchmark-profile.cjs --local` only with the
@@ -102,6 +118,37 @@ This includes that delay and excludes Windows input delivery and physical
 display latency. See [PERFORMANCE.md](PERFORMANCE.md) for measurements.
 
 ## Live workload checks
+
+Run the focused checks with the project's pinned Node version.
+
+```bash
+npm test -- tests/liveLimits.test.ts tests/serviceStatus.test.ts tests/scopedWarnings.test.ts tests/liveRenderer.test.ts tests/trayMenu.test.ts tests/trayPresentation.test.ts
+npm test -- tests/liveAccounts.test.ts tests/linkedAccounts.test.ts tests/remainingSeries.test.ts tests/windowBudgetWeeklyOnly.test.ts tests/refreshLoop.test.ts tests/snapshotCache.test.ts
+npm run test:electron
+```
+
+The Electron fixture seeds quota samples only after verifying its disposable profile and quota directory. It uses simulated provider responses. It checks all of the following in the real renderer and tray popup.
+
+- Keep general Codex windows at 30% and 33% alongside Spark at 99% and a 42.50 credit balance. Check a scoped-only response, zero credits and Claude extra usage without a cap.
+- Show an incident with a current reading, a timeout with a healthy service and a rate limit with a retry time. Keep public requests off by default.
+- Rename and pin a primary login, switch logins, then pin an additional account. Reload, enable privacy and remove the pin. Verify both primary meters, the account editor and the shared history label.
+- Inspect the chart datasets for the exact final sample time, separate projection, even-use guide, interrupted measurements and a bonus reset. Switch between remaining and used values and verify that stale readings have no projection.
+
+Use `package-output/smoke/live-*.png` for visual inspection. Keep real profiles out of these checks. Fake timers cover all four polling intervals and compare request counts and maximum extra detection time against fixed polling.
+
+After building, run these checks in separate processes to measure CPU time and
+peak RSS for 200 simulated hours with two in-memory providers. Each hour
+starts a new loop with the default two-minute cadence. The checks include
+the initial read and the tick at one hour. The idle case starts already idle.
+
+```powershell
+node --expose-gc tools/benchmark-polling.cjs fixed
+node --expose-gc tools/benchmark-polling.cjs idle
+```
+
+Alternate the order and compare medians. These short Node measurements
+exclude the network, Electron rendering, background ingestion and disk I/O
+for usage data. They cannot establish battery savings on a laptop.
 
 Account regression tests cover out-of-order manual and automatic replies,
 short provider cooldowns, expired sessions and shutdown during an active request.
@@ -296,6 +343,15 @@ global ID deduplication. Run `node tools/benchmark-incremental-rollups.cjs` to
 measure a daily read after one changed month with canonical-result verification.
 
 ### Real installed auto-update test
+
+#### Upgrade from the published 3.1.1 installer
+
+Run `npm run build` followed by `node tools/test-update.cjs --from-3.1.1`
+with Windows Sandbox and GitHub CLI available. The runner verifies the original
+3.1.1 setup against its GitHub SHA-256 digest and packages the current source
+as 3.2.0 for the guest-only feed. It checks installation, restart, startup
+registration and retention of synthetic settings and usage. Results are in
+`package-output/update-3.1.1/`.
 
 #### Upgrade from the published 3.1.0 installer
 

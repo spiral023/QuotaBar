@@ -44,6 +44,16 @@ const ZERO_TOTALS: ReportTotals = {
   costUSD: 0,
 };
 
+export function usesDailyRollups(request: ReportRequest): boolean {
+  return request.type !== "session" && request.type !== "hourly" && !request.project && !request.instances;
+}
+
+async function portableEventsForReport(request: ReturnType<typeof normalizeRequest>, store: PortableUsageStore) {
+  return usesDailyRollups(request)
+    ? (await store.readDaily(request.timezone)).map(row => row.reportEvent)
+    : store.read(portableReadRange(request.since, request.until));
+}
+
 export async function generateUsageReport(request: ReportRequest, deps: ReportDeps = {}): Promise<ReportResult> {
   const normalized = normalizeRequest(request);
   const sourceMode = normalizeSourceMode(normalized.source);
@@ -62,10 +72,7 @@ export async function generateUsageReport(request: ReportRequest, deps: ReportDe
   }
 
   if (sourceMode === "portable") {
-    const store = deps.usageStore ?? getSharedUsageStore();
-    const events = deps.usageEvents ?? (normalized.type !== "session" && normalized.type !== "hourly" && !normalized.project && !normalized.instances
-      ? (await store.readDaily(normalized.timezone)).map(row => row.reportEvent)
-      : await store.read(portableReadRange(normalized.since, normalized.until)));
+    const events = deps.usageEvents ?? await portableEventsForReport(normalized, deps.usageStore ?? getSharedUsageStore());
     return finishReport(buildPortableRows(events, normalized), normalized);
   }
 
@@ -92,12 +99,14 @@ export async function generateUsageReport(request: ReportRequest, deps: ReportDe
         deps.codexSessionsDirs ?? getCodexSessionsDirs(pathContext),
         start,
       );
+    const configPaths = deps.codexConfigPaths ?? getCodexConfigPaths(pathContext);
     const speed = normalized.codexSpeed === "auto"
-      ? await (deps.readCodexSpeedTier ?? readCodexSpeedTierFromPaths)(
-          deps.codexConfigPaths ?? getCodexConfigPaths(pathContext),
-        )
+      ? deps.readCodexSpeedTier ? await deps.readCodexSpeedTier(configPaths)
+        : configPaths.length === 1 ? await readCodexSpeedTierFromPaths(configPaths) : "standard"
       : normalized.codexSpeed;
-    rows.push(...(await buildCodexRows(events, normalized, pricingResolver, speed)));
+    const priced = normalized.codexSpeed === "auto" ? events
+      : events.map(event => event.tierSource ? { ...event, speed } : event);
+    rows.push(...(await buildCodexRows(priced, normalized, pricingResolver, speed)));
   }
 
   return finishReport(rows, normalized);
@@ -120,7 +129,7 @@ function finishReport(rows: ReportRow[], normalized: ReportResult["request"]): R
  * Aggregate in place, keeping one accumulator per bucket/model instead of a
  * second provider-specific object and a provenance record for every event. */
 function buildPortableRows(events: PortableUsageEvent[], request: ReportResult["request"]): ReportRow[] {
-  type Group = { bucket: string; project?: string; last: string;
+  type Group = { bucket: string; project?: string; projectId?: string; last: string;
     fallback: boolean; models: Map<string, ModelBreakdown & typeof ZERO_BREAKDOWN> };
   const groups = { claude: new Map<string, Group>(), codex: new Map<string, Group>() };
   const session = request.type === "session";
@@ -139,14 +148,14 @@ function buildPortableRows(events: PortableUsageEvent[], request: ReportResult["
       if (request.project && project !== request.project) continue;
     }
     const bucket = session ? event.sessionKey : request.type === "daily" ? day! : bucketFor(occurredAt, request.type, request.timezone);
-    const key = session || request.instances ? bucket + "\0" + project : bucket;
+    const key = session || request.instances ? bucket + "\0" + (event.projectId ? "id/" + event.projectId : project) : bucket;
     let group = groups[provider].get(key);
     if (!group) {
-      group = { bucket, project, last: occurredAt, fallback: false, models: new Map() };
+      group = { bucket, project, projectId: event.projectId, last: occurredAt, fallback: false, models: new Map() };
       groups[provider].set(key, group);
     }
     if (occurredAt > group.last) group.last = occurredAt;
-    if (model === "gpt-5") group.fallback = true;
+    if (event.modelOrigin ? event.modelOrigin === "assumed" : model === "gpt-5") group.fallback = true;
     let sum = group.models.get(model);
     if (!sum) {
       sum = { model, ...ZERO_TOTALS, ...ZERO_BREAKDOWN };
@@ -163,10 +172,8 @@ function buildPortableRows(events: PortableUsageEvent[], request: ReportResult["
     sum.outputCostUSD += cost.outputCostUSD;
     sum.cacheReadCostUSD += cost.cacheReadCostUSD;
     sum.cacheCreationCostUSD += cost.cacheCreationCostUSD;
-    // Preserve the Codex reader's coverage check on inclusive input for component-only costs.
-    if (lacksStoredPrice(provider === "codex" && event.costUSD === undefined
-      ? { ...event, inputTokens: event.inputTokens + event.cacheReadTokens + event.cacheCreationTokens, cacheReadTokens: 0 }
-      : event)) sum.partialPricing = true;
+    // Portable inputs exclude cache tokens. Check each component exactly as the daily rollup does.
+    if (lacksStoredPrice(event)) sum.partialPricing = true;
   }
   const rows: ReportRow[] = [];
   for (const provider of ["claude", "codex"] as const) {
@@ -177,6 +184,7 @@ function buildPortableRows(events: PortableUsageEvent[], request: ReportResult["
         provider, lastActivity: group.last, ...sumBreakdowns(breakdowns),
         models: [...group.models.keys()],
         ...(session ? { session: group.bucket } : {}),
+        ...((session || request.instances) && group.projectId ? { projectId: group.projectId } : {}),
         ...(provider === "claude" && group.project ? { project: group.project } : {}),
         ...(provider === "codex" ? { isFallback: group.fallback,
           ...(session || request.instances ? { directory: group.project } : {}) } : {}),
@@ -388,9 +396,11 @@ async function costClaudeEntries(
       if (mode === "display") continue;
       const pricing = await pricingResolver.getModelPricing(model, entry.timestamp);
       const entryComponents = pricing ? calculateCostBreakdown({
+        model: entry.model, timestamp: entry.timestamp,
         input_tokens: entry.inputTokens,
         output_tokens: entry.outputTokens,
         cache_creation_input_tokens: entry.cacheCreationTokens,
+        cache_creation_1h_input_tokens: entry.cacheCreation1hTokens,
         speed: entry.speed,
         cache_read_input_tokens: entry.cacheReadTokens,
       }, pricing) : ZERO_BREAKDOWN;
@@ -508,7 +518,7 @@ function isoWeekBucket(date: Date, timezone: string): string {
   return `${utc.getUTCFullYear()}-W${pad(week)}`;
 }
 
-function entryInDateRange(timestamp: string, timezone: string, since?: string, until?: string): boolean {
+export function entryInDateRange(timestamp: string, timezone: string, since?: string, until?: string): boolean {
   if (!since && !until) return true;
   const date = localDate(timestamp, timezone);
   if (since && date < since) return false;

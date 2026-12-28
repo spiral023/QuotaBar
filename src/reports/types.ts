@@ -52,6 +52,9 @@ export interface ReportTotals {
 export interface ReportRow extends ReportTotals {
   partialPricing?: boolean;
   bucket: string;
+  /** Grouping only. The main process replaces this with a display label. */
+  projectId?: string;
+  projectAlias?: string;
   provider: "claude" | "codex";
   project?: string;
   session?: string;

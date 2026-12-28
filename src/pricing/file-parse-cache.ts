@@ -12,7 +12,8 @@ export class FileParseCache<T> {
   private items = 0;
 
   /** Array items bound parsed event retention; this is not a byte limit. */
-  constructor(private readonly maxEntries = 128, private readonly maxItems = 100_000) {
+  constructor(private readonly maxEntries = 128, private readonly maxItems = 100_000,
+    private readonly sizeOf: (value: T) => number = value => Array.isArray(value) ? value.length : 1) {
     if (![maxEntries, maxItems].every(value => Number.isSafeInteger(value) && value > 0)) {
       throw new Error("Invalid parse cache capacity");
     }
@@ -48,7 +49,7 @@ export class FileParseCache<T> {
 
     this.remove(resolved);
     const value = await parse();
-    const items = Array.isArray(value) ? Math.max(1, value.length) : 1;
+    const items = Math.max(1, this.sizeOf(value));
     if (items > this.maxItems) return value;
     // Another asynchronous parse may have completed for the same file meanwhile.
     this.remove(resolved);

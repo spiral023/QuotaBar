@@ -15,6 +15,8 @@ export interface CurrentIngestSourceState {
   eventIds: string[];
   /** Local-only digests for Claude parent links and request ownership. */
   claudeClaims?: string[];
+  codexParentKey?: string;
+  codexSuppressed?: string[];
   pendingPricing?: true;
   active: boolean;
 }
@@ -170,6 +172,8 @@ function parseDelta(value: unknown): PortableIngestStateDelta {
       processedAt: current.processedAt,
       eventIds: uniqueSorted(current.eventIds),
       ...(current.claudeClaims ? { claudeClaims: [...current.claudeClaims] } : {}),
+      ...(current.codexParentKey ? { codexParentKey: current.codexParentKey } : {}),
+      ...(current.codexSuppressed ? { codexSuppressed: [...current.codexSuppressed] } : {}),
       ...(current.pendingPricing ? { pendingPricing: true } : {}),
       active: current.active,
     };
@@ -201,6 +205,18 @@ function parseState(value: unknown): ParsedPortableIngestState {
   const stateKeys = fields.costEnrichmentVersion === undefined
     ? ["schemaVersion", "sources"]
     : ["schemaVersion", "costEnrichmentVersion", "sources"];
+  const boundary = fields.protectedThrough as Record<PortableProvider, number> | undefined;
+  if (boundary !== undefined) {
+    if (!boundary || typeof boundary !== "object" || !hasExactKeys(boundary, ["claude", "codex"])
+      || !Object.values(boundary).every(ms => Number.isSafeInteger(ms) && ms >= -1 && ms <= 8.64e15)) {
+      throw new Error("invalid history boundary");
+    }
+    stateKeys.push("protectedThrough");
+  }
+  if (fields.evidenceBoundary !== undefined) {
+    if (!boundary || fields.evidenceBoundary !== true) throw new Error("invalid evidence boundary");
+    stateKeys.push("evidenceBoundary");
+  }
   if (!hasExactKeys(fields, stateKeys)
     || fields.schemaVersion !== PORTABLE_STORE_VERSION
     || (fields.costEnrichmentVersion !== undefined
@@ -246,6 +262,8 @@ function parseState(value: unknown): ParsedPortableIngestState {
       processedAt: current.processedAt,
       eventIds: uniqueSorted(current.eventIds),
       ...(current.claudeClaims ? { claudeClaims: [...current.claudeClaims] } : {}),
+      ...(current.codexParentKey ? { codexParentKey: current.codexParentKey } : {}),
+      ...(current.codexSuppressed ? { codexSuppressed: [...current.codexSuppressed] } : {}),
       ...(current.pendingPricing ? { pendingPricing: true } : {}),
       active: current.active,
     };
@@ -253,6 +271,8 @@ function parseState(value: unknown): ParsedPortableIngestState {
   return {
     state: {
       schemaVersion: PORTABLE_STORE_VERSION,
+      ...(boundary ? { protectedThrough: { ...boundary } } : {}),
+      ...(fields.evidenceBoundary === true ? { evidenceBoundary: true as const } : {}),
       ...(fields.costEnrichmentVersion !== undefined
         ? { costEnrichmentVersion: fields.costEnrichmentVersion as number }
         : {}),
@@ -282,12 +302,18 @@ function isOwnedLegacySource(source: Record<string, unknown>): source is {
 
 function isCurrentSourceRecord(source: Record<string, unknown>): boolean {
   const claims = source.claudeClaims;
+  if (source.codexParentKey !== undefined && (source.provider !== "codex" || typeof source.codexParentKey !== "string"
+    || !/^[a-f0-9]{64}$/.test(source.codexParentKey))) return false;
+  if (source.codexSuppressed !== undefined && (source.provider !== "codex" || !Array.isArray(source.codexSuppressed)
+    || !source.codexSuppressed.every(value => typeof value === "string" && /^[a-f0-9]{96}$/.test(value)))) return false;
   if (source.pendingPricing !== undefined && (source.pendingPricing !== true || claims === undefined)) return false;
   if (claims !== undefined && (source.provider !== "claude" || !Array.isArray(claims)
     || !claims.every(value => typeof value === "string" && /^(?:[a-f0-9]{32}){1,2}$/.test(value)))) return false;
   return hasExactKeys(source, [
     "provider", "path", "size", "mtimeNs", "ctimeNs", "processedAt", "eventIds", "active",
     ...(claims !== undefined ? ["claudeClaims"] : []),
+    ...(source.codexParentKey !== undefined ? ["codexParentKey"] : []),
+    ...(source.codexSuppressed !== undefined ? ["codexSuppressed"] : []),
     ...(source.pendingPricing ? ["pendingPricing"] : []),
   ]) && isProvider(source.provider) && typeof source.path === "string" && path.isAbsolute(source.path)
     && isDecimal(source.size) && isDecimal(source.mtimeNs) && isDecimal(source.ctimeNs)

@@ -1,9 +1,13 @@
 /** Channels are shared by the bundled preload and the privileged receiver. */
 export const invokeChannels = [
+  "service:get",
+  "reports:rename-project", "reports:insights", "reports:cancel-insights",
+  "accounts:edit", "accounts:pin",
   "settings:get", "settings:save", "settings:test-proxy", "app:meta",
   "accounts:get", "agents:get", "reports:export", "reports:get", "reports:get-batch", "analytics:summary", "analytics:get",
   "plans:get", "plans:save", "fx:status", "dataSources:get", "models:get",
   "windowBudget:get", "windowHistory:get", "system:get", "system:portable-status",
+  "system:review-usage", "system:cancel-usage-review",
   "system:export-portable-data", "system:import-portable-data",
   "system:confirm-portable-import-restart", "system:codex-homes:suggest",
   "system:claude-roots:suggest", "shell:open-url", "system:open-path",
@@ -17,7 +21,7 @@ export const sendChannels = [
 ] as const;
 export const trayCommands = ["login", "dashboard", "refresh", "startup", "log", "rescan", "config", "install", "exit"] as const;
 export type TrayCommand = typeof trayCommands[number];
-export const eventChannels = ["tray:state", "quota:update", "quota:ready-ack", "window:pin-state", "window:visibility", "ui:show-tab", "update:state"] as const;
+export const eventChannels = ["tray:state", "quota:update", "quota:ready-ack", "window:pin-state", "window:visibility", "ui:show-tab", "update:state", "system:review-progress", "reports:insight-progress"] as const;
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -36,13 +40,28 @@ function boundedJson(value: unknown, depth = 0): boolean {
 
 const objectChannels = new Set([
   "settings:save", "settings:test-proxy", "notification:settings:save",
-  "reports:export", "reports:get", "reports:get-batch", "analytics:get", "analytics:summary", "onboarding:complete",
+  "reports:insights", "reports:export", "reports:get", "reports:get-batch", "analytics:get", "analytics:summary", "onboarding:complete",
 ]);
 const optionalObjectChannels = new Set(["analytics:get", "analytics:summary"]);
 
 /** Reject malformed or oversized input before any filesystem/network side effects. */
 export function validIpcArguments(channel: string, args: unknown[]): boolean {
   if (args.length > 1) return false;
+  if (channel === "reports:rename-project") {
+    const edit = args[0];
+    return record(edit) && Object.keys(edit).length === 2 && typeof edit.label === "string" && edit.label.length > 0
+      && edit.label.length <= 512 && validProjectAlias(edit.alias);
+  }
+  if (channel === "windowBudget:get") return !args.length || args[0] === "expanded";
+  if (channel === "accounts:edit") {
+    const edit = args[0];
+    if (!record(edit)) return false;
+    if (edit.clearPin === true) return Object.keys(edit).length === 1;
+    return Object.keys(edit).every(key => ["handle", "alias", "pinned"].includes(key))
+      && typeof edit.pinned === "boolean" && typeof edit.handle === "string"
+      && validIpcArguments("accounts:get", [edit.handle])
+      && (edit.alias === undefined || validAlias(edit.alias));
+  }
   if (channel === "accounts:get") return !args.length || (typeof args[0] === "string"
     && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(args[0]));
   if (channel === "tray:ready") {
@@ -58,9 +77,18 @@ export function validIpcArguments(channel: string, args: unknown[]): boolean {
     if (channel === "onboarding:complete") return Object.keys(args[0]).every(key => key === "autostart") && typeof args[0].autostart === "boolean";
     if (channel === "analytics:summary") return args[0].costWindow === undefined || ["7d", "30d", "all"].includes(String(args[0].costWindow));
     if (channel === "analytics:get" || channel.startsWith("reports:")) {
+      if (channel === "reports:insights") {
+        const q = args[0];
+        if (!Object.keys(q).every(key => ["kind", "scenario", "provider", "since", "until", "timezone", "projectLabel"].includes(key))
+          || typeof q.timezone !== "string" || !["all", "claude", "codex"].some(value => q.provider === value)
+          || (typeof q.since === "string" && typeof q.until === "string" && q.since > q.until)
+          || (q.kind === "prices" ? !["original", "bundled", "standard"].some(value => q.scenario === value)
+            : q.kind !== "turns" || q.scenario !== undefined)) return false;
+      }
       if (channel === "reports:export") {
         const q = args[0];
-        if (!Object.keys(q).every(key => ["view", "type", "provider", "format", "since", "until", "timezone", "projectLabel"].includes(key))
+        if (!Object.keys(q).every(key => ["view", "type", "provider", "format", "since", "until", "timezone", "projectLabel", "noCost"].includes(key))
+          || (q.noCost !== undefined && typeof q.noCost !== "boolean")
           || (q.format !== "csv" && q.format !== "json") || typeof q.timezone !== "string"
           || !["periods", "projects", "sessions"].some(value => q.view === value)
           || !["hourly", "daily", "weekly", "monthly"].some(value => q.type === value)
@@ -92,3 +120,13 @@ export function validIpcArguments(channel: string, args: unknown[]): boolean {
   if (channel === "shell:open-url" || channel === "system:open-path") return typeof args[0] === "string" && args[0].length > 0 && args[0].length <= 4096;
   return args.length === 0;
 }
+
+export function validProjectAlias(value: unknown): value is string {
+  return validAlias(value) && !/[\\/:]/.test(value) && !/^\.{1,2}$/.test(value.trim());
+}
+
+export function validAlias(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 32 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(value);
+}
+
+export type AccountEdit = { clearPin: true } | { handle: string; pinned: boolean; alias?: string };

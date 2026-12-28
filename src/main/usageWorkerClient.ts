@@ -12,6 +12,7 @@ import type { AnalyticsSummary } from "./analyticsSummary";
 import type { AnalyticsSummaryTaskInput } from "./analyticsWorker";
 import type { PriceRequest, UsageSources, UsageTask } from "./usageWorker";
 import { PersistentWorkerClient } from "./workerClient";
+import type { UsageWindow, WindowRequest } from "../portable/usageWindow";
 
 /** One store and one set of partition caches for imports, reconciliation and readiness checks. */
 export class UsageWorkerClient {
@@ -44,6 +45,10 @@ export class UsageWorkerClient {
 
   ingest(sources: UsageSources): Promise<{ inserted: number; updated: number }> {
     return this.request({ task: "ingest", sources });
+  }
+
+  usageWindow(request: WindowRequest): Promise<UsageWindow> {
+    return this.request({ task: "usage-window", request });
   }
 
   reconcileLegacy(records: readonly BackfillDayRecord[], owner?: MigrationRefreshOwner): Promise<DeferredMigrateLegacyDataResult> {

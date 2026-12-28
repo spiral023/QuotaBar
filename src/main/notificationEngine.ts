@@ -4,6 +4,7 @@ import type { AgentActivity } from "../usage/agentActivity";
 import type { PaceStage } from "../usage/usagePace";
 import { localISOString } from "./logging";
 import { identityConflict } from "../usage/usageStore";
+import { formatLimit, limitPeriod } from "../providers/liveLimits";
 
 export type NotificationSeverity = "info" | "watch" | "warning" | "critical";
 export type NotificationOpenTab = "live" | "analytics" | "models" | "notifications" | "history" | "plans" | "system";
@@ -314,6 +315,32 @@ function evaluateProvider(
   state.setLastStatus(next.provider, next.status);
 
   if (next.status !== "ok") return events;
+
+  // Model-specific percentages must never trigger account reset, pace or depletion rules.
+  for (const limit of next.scopedLimits ?? []) {
+    const id = "scope-" + limit.id;
+    const before = prev?.scopedLimits?.find(row => row.id === limit.id)?.usedPercent
+      ?? state.getLastPercent(next.provider, id);
+    state.setLastPercent(next.provider, id, limit.usedPercent);
+    if (changed) continue;
+    const key = next.provider + ":" + id;
+    for (const ruleId of ["criticalUsage", "highUsage"] as const) {
+      const rule = settings.rules[ruleId];
+      if (!rule.enabled || limit.usedPercent < rule.thresholdPercent) continue;
+      if ((before === undefined || before < rule.thresholdPercent) && state.canFire(ruleId, key, rule.cooldownMinutes)) {
+        const windowName = limit.label + " " + limitPeriod(limit.windowSeconds);
+        events.push({
+          ruleId, provider: next.provider, windowName, openTab: "live",
+          severity: ruleId === "criticalUsage" ? "critical" : "warning",
+          title: cap1(next.provider) + " · " + windowName + " · " + formatLimit(limit.usedPercent) + " used",
+          body: "This limit applies only to " + limit.label + ". General quota is tracked separately.",
+          reason: "Specific limit crossed " + rule.thresholdPercent + "%.", firedAt: localISOString(now),
+        });
+        state.recordFired(ruleId, key);
+      }
+      break;
+    }
+  }
 
   for (const win of next.windows) {
     if (typeof win.usedPercent !== "number") continue;

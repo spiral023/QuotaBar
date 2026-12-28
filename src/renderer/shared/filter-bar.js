@@ -39,7 +39,7 @@
           <div class="provider-list" id="${providerId(prefix)}" role="group" aria-label="Provider">${buttons('prov', providers, provider)}</div>
         </details>
         <button class="qb-btn" id="${prefix}-range" aria-haspopup="dialog">${calendar}<span id="${prefix}-range-label">${rangeLabel(from, to)}</span>${chevron}</button>
-        ${prefix === 'hr' ? '<select class="qb-field" id="hr-export" aria-label="Export current report"><option value="">Export</option><option value="csv">CSV</option><option value="json">JSON</option></select>' : ''}
+        ${prefix === 'hr' ? '<select class="qb-field" id="hr-export" aria-label="Export current report"><option value="">Export</option><option value="csv">CSV</option><option value="json">JSON</option><option value="csv-tokens">CSV · No costs</option><option value="json-tokens">JSON · No costs</option></select>' : ''}
         ${reload ? `<button id="${prefix}-load-btn" class="qb-btn hr-reload" aria-label="Reload" data-tip="Reload">${reloadIcon}</button>` : ''}
       </div>
     </div>
@@ -66,7 +66,7 @@
     </dialog>`;
   }
 
-  function bind({ prefix, initial, minDate, onChange }) {
+  function bind({ prefix, initial, minDate, onChange, rangeForPreset }) {
     const get = name => document.getElementById(prefix + '-' + name);
     const dialog = get('dialog');
     const menu = get('provider');
@@ -131,7 +131,7 @@
     });
     dialog.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
       const preset = b.dataset.preset;
-      Object.assign(draft, { preset }, QB.presetRange(preset, minDate?.()));
+      Object.assign(draft, { preset }, rangeForPreset?.(preset) ?? QB.presetRange(preset, minDate?.()));
       syncDraft();
     }));
     for (const [key, field] of [['provider', 'provider'], ['resolution', 'agg']]) {
@@ -159,6 +159,7 @@
       apply({ ...draft, from, to });
     });
     window.QB.portalTip?.bindDataTips(open.closest('.view'), '.hr-reload[data-tip], .hr-tgl[data-tip]');
+    return apply;
   }
 
   window.QB.filterBar = { html, bind };

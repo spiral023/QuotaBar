@@ -83,9 +83,12 @@ export class ClaudeClaims {
     // than inserting the same request again under a different session.
     this.candidates.sort((a, b) =>
       Number(existing.has(b.event.id)) - Number(existing.has(a.event.id))
+      || Number(!!a.origin.inherited) - Number(!!b.origin.inherited)
       || Number(a.origin.sidechain) - Number(b.origin.sidechain)
       || Number(a.origin.nested) - Number(b.origin.nested)
       || b.volume - a.volume
+      || Number(b.entry.costUSD !== undefined) - Number(a.entry.costUSD !== undefined)
+      || Number(b.entry.cacheCreation1hTokens !== undefined) - Number(a.entry.cacheCreation1hTokens !== undefined)
       || a.event.occurredAt.localeCompare(b.event.occurredAt)
       || a.source.localeCompare(b.source));
     const selected = new Set<string>();

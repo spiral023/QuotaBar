@@ -55,6 +55,10 @@ export class TrayMenuWindow {
     });
   }
 
+  isVisible(): boolean {
+    return !!this.window && !this.window.isDestroyed() && this.window.isVisible();
+  }
+
   update(model: TrayMenuModel): void {
     const previous = this.model;
     this.model = model;
@@ -62,7 +66,7 @@ export class TrayMenuWindow {
     // A refresh immediately after opening often produces identical content.
     // Replace callbacks without rebuilding the DOM under the user's pointer.
     if (previous?.updated === model.updated && isDeepStrictEqual(previous.buttons, model.buttons)
-      && isDeepStrictEqual(previous.providers, model.providers)) return;
+      && isDeepStrictEqual(previous.pin, model.pin) && isDeepStrictEqual(previous.providers, model.providers)) return;
     this.render(false);
   }
 
@@ -71,8 +75,8 @@ export class TrayMenuWindow {
     if (!win || win.isDestroyed() || !this.model) return;
     // Keep callbacks and identities in the main process. Ignore measurements
     // from an earlier opening or a superseded render.
-    const { providers, buttons, updated } = this.model;
-    win.webContents.send("tray:state", { providers, buttons, updated, opening, revision: ++this.revision });
+    const { providers, buttons, updated, pin } = this.model;
+    win.webContents.send("tray:state", { providers, buttons, updated, ...(pin && { pin }), opening, revision: ++this.revision });
   }
 
   private hide(win: BrowserWindow): void {

@@ -1,3 +1,4 @@
+import { priceEvidenceOf } from "../pricing/priceEvidence";
 import { usageTimestamp } from "../shared/usageTimestamp";
 import { lacksStoredPrice } from "../pricing/stored-cost";
 import { storedCodexTier } from "../pricing/codex-pricing";
@@ -16,12 +17,14 @@ export const PORTABLE_USAGE_EVENT_KEYS = Object.freeze([
   "occurredAt",
   "model",
   "projectName",
+  "projectId",
   "sessionKey",
   "source",
   "synthetic",
   "inputTokens",
   "outputTokens",
   "cacheCreationTokens",
+  "cacheCreation1hTokens",
   "cacheReadTokens",
   "reasoningOutputTokens",
   "costUSD",
@@ -30,6 +33,7 @@ export const PORTABLE_USAGE_EVENT_KEYS = Object.freeze([
   "cacheCreationCostUSD",
   "cacheReadCostUSD",
   "pricingVersion",
+  "priceOrigin", "modelOrigin", "tierOrigin",
   "legacyTarget",
 ] as const satisfies readonly (keyof PortableUsageEvent)[]);
 
@@ -48,12 +52,14 @@ export function fromClaudeEntries(entries: readonly ClaudeUsageEntry[]): Portabl
       occurredAt,
       model: entry.model,
       projectName,
+      ...(entry.projectId ? { projectId: entry.projectId } : {}),
       sessionKey: provenance?.sessionKey ?? sessionKey("claude", entry.session),
       source: "claude-log",
       synthetic: false,
       inputTokens: entry.inputTokens,
       outputTokens: entry.outputTokens,
       cacheCreationTokens: entry.cacheCreationTokens,
+      ...(entry.cacheCreation1hTokens !== undefined ? { cacheCreation1hTokens: entry.cacheCreation1hTokens } : {}),
       cacheReadTokens: entry.cacheReadTokens,
       reasoningOutputTokens: 0,
       ...(entry.costUSD !== undefined ? { costUSD: entry.costUSD } : {}),
@@ -85,6 +91,7 @@ export function fromCodexEvents(events: readonly CodexTokenEvent[]): PortableUsa
       occurredAt,
       model: entry.model,
       ...(projectName ? { projectName } : {}),
+      ...(entry.projectId ? { projectId: entry.projectId } : {}),
       sessionKey: provenance?.sessionKey ?? sessionKey("codex", entry.session),
       source: "codex-log",
       synthetic: false,
@@ -120,11 +127,14 @@ export function toClaudeEntries(events: readonly PortableUsageEvent[]): ClaudeUs
         timestamp: event.occurredAt,
         model: event.model,
         project: projectName ?? "Unknown project",
+        ...(event.projectId ? { projectId: event.projectId } : {}),
+        ...priceEvidenceOf(event),
         ...(projectName ? { projectName } : {}),
         session: event.sessionKey,
         inputTokens: event.inputTokens,
         outputTokens: event.outputTokens,
         cacheCreationTokens: event.cacheCreationTokens,
+        ...(event.cacheCreation1hTokens !== undefined ? { cacheCreation1hTokens: event.cacheCreation1hTokens } : {}),
         cacheReadTokens: event.cacheReadTokens,
         ...(costUSD !== undefined ? { costUSD } : {}),
         ...(event.costUSD === undefined && componentCost !== undefined && lacksStoredPrice(event) ? { partialPricing: true } : {}),
@@ -150,9 +160,11 @@ export function toCodexEvents(events: readonly PortableUsageEvent[]): CodexToken
         ...(speed ? { speed } : {}),
         timestamp: event.occurredAt,
         model: event.model,
-        isFallback: event.model === "gpt-5",
+        isFallback: event.modelOrigin ? event.modelOrigin === "assumed" : event.model === "gpt-5",
+        ...priceEvidenceOf(event),
         session: event.sessionKey,
         directory: projectName ?? ".",
+        ...(event.projectId ? { projectId: event.projectId } : {}),
         ...(projectName ? { projectName } : {}),
         inputTokens,
         cachedInputTokens: event.cacheReadTokens,
@@ -204,9 +216,12 @@ function providerIdentitySession(rawSession: string, sourceEventId: string | und
 }
 
 /** Preserve a recorded tier across deferred pricing without changing the portable format. */
-function priceMetadata(entry: ClaudeUsageEntry | CodexTokenEvent): { pricingVersion?: string } {
-  if (entry.pricingVersion !== undefined) return { pricingVersion: entry.pricingVersion };
-  return entry.speed ? { pricingVersion: `pending;speed=${entry.speed}` } : {};
+function priceMetadata(entry: ClaudeUsageEntry | CodexTokenEvent): ReturnType<typeof priceEvidenceOf> & { pricingVersion?: string } {
+  const evidence = priceEvidenceOf(entry);
+  if (entry.pricingVersion !== undefined) return { ...evidence, pricingVersion: entry.pricingVersion };
+  if (entry.speed && !evidence.tierOrigin) evidence.tierOrigin = ("tierSource" in entry && entry.tierSource) || "reported";
+  const via = "tierSource" in entry && entry.tierSource ? `;via=${entry.tierSource}` : "";
+  return entry.speed ? { ...evidence, pricingVersion: `pending${via};speed=${entry.speed}` } : evidence;
 }
 
 function requireValidCodexTokens(entry: CodexTokenEvent): void {

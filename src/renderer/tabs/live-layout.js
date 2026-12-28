@@ -110,6 +110,7 @@
   };
   QB.ipc.on('window:visibility', visible => {
     QB.windowVisible = visible;
+    QB.liveDetails?.refreshStatus();
     QB.refreshAgents();
     QB.refreshAccounts();
   });

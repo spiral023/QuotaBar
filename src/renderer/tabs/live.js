@@ -100,15 +100,14 @@ function providerCardAttrs(provider) {
 }
 
 function paceClass(stage) {
-  if (stage === 'onTrack') return 'b-ok';
-  if (['slightlyAhead', 'ahead', 'farAhead'].includes(stage)) return 'b-warn';
-  return 'b-bad';
+  if (stage === 'farAhead') return 'b-bad';
+  return ['slightlyAhead', 'ahead'].includes(stage) ? 'b-warn' : 'b-ok';
 }
 
 function paceLabel(stage) {
   return ({
-    onTrack:'On Track', slightlyAhead:'Slightly Ahead', ahead:'Ahead', farAhead:'Far Ahead',
-    slightlyBehind:'Slightly Behind', behind:'Behind', farBehind:'Far Behind',
+    onTrack:'On track', slightlyAhead:'Slightly above pace', ahead:'Above pace', farAhead:'Well above pace',
+    slightlyBehind:'Slightly below pace', behind:'Below pace', farBehind:'Well below pace',
   })[stage] || stage;
 }
 
@@ -245,6 +244,8 @@ function bonusBadgeHtml(wb, currentUsage) {
 }
 
 const _wbCharts = {};
+const _budgetReadings = new Map();
+const _budgetMode = new Map();
 let _wbDataPromise = null;
 let _wbGeneration  = 0;
 
@@ -282,18 +283,22 @@ function budgetDetailHtml(snap, weekly) {
   const wb = snap.windowBudget;
   const id = QB.esc(snap.provider);
   const label = QB.esc(providerName(snap.provider));
-  const pace = weekly?.pace;
+  const pace = snap.status === 'ok' ? weekly?.pace : null;
   const reset = weekly?.resetsAt;
-  const pct = Number.isFinite(weekly?.usedPercent) ? `${Math.round(weekly.usedPercent)}% used` : '';
+  const mode = _budgetMode.get(snap.provider) || 'remaining';
   const row = (key, text) => `<div class="qb-row wb-fact"><span>${key}</span>${text}</div>`;
   const details = `${pace ? row('Weekly pace', `<span class="${paceClass(pace.stage)}">${QB.esc(paceLabel(pace.stage))}</span>`) : ''}
     ${reset ? row('Weekly reset', `<span id="cd-${id}-detail">${countdown(reset)}</span>`) : ''}`;
   if (reset) _countdowns.push({ id: `cd-${id}-detail`, resetsAt: reset });
-  const graph = wb && !wb.learning;
+  const graph = Number.isFinite(weekly?.usedPercent) && weekly.usedPercent >= 0 && weekly.usedPercent <= 100;
   const chart = graph ? `<section class="qb-panel">
-      <div class="qb-row"><h2>${label} · ${wb.weeklyOnly ? 'Weekly only' : 'Weekly usage'}</h2><span class="qb-tag">${pct}</span></div>
-      <div class="wb-chart-wrap"><canvas id="wb-chart-${id}" aria-label="Weekly quota usage" role="img"></canvas></div>
-      <div class="qb-row muted" id="wb-legend-${id}"></div>
+      <div class="qb-row wb-view"><h2>${label} · ${wb?.weeklyOnly ? 'Weekly only' : 'Weekly quota'}</h2>
+        <div class="qb-segment" role="group" aria-label="Quota display">
+        ${['remaining', 'used'].map(key => `<button data-budget-mode="${key}" data-budget-for="${id}" aria-pressed="${key === mode}"
+          class="${key === mode ? 'active' : ''}">${key === 'used' ? 'Used' : 'Remaining'}</button>`).join('')}</div>
+      </div>
+      <div class="wb-chart-wrap"><canvas id="wb-chart-${id}" aria-label="Weekly quota" aria-describedby="wb-legend-${id}" role="img"></canvas></div>
+      <div class="wb-legend muted" id="wb-legend-${id}"></div>
     </section>
     <section class="qb-panel"><h2>Forecast</h2><div class="wb-forecast" id="wb-forecast-${id}">Loading…</div>${details}</section>`
     : `<section class="qb-panel"><h2>${label} · Usage details</h2>${details}
@@ -301,11 +306,16 @@ function budgetDetailHtml(snap, weekly) {
     </section>`;
   return `<div class="budget-detail" data-budget-detail id="wbc-${id}" hidden>
     <div class="${graph ? 'qb-pair wb-panels' : ''}">${chart}</div>
-    ${graph ? weeklyQuota(snap, weekly) : ''}
+    ${graph && wb ? weeklyQuota(snap, weekly) : ''}
+    ${QB.liveDetails?.details(snap) ?? ''}
   </div>`;
 }
 
-function wbForecastHtml(fc) {
+function wbForecastHtml(fc, remaining, mode) {
+  const last = remaining?.actual.at(-1);
+  if (remaining?.outdated) return '<strong>Forecast paused</strong><p class="muted">Waiting for a fresh quota reading.</p>';
+  if (remaining && !remaining.guide.length) return '<strong>Reset time unavailable</strong><p class="muted">Showing recent observations only.</p>';
+  if (last?.y === 0) return '<strong>Weekly limit reached</strong><p class="muted">0% remaining at the last reading.</p>';
   const fmt = (iso) => new Date(iso).toLocaleString('en-US', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
   const conf = { high: 'High confidence', medium: 'Rough estimate', none: 'Uncertain' };
   const method = fc.primaryKind === 'profile' ? 'Weekly profile' : 'Linear';
@@ -314,17 +324,54 @@ function wbForecastHtml(fc) {
     : fc.primaryAt ? `Limit reached around ${fmt(fc.primaryAt)}` : 'No forecast available';
   const description = fc.reason === 'insufficient-data' ? 'Insufficient data' : `${method} · ${conf[fc.confidence] || 'Uncertain'}`;
   const burn = fc.burnRateLastsUntilReset ? 'Within budget' : fc.burnRateAt ? `Limit around ${fmt(fc.burnRateAt)}` : '';
-  const projected = fc.projection?.at(-1)?.weeklyPct;
+  const label = mode === 'used' ? 'Used' : 'Remaining';
+  const amount = (when, value) => Number.isFinite(value)
+    ? `<div class="qb-row wb-fact">${label} ${when}<span>${Math.round(mode === 'used' ? 100 - value : value)}%</span></div>` : '';
+  const projected = fc.primaryLastsUntilReset ? remaining?.projected.at(-1)?.y : undefined;
   return `<strong>${QB.esc(title)}</strong><div class="muted">${description}</div>
-    ${burn ? `<div class="qb-row wb-fact">Current pace<span class="${fc.burnRateLastsUntilReset ? 'b-ok' : 'b-warn'}">${QB.esc(burn)}</span></div>` : ''}
-    ${Number.isFinite(projected) ? `<div class="qb-row wb-fact">Projected usage<span>${Math.round(projected)}%</span></div>` : ''}`;
+    ${amount('now', last?.y)}${amount('at reset', projected)}
+    ${burn ? `<div class="qb-row wb-fact">Current pace<span class="${fc.burnRateLastsUntilReset ? 'b-ok' : 'b-warn'}">${QB.esc(burn)}</span></div>` : ''}`;
+}
+
+function drawBudget(snap, d) {
+  const id = snap.provider;
+  const canvas = document.getElementById('wb-chart-' + id);
+  if (!canvas) return;
+  const mode = _budgetMode.get(id) || 'remaining';
+  const remaining = d.remaining;
+  const panel = document.getElementById('wb-forecast-' + id);
+  if (panel) panel.innerHTML = wbForecastHtml(d.forecast, remaining, mode);
+  if (_wbCharts[id]) { _wbCharts[id].destroy(); delete _wbCharts[id]; }
+  if (!(remaining?.actual.length ?? d.hasSeriesData)) {
+    canvas.closest('.wb-chart-wrap').innerHTML = '<div class="wb-hint">No quota history available yet.</div>';
+    return;
+  }
+  const weekly = snap.windows.find(w => w.name === 'weekly');
+  _wbCharts[id] = QB.weeklyBudgetChart(canvas.getContext('2d'), d.series, d.forecast,
+    weekly?.resetsAt ?? null, id, remaining, mode);
+  const legend = document.getElementById('wb-legend-' + id);
+  if (!legend || !remaining) return;
+  const last = remaining.actual.at(-1);
+  const pct = Math.round(mode === 'used' ? 100 - last.y : last.y);
+  const time = x => new Date(x).toLocaleString('en-US', { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const title = `${pct}% ${mode} · ${time(last.x)}`;
+  const keys = [`<span class="wb-measured">${QB.esc(title)}</span>`];
+  if (remaining.guide.length) keys.push('<span class="wb-ideal">Even use</span>');
+  if (remaining.projected.length) keys.push(`<span class="wb-key ${d.forecast.primaryLastsUntilReset ? '' : 'wb-early'}">${d.forecast.primaryKind === 'profile' ? 'Weekly' : 'Linear'} forecast</span>`);
+  if (remaining.bonuses.length) keys.push(`<span class="wb-reset-key" tabindex="0" data-tip="${QB.esc(remaining.bonuses.map(time).join('\n'))}">Bonus reset × ${remaining.bonuses.length}</span>`);
+  if (remaining.gaps) keys.push(`<span>${remaining.gaps} data gap${remaining.gaps === 1 ? '' : 's'}</span>`);
+  if (remaining.outdated) keys.push('<span class="b-warn">Last successful reading</span>');
+  legend.innerHTML = keys.join('');
+  canvas.setAttribute('aria-label', 'Weekly quota · ' + title);
 }
 
 async function hydrateWindowBudgets(snapshots, gen) {
-  const wanted = snapshots.filter(s => s.windowBudget && !s.windowBudget.learning);
+  const expanded = !!_detail;
+  const wanted = snapshots.filter(s => (s.windowBudget && !s.windowBudget.learning)
+    || (expanded && s.windows.some(w => w.name === 'weekly' && Number.isFinite(w.usedPercent))));
   if (wanted.length === 0) return;
   try {
-    if (!_wbDataPromise) _wbDataPromise = QB.ipc.invoke('windowBudget:get');
+    if (!_wbDataPromise) _wbDataPromise = expanded ? QB.ipc.invoke('windowBudget:get', 'expanded') : QB.ipc.invoke('windowBudget:get');
     const data = await _wbDataPromise;
     if (gen !== _wbGeneration) return;
     if (QB.isPortableDataPreparing(data)) {
@@ -350,26 +397,14 @@ async function hydrateWindowBudgets(snapshots, gen) {
         canvas.closest('.wb-chart-wrap').innerHTML = '<div class="wb-hint">No readings for this window yet.</div>';
         continue;
       }
-      fcEl.innerHTML = wbForecastHtml(d.forecast);
       const row = document.getElementById(`wb-row-${snap.provider}`);
       if (row && d.currentUsage) row.outerHTML = windowBudgetRowHtml(snap, d.currentUsage);
       const summary = document.getElementById(`wb-summary-${snap.provider}`);
       if (summary && d.currentUsage?.bonusResetCount > 0) {
         summary.parentNode.outerHTML = budgetSummary(snap, d.currentUsage);
       }
-      if (_wbCharts[snap.provider]) { _wbCharts[snap.provider].destroy(); delete _wbCharts[snap.provider]; }
-      if (d.hasSeriesData) {
-        const weekly = snap.windows.find(w => w.name === 'weekly');
-        _wbCharts[snap.provider] = QB.weeklyBudgetChart(
-          canvas.getContext('2d'), d.series, d.forecast, weekly?.resetsAt ?? null, snap.provider);
-        const legend = document.getElementById(`wb-legend-${snap.provider}`);
-        const forecast = d.forecast;
-        const showProjection = forecast.projection?.length > 1 || forecast.primaryAt;
-        if (legend) legend.innerHTML = `<span><i class="model-dot"></i>Observed</span>${showProjection ? '<span class="wb-key">Weekly forecast</span>' : ''}`;
-      } else {
-        canvas.closest('.wb-chart-wrap').innerHTML =
-          '<div class="wb-hint">No quota history available yet.</div>';
-      }
+      _budgetReadings.set(snap.provider, { snap, d });
+      drawBudget(snap, d);
     }
   } catch (e) {
     if (gen !== _wbGeneration) return;
@@ -440,13 +475,15 @@ function quotaHtml(snap, win) {
 
 function headerHtml(snap, name, acctIdx, status) {
   const plan = snap.planType?.replace(/^default_claude_/, '').replace(/_/g, ' ');
-  const account = snap.identity?.email && (QB.settings?.anonymizeAccounts !== false ? `Account ${acctIdx}` : snap.identity.email);
+  const account = (snap.liveAccount || snap.identity?.email) && (QB.settings?.anonymizeAccounts !== false
+    ? `Account ${acctIdx}` : snap.liveAccount?.alias || snap.identity?.email || `Account ${acctIdx}`);
+  const editor = QB.accountEditor?.accountButton(snap.liveAccount, account, name + ' · Primary CLI', 'prov-account', snap.identity?.email);
   const label = status ? '' : budgetTitle(snap);
   return `<div class="card-head">
     <i class="drag-dots" aria-hidden="true" data-tip="Drag to reorder, or focus the card and use Alt + arrow keys."></i>
     ${providerIconHtml(snap.provider)}<h2 class="prov-name">${QB.esc(name)}</h2>
     ${plan ? `<span class="qb-tag prov-plan" data-tip="${QB.esc(snap.planType)}">${QB.esc(plan)}</span>` : ''}
-    ${account ? `<span class="prov-account" tabindex="0" data-tip="${QB.esc(account)}">${QB.esc(account)}</span>` : ''}
+    ${editor || (account ? `<span class="prov-account" tabindex="0" data-tip="${QB.esc(account)}">${QB.esc(account)}</span>` : '')}
     ${snap.status === 'stale' ? staleLabel(snap) : ''}
     ${status || `<button data-wb-toggle="wbc-${QB.esc(snap.provider)}" class="card-detail" aria-label="${QB.esc(name)} · ${label}" data-tip="${label}"><i class="qb-chevron"></i></button>`}
   </div>`;
@@ -474,8 +511,8 @@ function renderStandard(snap, name, delay, acctIdx) {
   const fiveH = snap.windows.find(w => w.name === 'fiveHour');
   const weekly = snap.windows.find(w => w.name === 'weekly');
   const effective = effectiveUsageWindow(fiveH, weekly);
-  const other = snap.windows.filter(w => w !== fiveH && w !== weekly);
-  const pace = weekly?.pace;
+  const other = snap.windows.filter(w => w !== fiveH && w !== weekly && !(w.name === 'credits' && snap.amounts?.length));
+  const pace = snap.status === 'ok' ? weekly?.pace : null;
   const extra = other.map(w => `<div class="qb-row bar-sub-row"><span>${QB.esc(w.label || w.name)}</span><b>${Number.isFinite(w.usedPercent) ? Math.round(w.usedPercent) + '%' : '—'}</b></div>`).join('');
   const cost = snap.costFactor;
   const paceHtml = pace ? `<span class="weekly-stage ${paceClass(pace.stage)}" tabindex="0" data-tip="Weekly pace · ${QB.esc(paceLabel(pace.stage))}">${QB.esc(paceLabel(pace.stage))}</span>` : '';
@@ -484,7 +521,9 @@ function renderStandard(snap, name, delay, acctIdx) {
       ${headerHtml(snap, name, acctIdx)}
       <span class="sr-only">Highest usage · ${effectiveUsageLabel(effective)}</span>
       ${quotaHtml(snap, fiveH)}${quotaHtml(snap, weekly)}${extra}
-      ${!snap.windows.length ? '<div class="no-reading">No quota readings available</div>' : ''}
+      ${QB.liveDetails?.summary(snap) ?? ''}
+      ${!snap.windows.length && !snap.scopedLimits?.length && !snap.amounts?.length ? '<div class="no-reading">No quota readings available</div>' : ''}
+      ${QB.liveDetails?.serviceSlot(snap.provider) ?? ''}
     </div>
     ${budgetDetailHtml(snap, weekly)}
     ${cost || pace || snap.status === 'error' ? `<div class="badges">
@@ -508,6 +547,8 @@ function renderCard(snap, idx, acctIdx) {
     <strong>${auth ? 'Sign in to restore live limits' : 'No quota readings available'}</strong>
     <p>${tip}</p>
     ${!auth && snap.errorMessage ? `<p class="b-warn">${QB.esc(snap.errorMessage.slice(0, 160))}</p>` : ''}
+    ${QB.liveDetails?.source(snap) ?? ''}
+    ${QB.liveDetails?.serviceSlot(snap.provider) ?? ''}
     <button class="qb-link" data-live-action="${auth ? 'roots' : 'settings'}">${auth ? 'Review data roots' : 'Network settings'}<i class="qb-chevron"></i></button>
   </article>`;
 }
@@ -519,7 +560,7 @@ function noticeHtml(snap) {
     const time = Number.isFinite(measured)
       ? new Date(measured).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'unknown';
     return `<div class="reading-note qb-row">
-      <span class="muted" tabindex="0" data-tip="Quota values may have changed.">Last reading ${QB.esc(time)}</span>
+      <span class="muted" tabindex="0" data-tip="Quota values may have changed.">Last reading ${QB.esc(time)}${QB.liveDetails?.failure(snap) ?? ''}</span>
       <button class="qb-btn" data-live-action="refresh" aria-label="Refresh now · ${name} and other providers">Refresh now</button></div>`;
   }
   const warning = quotaWarning(snap.windows.find(w => w.name === 'fiveHour'));
@@ -557,6 +598,11 @@ function showDetail(provider, focus = false) {
         `<button data-wb-toggle="wbc-${QB.esc(s.provider)}" aria-pressed="${s === snap}" class="${s === snap ? 'active' : ''}">${QB.esc(providerName(s.provider))}</button>`
       ).join('')}</div>`;
     _wbCharts[provider]?.resize?.();
+    if (focus && (!snap.windowBudget || snap.windowBudget.learning) && !_budgetReadings.has(provider)) {
+      _wbDataPromise = null;
+      QB.clearPortableDataRetry('window-budget');
+      void hydrateWindowBudgets(_snapshots, ++_wbGeneration);
+    }
   } else {
     const health = eligible.length !== _snapshots.length
       ? '<div class="qb-row"><button class="qb-link" data-live-action="history">View history</button><button class="qb-btn" data-live-action="refresh">Refresh now</button></div>'
@@ -588,6 +634,22 @@ function bindLiveDelegates() {
   dashboard.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button) return;
+    if (button.dataset.budgetMode) {
+      const { budgetFor: id, budgetMode: mode } = button.dataset;
+      _budgetMode.set(id, mode);
+      for (const option of button.parentElement.querySelectorAll('[data-budget-mode]')) {
+        option.setAttribute('aria-pressed', String(option === button));
+        option.classList.toggle('active', option === button);
+      }
+      const budget = _budgetReadings.get(id);
+      if (budget) drawBudget(budget.snap, budget.d);
+      return;
+    }
+    if (button.dataset.service) {
+      const url = button.dataset.service === 'claude' ? 'https://status.claude.com/' : 'https://status.openai.com/';
+      void QB.ipc.invoke('shell:open-url', url);
+      return;
+    }
     if (button.dataset.wbToggle) {
       const provider = button.dataset.wbToggle.replace(/^wbc-/, '');
       if (provider !== _detail) showDetail(provider, true);
@@ -597,6 +659,13 @@ function bindLiveDelegates() {
       case 'back': showDetail(null, true); break;
       case 'refresh': document.getElementById('btn-refresh').click(); break;
       case 'settings': document.getElementById('btn-settings').click(); break;
+      case 'service-settings': {
+        document.getElementById('btn-settings').click();
+        const toggle = document.getElementById('tog-service-status');
+        toggle.scrollIntoView({ block: 'center' });
+        toggle.focus({ preventScroll: true });
+        break;
+      }
       case 'roots': QB.openTab('system', 'roots'); break;
       case 'alerts': QB.openTab('notifications', 'rules'); break;
       case 'history': QB.openTab('history'); break;
@@ -642,6 +711,7 @@ QB.renderLive = function renderLive(snapshots) {
   }
   QB.portalTip?.hide();
   const wbGen = ++_wbGeneration;
+  _budgetReadings.clear();
   QB.clearPortableDataRetry('window-budget');
   _wbDataPromise = null;
   if (_detachProviderDrag) { _detachProviderDrag(); _detachProviderDrag = null; }
@@ -676,6 +746,7 @@ QB.renderLive = function renderLive(snapshots) {
     } catch { /* Storage can be disabled. */ }
   }
   showDetail(_detail);
+  QB.liveDetails?.refreshStatus();
   if (QB.providerOrderDrag?.attach) {
     _detachProviderDrag = QB.providerOrderDrag.attach(el, {
       onCommit: async (nextOrder) => {

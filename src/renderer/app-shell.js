@@ -26,6 +26,7 @@
         button.setAttribute('aria-pressed', String(active));
       }
       document.getElementById('view-settings').hidden = !inSettings;
+      QB.liveDetails?.refreshStatus();
       QB.refreshAgents?.();
       QB.refreshAccounts?.();
       const settings = document.getElementById('btn-settings');
@@ -36,6 +37,7 @@
     function switchTab(tab, section) {
       if (!TAB_ORDER.includes(tab)) return;
       inSettings = false;
+      if (activeTab === 'history' && tab !== 'history') QB.historyInsights?.cancel();
       activeTab = tab;
       showView();
       if (tab === 'analytics')     QB.renderAnalytics();
@@ -101,6 +103,7 @@
       const s = await QB.ipc.invoke('settings:get');
       QB.settings = s;
       QB.liveLayout.init();
+      QB.liveDetails?.refreshStatus();
       layoutReady = true;
       QB.refreshAgents?.();
       QB.refreshAccounts?.();
@@ -256,6 +259,8 @@
         document.getElementById('inp-weekend').value = s.weekendWeightPercent ?? 100;
         document.getElementById('tog-resets').checked = s.trackResetCredits !== false;
         document.getElementById('tog-accounts').checked = !!s.additionalAccounts;
+        document.getElementById('tog-service-status').checked = !!s.serviceStatusEnabled;
+        document.getElementById('tog-adaptive').checked = !!s.adaptivePolling;
         document.getElementById('tog-openrouter').checked = !!s.openRouterEnabled;
         document.getElementById('tog-deepseek').checked = !!s.deepSeekEnabled;
         const proxy = s.proxy || { mode: 'auto', url: '' };
@@ -263,6 +268,7 @@
         applyProxyModeUI(['off', 'auto', 'manual'].includes(proxy.mode) ? proxy.mode : 'auto');
         QB.settings = s;
 
+        void QB.accountEditor?.showPin();
         activePillVal = s.pollIntervalSeconds ?? 120;
         const stdVals = [30, 60, 120, 300];
         const closest = stdVals.reduce((a, b) =>
@@ -292,6 +298,8 @@
         weekendWeightPercent: Number(document.getElementById('inp-weekend').value),
         trackResetCredits: document.getElementById('tog-resets').checked,
         additionalAccounts: document.getElementById('tog-accounts').checked,
+        serviceStatusEnabled: document.getElementById('tog-service-status').checked,
+        adaptivePolling: document.getElementById('tog-adaptive').checked,
         openRouterEnabled: document.getElementById('tog-openrouter').checked,
         deepSeekEnabled: document.getElementById('tog-deepseek').checked,
         pricingOfflineMode:  document.getElementById('tog-offline').checked,
@@ -312,6 +320,7 @@
         if (QB.clearModelsCache) QB.clearModelsCache();
         const privacyChanged = QB.settings?.anonymizeAccounts !== payload.anonymizeAccounts;
         QB.settings = { ...(QB.settings || {}), ...payload };
+        void QB.accountEditor?.showPin();
         if (privacyChanged) {
           QB.resetHistoryPrivacy?.();
           QB.refreshAgents?.();
@@ -646,7 +655,7 @@
       const offline = !snapshots.length || failed.length === snapshots.length;
       const label = offline ? 'Live data unavailable' : failed.length ? 'Some limits unavailable'
         : stale.length > 1 ? 'Readings are stale' : stale.length ? `${stale[0].provider === 'codex' ? 'Codex' : 'Claude'} data is stale`
-        : accountWarning === null ? 'Primary accounts online' : accountWarning || 'All systems online';
+        : accountWarning === null ? 'Primary accounts online' : accountWarning || 'Quota readings current';
       document.body.style.setProperty('--health-color', offline ? 'var(--gray)' : stale.length || failed.length || accountWarning ? 'var(--yellow)' : 'var(--green)');
       const sec = lastRefreshedAt ? Math.max(0, Math.round((Date.now() - lastRefreshedAt.getTime()) / 1000)) : null;
       const time = sec === null ? 'Waiting for data' : sec < 10 ? 'Checked just now' :

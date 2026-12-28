@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { _electron } = require('playwright-core');
 const design = require('./electron-design-regressions.cjs');
+const liveChecks = require('./electron-live-regressions.cjs');
 
 delete process.env.ELECTRON_RUN_AS_NODE;
 
@@ -20,7 +21,7 @@ delete process.env.ELECTRON_RUN_AS_NODE;
     await fs.writeFile(path.join(cache, 'usage-snapshots.json'), '');
     electron = await _electron.launch({
       args: [root],
-      env: { ...process.env, QB_FIXTURE_ROOT: root, USERPROFILE: root, HOME: root }
+      env: { ...process.env, QB_FIXTURE_ROOT: root, USERPROFILE: root, HOME: root, CODEX_HOME: '', CLAUDE_CONFIG_DIR: '' }
     });
     const page = await electron.firstWindow();
     const errors = [];
@@ -178,6 +179,49 @@ delete process.env.ELECTRON_RUN_AS_NODE;
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     }
 
+    const source = path.join(root, 'review-home', 'sessions');
+    await fs.mkdir(source, { recursive: true });
+    await electron.evaluate(() => global.smokeReviewRoots(true));
+    const sample = JSON.stringify({ type: 'result', timestamp: new Date(Date.now() - 3 * 3600000).toISOString(),
+      model: 'gpt-5.4', usage: { input_tokens: 100, output_tokens: 20 } });
+    await fs.writeFile(path.join(source, 'private-test-session.jsonl.zst'), require('node:zlib').zstdCompressSync(Buffer.from(sample)));
+    const revision = await electron.evaluate(() => global.smokeUsageStore.getRevision());
+    const live = await electron.evaluate(() => global.smokeReadUsageWindow());
+    assert.ok(live.tokenUsage.totalTokens > 0);
+    assert.ok(live.missingPricingModels.includes('fixture-unpriced'));
+    const guards = await page.evaluate(async () => {
+      const first = QB.ipc.invoke('system:review-usage');
+      const busy = await QB.ipc.invoke('system:review-usage');
+      await QB.ipc.invoke('system:cancel-usage-review');
+      let blocked = false;
+      try { await QB.ipc.invoke('system:review-usage', { apply: true }); } catch { blocked = true; }
+      return [(await first).error, busy.error, blocked];
+    });
+    assert.deepEqual(guards, ['cancelled', 'busy', true]);
+    await page.click('#sys-review-usage');
+    await page.waitForSelector('#sys-review-result table');
+    assert.match(await page.innerText('#sys-review-result'), /History was left unchanged/);
+    assert.doesNotMatch(await page.innerText('#sys-review-result'), /private-test-session/);
+    assert.equal(await electron.evaluate(() => global.smokeUsageStore.getRevision()), revision);
+    await page.locator('#sys-review').evaluate(el => el.scrollIntoView());
+    await page.screenshot({ animations: 'disabled', path: path.join(output, 'system-history-summary.png') });
+    await page.locator('#sys-review-result summary').first().click();
+    assert.match(await page.innerText('#sys-review-result'), /1 \/ 1/);
+    assert.match(await page.innerText('#sys-review-result'), /Same time and usage under another ID/);
+    assert.match(await page.innerText('#sys-review-result'), /Stored period · UTC/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await page.getByText('Stored period · UTC', { exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ animations: 'disabled', path: path.join(output, 'system-history-review.png') });
+    await page.locator('#sys-review-result summary').first().click();
+    await page.locator('#sys-review-result summary').last().click();
+    assert.equal(await page.locator('.sys-review-months table').isVisible(), true);
+    assert.match(await page.innerText('.sys-review-months'), /Usage differs/);
+    await page.locator('.sys-review-months').scrollIntoViewIfNeeded();
+    await page.screenshot({ animations: 'disabled', path: path.join(output, 'system-history-months.png') });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await page.locator('#sys-review-result summary').last().click();
+    await electron.evaluate(() => global.smokeReviewRoots(false));
+    process.stdout.write('History review and stored live costs verified\n');
     await require('./electron-renderer-regressions.cjs')(electron, page, output);
     await page.click('#system-content [data-section=roots]');
     await page.fill('#sys-codex-root-new', 'C:\\draft-root');
@@ -214,6 +258,8 @@ delete process.env.ELECTRON_RUN_AS_NODE;
     assert.equal(await page.evaluate(() => { try { QB.ipc.invoke('arbitrary:channel'); return false; } catch { return true; } }), true);
     assert.equal(await page.evaluate(() => { try { QB.ipc.invoke('settings:save', null); return false; } catch { return true; } }), true);
     await design.dashboard(electron, page, output);
+    await liveChecks.dashboard(electron, page, output);
+    await require("./electron-report-regressions.cjs")(electron, page, output, root);
     assert.equal(await page.evaluate(() => window.open('https://example.com') === null), true);
     await page.evaluate(() => { location.href = 'https://example.com'; });
     assert.match(page.url(), /index\.html$/);
@@ -246,11 +292,27 @@ delete process.env.ELECTRON_RUN_AS_NODE;
     assert.equal(await onboarding.evaluate(() => performance.getEntriesByType('resource').some(entry => /^https?:/.test(entry.name))), false);
     assert.equal(await onboarding.evaluate(() => QB.ipc.invoke('settings:get').then(() => false, () => true)), true);
     await onboarding.screenshot({ animations: 'disabled', path: path.join(output, 'onboarding.png') });
-    // Do not change the machine's login settings during fixture verification.
+    // Closing the window can beat the click acknowledgement. Require both the
+    // real completion message and a closed window, and block any login change.
+    await electron.evaluate(({ app, ipcMain }) => {
+      global.smokeSetup = { completed: false, loginWrites: 0 };
+      app.setLoginItemSettings = () => { global.smokeSetup.loginWrites++; };
+      ipcMain.once('onboarding:complete', (_event, data) => {
+        global.smokeSetup.completed = data?.autostart === false;
+      });
+    });
     await onboarding.locator('label.tgl').click();
     assert.equal(await onboarding.locator('#tog-autostart').isChecked(), false);
-    await onboarding.click('#btn-start');
+    await Promise.all([
+      onboarding.waitForEvent('close', { timeout: 10000 }),
+      onboarding.click('#btn-start').catch(error => {
+        if (!/Target page, context or browser has been closed/.test(error.message)) throw error;
+      }),
+    ]);
+    assert.deepEqual(await electron.evaluate(() => global.smokeSetup), { completed: true, loginWrites: 0 });
+    console.log('Onboarding completion and unchanged autostart verified');
     await design.tray(electron, output);
+    await liveChecks.tray(electron, output);
     assert.deepEqual(errors, []);
     process.stdout.write(JSON.stringify({ electron: runtime, dashboardSizes: ['900x660', '750x520'], tabs: 7, portableStates: 3, ipcRejections: 'passed', rendererRegressions: 'passed', designRegressions: 'passed', screenshots: output }) + '\n');
   } finally {

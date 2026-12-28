@@ -1,5 +1,6 @@
 import type { ReportRequest, ReportResult, ReportRow } from "./types";
 import { basenameAnySeparator } from "../shared/projectName";
+import { safeModelLabel } from "./safeModelLabel";
 
 export interface ExportRequest {
   format: "csv" | "json";
@@ -10,6 +11,7 @@ export interface ExportRequest {
   timezone: string;
   provider: "all" | "claude" | "codex";
   projectLabel?: string;
+  noCost?: boolean;
 }
 
 export function exportQuery(query: ExportRequest): ReportRequest & { projectLabel?: string } {
@@ -21,6 +23,15 @@ export function exportQuery(query: ExportRequest): ReportRequest & { projectLabe
   };
 }
 
+function metrics(row: ReportResult["totals"], noCost?: boolean, partialPricing?: boolean) {
+  return {
+    inputTokens: row.inputTokens, outputTokens: row.outputTokens,
+    cacheReadTokens: row.cacheReadTokens, cacheCreationTokens: row.cacheCreationTokens,
+    totalTokens: row.totalTokens,
+    ...(noCost ? {} : { costUSD: row.costUSD, partialPricing: Boolean(partialPricing) }),
+  };
+}
+
 // Never include source paths, raw session identifiers, plan changes or provider identities.
 function exportRow(row: ReportRow, query: ExportRequest, index: number) {
   return {
@@ -29,10 +40,8 @@ function exportRow(row: ReportRow, query: ExportRequest, index: number) {
     project: query.view === "periods" ? query.projectLabel ?? ""
       : basenameAnySeparator(row.project ?? row.directory) ?? "Unknown project",
     session: query.view === "sessions" ? `Session ${index + 1}` : "",
-    models: row.models,
-    inputTokens: row.inputTokens, outputTokens: row.outputTokens,
-    cacheReadTokens: row.cacheReadTokens, cacheCreationTokens: row.cacheCreationTokens,
-    totalTokens: row.totalTokens, costUSD: row.costUSD, partialPricing: Boolean(row.partialPricing),
+    models: row.models.filter((model): model is string => typeof model === "string").map(safeModelLabel),
+    ...metrics(row, query.noCost, row.partialPricing),
   };
 }
 
@@ -48,10 +57,11 @@ export function groupProjectRows(rows: ReportRow[]): ReportRow[] {
   const groups = new Map<string, ReportRow>();
   for (const row of rows) {
     const project = basenameAnySeparator(row.project ?? row.directory) ?? "Unknown project";
-    const key = row.provider + ":" + project;
+    const key = row.provider + ":" + (row.projectId ? "id/" + row.projectId : project);
     const group = groups.get(key);
     if (!group) groups.set(key, {
       bucket: "", project, provider: row.provider, models: row.models,
+      ...(row.projectId ? { projectId: row.projectId } : {}),
       inputTokens: row.inputTokens, outputTokens: row.outputTokens,
       cacheReadTokens: row.cacheReadTokens, cacheCreationTokens: row.cacheCreationTokens,
       totalTokens: row.totalTokens, costUSD: row.costUSD, partialPricing: Boolean(row.partialPricing),
@@ -70,16 +80,17 @@ export function groupProjectRows(rows: ReportRow[]): ReportRow[] {
 export function serializeReport(report: ReportResult, query: ExportRequest): string {
   const source = query.view === "projects" ? groupProjectRows(report.rows) : report.rows;
   const rows = source.map((row, i) => exportRow(row, query, i));
-  if (query.view === "projects") rows.sort((a, b) => b.costUSD - a.costUSD);
-  if (!rows.length) throw new Error("No rows to export");
+  if (query.view === "projects") rows.sort((a, b) => query.noCost
+    ? b.totalTokens - a.totalTokens : (b.costUSD ?? 0) - (a.costUSD ?? 0));
   if (query.format === "json") {
     return JSON.stringify({
       generatedAt: report.generatedAt, view: query.view, timezone: query.timezone,
       since: query.since, until: query.until, provider: query.provider,
       resolution: query.view === "periods" ? query.type : undefined,
-      totals: { ...report.totals, partialPricing: rows.some(row => row.partialPricing) }, rows,
+      totals: metrics(report.totals, query.noCost, rows.some(row => row.partialPricing)), rows,
     }, null, 2) + "\n";
   }
-  const lines = [Object.keys(rows[0]), ...rows.map(row => Object.values(row))];
+  const headers = rows[0] ?? { period: "", provider: "", project: "", session: "", models: [], ...metrics(report.totals, query.noCost) };
+  const lines = [Object.keys(headers), ...rows.map(row => Object.values(row))];
   return "\uFEFF" + lines.map(line => line.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }

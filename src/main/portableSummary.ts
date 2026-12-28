@@ -3,7 +3,7 @@ import type { PortableUsageStore } from "../portable/usageStore";
 import { makeFxLookup } from "../pricing/fx-fetcher";
 import { periodSubCostUSD } from "../pricing/plan-cost";
 import { generateUsageReport } from "../reports/reportService";
-import { basenameAnySeparator } from "../shared/projectName";
+import { projectKey } from "../shared/projectIdentity";
 import { zonedDayKey } from "../shared/zonedDate";
 import { buildSparkline7d, buildTopModels, computeAvgSessionMinutes, localDayKey, type AnalyticsSummary } from "./analyticsSummary";
 import type { AnalyticsSummaryTaskInput } from "./analyticsWorker";
@@ -39,7 +39,7 @@ export async function buildPortableSummary(
     days.add(input.timeZone ? zonedDayKey(new Date(event.occurredAt), input.timeZone) : day);
     if (event.provider === "claude") {
       claudeEntries.push({ timestamp: event.occurredAt, session: event.sessionKey,
-        project: basenameAnySeparator(event.projectName) ?? "Unknown project" });
+        project: projectKey(event.projectName, event.projectId) });
     }
   }
   const activeDays = days.size;

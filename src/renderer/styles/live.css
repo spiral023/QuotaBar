@@ -114,8 +114,18 @@
 .prov-logo { width: 100%; height: 100%; object-fit: contain; display: block; }
 .prov-name { font-size: 19px; letter-spacing: -.5px; }
 .prov-account, .prov-plan { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; display: block; }
-.prov-plan { max-width: 28%; text-transform: capitalize; }
+.prov-plan { flex-shrink: 0; max-width: 24%; text-transform: capitalize; }
+.card-head:has(.b-stale) .prov-plan { max-width: 15%; }
 .prov-account { font-size: 12px; color: var(--t300); }
+.account-edit { text-align: left; }
+.account-edit:hover, .account-edit[data-pinned="true"] { color: var(--green); }
+#account-editor { width: min(390px, 94%); }
+#account-editor p { font-size: 12px; line-height: 1.5; margin-top: 6px; }
+#account-name, #tray-account-name, .linked-row .account-edit { overflow-wrap: anywhere; white-space: normal; }
+#account-close, #tray-unpin { flex: none; }
+#account-editor .account-field { display: grid; gap: 7px; font-size: 13px; margin-block: 14px; }
+#account-alias { width: 100%; }
+#tray-account-name { display: block; font-size: 12px; }
 .card-detail { padding: 5px; margin: -4px 0 -4px auto; width: 28px; height: 28px; border-radius: var(--r-btn); }
 .card-detail:hover { background: #ffffff10; color: var(--green); }
 .bar-group { margin: 10px 0 8px; }
@@ -153,6 +163,29 @@
 .reading-note { border-top: 1px solid var(--border); margin-top: 9px; padding-top: 8px; font-size: 12px; }
 .reading-note .qb-btn { min-height: 28px; padding-block: 4px; }
 .reading-note .qb-link { margin-top: 4px; }
+.live-summary, .live-service, .live-source, .specific-limit, .live-balance {
+  font-size: 12px; line-height: 1.5; overflow-wrap: anywhere;
+}
+.live-summary {
+  display: flex; position: relative; flex-wrap: wrap; column-gap: 12px;
+  margin-top: 9px; padding: 6px 21px 6px 9px; width: 100%; text-align: left;
+  color: var(--t200); background: color-mix(in srgb, var(--prov) 7%, transparent); border-radius: 6px;
+}
+.live-summary:hover { background: color-mix(in srgb, var(--prov) 13%, transparent); }
+.live-summary .qb-chevron { position: absolute; right: 9px; top: calc(50% - 3px); }
+.live-summary .muted { font-weight: 400; }
+.live-details { margin-top: 12px; display: grid; gap: 8px; }
+.live-details > .qb-link { justify-self: start; }
+.live-details h2 { margin: 0; }
+.live-service, .live-balance { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; justify-content: space-between; }
+.card-body .live-service { margin-top: 6px; }
+.live-service .qb-link { min-height: 22px; font-size: inherit; white-space: normal; text-align: left; }
+.live-service .unconfirmed { color: var(--t300); }
+.live-service .service-info { width: 100%; color: var(--t200); }
+.specific-limit { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(140px, 1fr); gap: 12px; }
+.specific-limit > :last-child { text-align: right; }
+.live-details .live-source { border-top: 1px solid var(--border); padding-top: 8px; }
+.live-details h2 + .live-source { border: 0; padding: 0; }
 
 /* Forecast and budget drill-down */
 .details-open .content { grid-template-columns: minmax(0, 1fr); }
@@ -163,7 +196,17 @@
 .wb-chart-wrap { position: relative; height: clamp(172px, 26vh, 300px); margin-block: 15px 10px; }
 .wb-chart-wrap canvas { display: block; }
 .wb-hint { display: grid; place-items: center; height: 100%; color: var(--t400); text-align: center; }
-.wb-key::before { content: ''; display: inline-block; border-top: 2px dashed var(--green); width: 15px; vertical-align: middle; margin-right: 6px; }
+.wb-view { flex-wrap: wrap; gap: 7px; }
+.wb-view .qb-segment button { font-size: 12px; }
+.wb-legend { display: flex; flex-wrap: wrap; gap: 6px 13px; font-size: 11.5px; }
+.wb-legend :is(.wb-key,.wb-ideal,.wb-measured,.wb-reset-key)::before {
+  content: ''; display: inline-block; border-top: 2px dashed var(--green); width: 15px;
+  vertical-align: middle; margin-right: 5px;
+}
+.wb-legend .wb-key.wb-early::before { border-color: #ff938e; }
+.wb-legend .wb-ideal::before { border-top: 2px dotted #a4aebe; }
+.wb-legend .wb-measured::before { border-top: 2px solid var(--prov); }
+.wb-legend .wb-reset-key::before { border-color: #ffc477; }
 .wb-forecast { margin-top: 18px; }
 .wb-forecast strong { display: block; font-size: 18px; letter-spacing: -.45px; margin-bottom: 5px; }
 .wb-forecast .muted { margin-bottom: 13px; }

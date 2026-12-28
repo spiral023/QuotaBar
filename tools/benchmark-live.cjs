@@ -80,7 +80,10 @@ delete process.env.ELECTRON_RUN_AS_NODE;
     assert.equal(result.tray.agentCalls, 0);
     result.burst = await page.evaluate(async () => {
       const start = performance.now();
-      await Promise.all(Array.from({ length: 10 }, () => QB.ipc.invoke('accounts:get')));
+      const responses = await Promise.all(Array.from({ length: 10 }, () => QB.ipc.invoke('accounts:get')));
+      if (!responses.every(rows => rows.length === 10 && rows.every(row => row.status === 'ok'))) {
+        throw new Error('A concurrent caller lost account readings');
+      }
       return performance.now() - start;
     });
     result.afterBurst = await sample();

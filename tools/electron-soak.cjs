@@ -33,6 +33,7 @@ delete process.env.ELECTRON_RUN_AS_NODE;
     await page.evaluate(() => { window.soakData = QB.createAnalyticsData(); });
     cdp = await page.context().newCDPSession(page);
     const started = performance.now(), samples = [], now = Date.now(); let cycles = 0, inserted = 0, nextSample = started;
+    let quotaViews = 0;
     const tabs = ['analytics', 'models', 'history', 'system', 'live', 'notifications', 'plans'];
     async function checkpoint() {
       await page.click('#tab-analytics'); await page.waitForSelector('#an-line-canvas');
@@ -75,6 +76,18 @@ delete process.env.ELECTRON_RUN_AS_NODE;
         await page.waitForSelector('#agent-list .agent-grid strong');
         await page.click('[data-fold="agents"]');
         await page.waitForFunction(() => !document.querySelector('#agent-list *'));
+        await electron.evaluate(() => global.smokeLive('fresh'));
+        await page.click('[data-provider=codex] .live-summary');
+        await page.waitForFunction(() => document.getElementById('wb-legend-codex')?.textContent.includes('Even use'));
+        for (const [mode, percent] of [['used', 33], ['remaining', 67]]) {
+          await page.click('#wbc-codex [data-budget-mode=' + mode + ']');
+          assert.equal(await page.evaluate(() => Chart.getChart(document.getElementById('wb-chart-codex')).data.datasets[0].data.at(-1).y), percent);
+        }
+        await page.click('#live-head [data-wb-toggle=wbc-claude]');
+        await page.waitForFunction(() => document.getElementById('wb-forecast-claude')?.textContent.includes('Forecast paused'));
+        await page.click('[data-live-action=back]');
+        await electron.evaluate(() => global.smokeLive('restore'));
+        quotaViews++;
       }
       const query = { since: new Date(now - (cycles % 48 + 1) * 86400000).toISOString().slice(0, 10),
         until: new Date(now).toISOString().slice(0, 10), timeZone: 'UTC' };
@@ -95,7 +108,7 @@ delete process.env.ELECTRON_RUN_AS_NODE;
       assert.ok(samples.at(-1).mainHeapMiB - steady[0].mainHeapMiB < 16, 'Main heap kept growing after warmup');
     }
     await page.screenshot({ animations: 'disabled', path: path.join(output, 'electron-soak-end.png') });
-    const result = { passed: true, minutes, elapsedSeconds: Math.round((performance.now() - started) / 1000), count, cycles, inserted, samples };
+    const result = { passed: true, minutes, elapsedSeconds: Math.round((performance.now() - started) / 1000), count, cycles, inserted, quotaViews, samples };
     await fs.writeFile(path.join(output, 'electron-soak.json'), JSON.stringify(result, null, 2));
     process.stdout.write(JSON.stringify({ ...result, samples: undefined }) + '\n');
   } catch (error) {

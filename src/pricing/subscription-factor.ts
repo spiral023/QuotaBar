@@ -10,10 +10,14 @@ import { LiteLLMFetcher } from "./litellm-fetcher";
 import { HistoricalPricingResolver, resolveUsagePrices } from "./historical-pricing-resolver";
 import { periodSubCostUSD } from "./plan-cost";
 import { log } from "../main/logging";
+import type { UsageWindow, WindowRequest } from "../portable/usageWindow";
+
+type ReadWindow = (request: WindowRequest) => Promise<UsageWindow | undefined>;
 
 export class PricingEngine {
   private readonly fetcher: LiteLLMFetcher;
   private readonly pricingResolver: HistoricalPricingResolver;
+  private readonly readWindow?: ReadWindow;
 
   constructor(
     private readonly settings: Settings,
@@ -25,10 +29,11 @@ export class PricingEngine {
     // Engine die im Konstruktor injizierten Settings, bleibt also eine reine Funktion
     // ihrer Eingaben.
     private readonly settingsProvider?: () => Promise<Settings>,
-    options?: { pricingResolver?: HistoricalPricingResolver },
+    options?: { pricingResolver?: HistoricalPricingResolver; readWindow?: ReadWindow },
   ) {
     this.fetcher = new LiteLLMFetcher(settings.pricingOfflineMode);
     this.pricingResolver = options?.pricingResolver ?? new HistoricalPricingResolver(this.fetcher);
+    this.readWindow = options?.readWindow;
   }
 
   private async resolveSettings(): Promise<Settings> {
@@ -38,6 +43,9 @@ export class PricingEngine {
   async calculateFactor(snapshot: UsageSnapshot): Promise<CostFactorResult | undefined> {
     if (snapshot.status === "error" || snapshot.status === "not_authenticated") return undefined;
     try {
+      if (this.readWindow && (snapshot.provider === "codex" || snapshot.provider === "claude")) {
+        return await this.storedFactor(snapshot.provider, this.readWindow);
+      }
       switch (snapshot.provider) {
         case "claude": return await this.calculateClaudeFactor(snapshot);
         case "codex": return await this.calculateCodexFactor();
@@ -47,6 +55,25 @@ export class PricingEngine {
       log.warn(`Cost factor calculation failed for ${snapshot.provider}: ${error instanceof Error ? error.message : String(error)}`);
       return undefined;
     }
+  }
+
+  private async storedFactor(provider: "claude" | "codex", read: ReadWindow): Promise<CostFactorResult | undefined> {
+    const { plans, costWindow } = await this.resolveSettings();
+    const window = resolveBillingWindow(costWindow);
+    const usage = await read({ provider, since: window.start.toISOString(), until: window.end.toISOString() });
+    if (!usage) return;
+    const { apiCostUSD, tokenUsage, first, missingPricingModels } = usage;
+    const { subscriptionCostUSD, windowDays } = await subscriptionForWindow(plans, provider, window,
+      first ? [{ timestamp: first }] : []);
+    const incomplete = missingPricingModels.length > 0;
+    const factor = first && !incomplete && subscriptionCostUSD > 0 ? apiCostUSD / subscriptionCostUSD : null;
+    return {
+      apiCostUSD, tokenUsage, subscriptionCostUSD, windowDays, factor,
+      windowLabel: costWindow, calculationMode: window.calculationMode,
+      isEstimate: !first || incomplete,
+      label: first ? formatLabel(apiCostUSD, factor, incomplete) : "No logs available",
+      ...(incomplete ? { missingPricingModels } : {}),
+    };
   }
 
   private async calculateClaudeFactor(snapshot: UsageSnapshot): Promise<CostFactorResult> {
@@ -75,9 +102,11 @@ export class PricingEngine {
       if (!pricing) continue;
       apiCostUSD += calculateCostFromTokens(
         {
+          model: entry.model, timestamp: entry.timestamp,
           input_tokens: entry.inputTokens,
           output_tokens: entry.outputTokens,
           cache_creation_input_tokens: entry.cacheCreationTokens,
+          cache_creation_1h_input_tokens: entry.cacheCreation1hTokens,
           speed: entry.speed,
           cache_read_input_tokens: entry.cacheReadTokens,
         },
@@ -130,7 +159,8 @@ export class PricingEngine {
       };
     }
     const configPaths = this.codexConfigPath ?? getCodexConfigPaths({ codexHomes: currentSettings.codexHomes ?? [] });
-    const speedTier = await readCodexSpeedTierFromPaths(Array.isArray(configPaths) ? configPaths : [configPaths]);
+    const paths = Array.isArray(configPaths) ? configPaths : [configPaths];
+    const speedTier = paths.length === 1 ? await readCodexSpeedTierFromPaths(paths) : "standard";
     const { apiCostUSD, missingPricingModels } = await calculateCodexUsageCost(events, this.pricingResolver, speedTier);
     const incomplete = missingPricingModels.length > 0;
     const factor = !incomplete && subscriptionCostUSD > 0 ? apiCostUSD / subscriptionCostUSD : null;

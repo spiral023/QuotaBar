@@ -1,5 +1,5 @@
 import { getSharedUsageStore } from "../portable/usageStore";
-import { basenameAnySeparator } from "../shared/projectName";
+import { projectKey } from "../shared/projectIdentity";
 import { generateUsageReport, portableReadRange } from "./reportService";
 import type { ReportRequest, ReportResult } from "./types";
 
@@ -19,7 +19,7 @@ export async function runPortableReports(
   if (!providers && projectName === undefined) return [await generateUsageReport(query, { usageStore })];
   const events = projectName === null ? [] : await usageStore.read(portableReadRange(request.since, request.until));
   const usageEvents = projectName === undefined ? events
-    : events.filter(event => (basenameAnySeparator(event.projectName) ?? "Unknown project") === projectName);
+    : events.filter(event => projectKey(event.projectName, event.projectId) === projectName);
   return Promise.all((providers ?? [request.provider]).map(provider =>
     generateUsageReport({ ...query, provider }, { usageEvents })));
 }

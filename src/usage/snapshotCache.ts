@@ -1,21 +1,25 @@
 import fs from "node:fs/promises";
-import path from "node:path";
+import { writeFileAtomic } from "../shared/atomicFile";
 import type { UsageSnapshot } from "../providers/types";
 
 export async function loadCachedSnapshots(cachePath: string): Promise<UsageSnapshot[]> {
   try {
     const parsed = JSON.parse(await fs.readFile(cachePath, "utf8")) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isUsageSnapshot);
+    return parsed.filter(isUsageSnapshot).map(withoutLiveDetails);
   } catch {
     return [];
   }
 }
 
+function withoutLiveDetails({ resetInventory: _liveOnly, amounts: _amounts, scopedLimits: _limits,
+  retryAt: _retry, ...snapshot }: UsageSnapshot): UsageSnapshot {
+  return snapshot;
+}
+
 export async function saveCachedSnapshots(cachePath: string, snapshots: UsageSnapshot[]): Promise<void> {
-  await fs.mkdir(path.dirname(cachePath), { recursive: true });
-  const persisted = snapshots.map(({ resetInventory: _liveOnly, ...snapshot }) => snapshot);
-  await fs.writeFile(cachePath, `${JSON.stringify(persisted, null, 2)}\n`, "utf8");
+  const persisted = snapshots.map(withoutLiveDetails);
+  await writeFileAtomic(cachePath, `${JSON.stringify(persisted, null, 2)}\n`, { createParent: true, mode: 0o600 });
 }
 
 export function markSnapshotsFromCache(snapshots: UsageSnapshot[], nowIso = new Date().toISOString()): UsageSnapshot[] {

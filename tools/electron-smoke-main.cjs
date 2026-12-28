@@ -14,6 +14,14 @@ const { getSharedUsageStore } = require('../dist/portable/usageStore');
 const { markMigrationRunning, markMigrationComplete, markMigrationFailed } = require('../dist/portable/migration');
 const { getPortableMigrationPath, getPortableQuotaDir } = require('../dist/config/paths');
 const { UsageWorkerClient } = require('../dist/main/usageWorkerClient');
+const { getRuntimeAgentRoots, setRuntimeAgentRoots } = require('../dist/main/agentRootDiscovery');
+const defaultRoots = getRuntimeAgentRoots();
+global.smokeReviewRoots = enabled => setRuntimeAgentRoots(enabled
+  ? { claudeRoots: [], codexHomes: [path.join(fixtureRoot, 'review-home')] }
+  : defaultRoots);
+global.smokeTurnRoots = enabled => setRuntimeAgentRoots(enabled
+  ? { claudeRoots: [], codexHomes: [path.join(fixtureRoot, 'timing-home')] }
+  : defaultRoots);
 const { initializeUpdater } = require('../dist/main/updater');
 const { openOnboardingWindow } = require('../dist/main/onboardingWindow');
 global.smokeOpenOnboarding = () => openOnboardingWindow([]);
@@ -37,15 +45,19 @@ app.whenReady().then(async () => {
   if (!Number.isSafeInteger(count) || count < 1 || count > 1000000) throw new Error('Invalid synthetic event count');
   const spacing = Math.min(3600_000, 360 * 86400000 / count);
   global.smokeUsageStore = store;
+  const timingSession = benchmark ? undefined : await require('./electron-report-fixture.cjs')(fixtureRoot, now - spacing);
+
   await store.upsert(Array.from({ length: count }, (_, index) => ({
     schemaVersion: 1, id: String(index).padStart(64, '0'), provider: index % 2 ? 'codex' : 'claude',
     occurredAt: new Date(now - (benchmark && index < 600 ? index * 2000 : index * spacing)).toISOString(),
     projectName: index % 4 < 2 ? 'private-alpha' : 'private-beta',
-    model: index === 1 ? 'fixture-unpriced' : index % 2 ? 'gpt-6.3-astra' : 'claude-sonnet-5-5', sessionKey: `synthetic-${Math.floor(index / 6)}`,
+    ...(!benchmark ? { projectId: (index % 4 < 2 ? 'a' : 'b').repeat(64), modelOrigin: 'reported' } : {}),
+    model: index === 1 ? 'fixture-unpriced' : index % 2 ? 'gpt-6.3-astra' : 'claude-sonnet-5-5', sessionKey: index === 1 && timingSession ? timingSession : `synthetic-${Math.floor(index / 6)}`,
     source: index % 2 ? 'codex-log' : 'claude-log', synthetic: false,
     inputTokens: 950, outputTokens: 100, cacheReadTokens: 100, cacheCreationTokens: 50, reasoningOutputTokens: 0,
     ...(index === 1 ? {} : {
       costUSD: 0.01, inputCostUSD: 0.007, outputCostUSD: 0.002, cacheReadCostUSD: 0.001, cacheCreationCostUSD: 0,
+      ...(!benchmark ? { priceOrigin: index % 2 ? 'historical' : 'recorded' } : {}),
     }),
   })));
   global.smokeSetState = async state => {
@@ -117,13 +129,24 @@ app.whenReady().then(async () => {
       return Response.json({ data: { usage: 1 }, balance_infos: [{ currency: 'USD', total_balance: '2' }] });
     };
     const { TrayController } = require('../dist/main/tray');
-    global.benchTray = new TrayController([], { onRefresh() {} }, async () => {});
+    global.benchTray = new TrayController([], { onRefresh() {}, catchUpAfterIdle() {} }, async () => {});
     global.benchTray.getTray().removeAllListeners();
   }
   const usage = new UsageWorkerClient(getPortableMigrationPath(), {
     getModelPricingBatch: async () => { throw new Error('Offline fixture'); },
   }, getPortableQuotaDir());
+  global.smokeReadUsageWindow = () => usage.usageWindow({
+    provider: 'codex', since: new Date(0).toISOString(), until: new Date().toISOString(),
+  });
   global.smokeController = new DetailsWindowController(() => null, undefined, undefined, {
+    readPublicStatus: async () => {
+      global.smokeStatusCalls++;
+      return [
+        { provider: 'claude', state: 'operational', checkedAt: Date.now() },
+        { provider: 'codex', state: 'incident', component: 'CLI', title: 'Elevated error rate',
+          reportedAt: Date.now() - 1500000, checkedAt: Date.now() },
+      ];
+    },
     runReports: query => usage.runReports(query),
     allTimeSummary: input => usage.summary(input),
     readAccounts: benchmark ? undefined : async (settings, _, refresh) => [
@@ -132,7 +155,9 @@ app.whenReady().then(async () => {
       ...(settings.deepSeekEnabled ? [{ provider: 'deepseek', label: 'DeepSeek', metrics: ['Balance USD 12.30'], status: 'ok' }] : []),
     ].map((row, i) => {
       const id = '10000000-0000-4000-8000-00000000000' + i;
-      return { ...row, id, measuredAt: Date.now() - 60000, ...(refresh === id ? { status: 'unavailable' } : {}) };
+      const { bindAccount, loginBinding } = require('../dist/providers/linkedAccounts');
+      const reading = { ...row, id, measuredAt: Date.now() - 60000, ...(refresh === id ? { status: 'unavailable' } : {}) };
+      return bindAccount(reading, loginBinding(row.provider, { accountId: 'fixture-linked' }));
     }),
   });
   global.smokeController.setNotificationService({
@@ -166,6 +191,7 @@ app.whenReady().then(async () => {
     const read = monitor.read.bind(monitor);
     monitor.read = range => { global.bench.agentReads++; return read(range); };
   }
+  await require('./electron-live-fixture.cjs')(global.smokeController, snapshots);
   global.smokeController.notifyUpdate(snapshots);
   global.smokePlanner = enabled => {
     if (!enabled) return global.smokeController.notifyUpdate(snapshots);
@@ -194,7 +220,9 @@ app.whenReady().then(async () => {
       name: 'weekly', usedPercent: 32, resetsAt: new Date(Date.now() + 153.5 * 3600000).toISOString(),
       pace: { stage: 'farAhead', deltaPercent: 23, etaSeconds: 30.5 * 3600, willLastToReset: false },
     }];
-    const model = await buildTrayMenu(loggedOut ? [] : readings, providers, { updateReady: true, updateVersion: '3.0.0' });
+    const special = loggedOut === 'pinned';
+    const model = await buildTrayMenu(special ? global.smokeSpecial : loggedOut ? [] : readings,
+      providers, { updateReady: !special, updateVersion: special ? null : '3.0.0' }, { pin: special ? global.smokeSavedPin : null });
     // Record action IDs without opening a terminal, changing login settings or installing an update.
     global.smokeTrayCommand = null;
     for (const id of model.actions.keys()) model.actions.set(id, () => { global.smokeTrayCommand = id; });

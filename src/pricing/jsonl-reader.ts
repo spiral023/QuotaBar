@@ -1,13 +1,17 @@
+import type { PriceEvidence } from "./priceEvidence";
 import { selectClaudeUsage, type ClaudeCandidate } from "./claude-selection";
 import { usageTimestamp } from "../shared/usageTimestamp";
-import { createInterface } from "node:readline";
+import { transcriptRecords, type TranscriptIssue } from "./transcript-lines";
 import { createReadStream } from "node:fs";
-import fs from "node:fs/promises";
+import { transcriptFiles } from "./transcript-files";
 import path from "node:path";
 import { FileParseCache } from "./file-parse-cache";
 import { basenameAnySeparator, plainClaudeProjectName } from "../shared/projectName";
+import { projectIdFromCwd } from "../shared/projectIdentity";
 
 export interface ModelTokens {
+  /** Subset of cacheCreationTokens. Absent when the transcript lacks a reliable split. */
+  cacheCreation1hTokens?: number;
   inputTokens: number;
   outputTokens: number;
   cacheCreationTokens: number;
@@ -25,7 +29,7 @@ export interface AggregatedTokens {
   hasCostUSD: boolean;
 }
 
-export interface ClaudeUsageEntry extends ModelTokens {
+export interface ClaudeUsageEntry extends ModelTokens, PriceEvidence {
   partialPricing?: boolean;
   speed?: "standard" | "fast";
   provider: "claude";
@@ -33,6 +37,7 @@ export interface ClaudeUsageEntry extends ModelTokens {
   model: string;
   project: string;
   projectName?: string;
+  projectId?: string;
   session: string;
   costUSD?: number;
   inputCostUSD?: number;
@@ -81,20 +86,16 @@ export async function listClaudeSourceFiles(projectsDir: string | string[]): Pro
   const dirs = Array.isArray(projectsDir) ? projectsDir : [projectsDir];
   const refs: SourceFileRef[] = [];
   for (const dir of dirs) {
-    let entries: string[];
     try {
-      entries = (await fs.readdir(dir, { recursive: true })) as string[];
-    } catch {
-      continue;
-    }
-    for (const e of entries) {
-      if (e.endsWith(".jsonl")) refs.push({ file: path.join(dir, e), baseDir: dir });
-    }
+      for (const ref of await transcriptFiles(dir, false)) refs.push(ref);
+    } catch { continue; }
   }
   return refs;
 }
 
 export interface StrictClaudeReaderDependencies {
+  onIssue?: (kind: TranscriptIssue) => void;
+  onInherited?: (original: ClaudeUsageEntry, copy: ClaudeUsageEntry) => void;
   createReadStream?: (filePath: string, options: { encoding: BufferEncoding }) => NodeJS.ReadableStream;
 }
 
@@ -103,10 +104,7 @@ export async function listClaudeSourceFilesStrict(projectsDir: string | string[]
   const dirs = Array.isArray(projectsDir) ? projectsDir : [projectsDir];
   const refs: SourceFileRef[] = [];
   for (const dir of dirs) {
-    const entries = (await fs.readdir(dir, { recursive: true })) as string[];
-    for (const entry of entries) {
-      if (entry.endsWith(".jsonl")) refs.push({ file: path.join(dir, entry), baseDir: dir });
-    }
+    for (const ref of await transcriptFiles(dir, false)) refs.push(ref);
   }
   return refs;
 }
@@ -183,20 +181,12 @@ async function processJsonlFile(
 ): Promise<ClaudeCandidate[]> {
   const result: ClaudeCandidate[] = [];
   try {
-    const rl = createInterface({
-      input: (dependencies.createReadStream ?? createReadStream)(filePath, { encoding: "utf8" }),
-      crlfDelay: Infinity,
-    });
-    for await (const line of rl) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const entry = JSON.parse(trimmed) as Record<string, unknown>;
-        const parsed = processEntry(entry, filePath, projectsDir);
-        if (parsed) result.push(parsed);
-      } catch {
-        // skip invalid lines
-      }
+    const input = (dependencies.createReadStream ?? createReadStream)(filePath, { encoding: "utf8" });
+    for await (const entry of transcriptRecords(input, dependencies.onIssue)) {
+      const parsed = processEntry(entry, filePath, projectsDir, dependencies.onIssue);
+      if (!parsed) continue;
+      if (parsed.inheritedFrom) dependencies.onInherited?.(parsed.entry, { ...parsed.entry, session: parsed.inheritedFrom });
+      result.push(parsed);
     }
   } catch (error) {
     if (strict) throw error;
@@ -213,7 +203,9 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
-function cacheSplit(value: unknown): number | undefined {
+interface CacheSplit { total: number; oneHour: number }
+
+function cacheSplit(value: unknown): CacheSplit | undefined {
   const split = object(value);
   if (!split) return undefined;
   const short = split.ephemeral_5m_input_tokens;
@@ -223,31 +215,37 @@ function cacheSplit(value: unknown): number | undefined {
     if (n !== undefined && (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0)) return undefined;
   }
   const total = positiveNumber(short) + positiveNumber(long);
-  return Number.isSafeInteger(total) ? total : undefined;
+  return Number.isSafeInteger(total) ? { total, oneHour: positiveNumber(long) } : undefined;
 }
 
-function cacheWrites(usage: Record<string, unknown>): number {
-  if (usage.cache_creation_input_tokens !== undefined) return positiveNumber(usage.cache_creation_input_tokens);
-  const fallback = cacheSplit(usage.cache_creation) ?? 0;
-  if (!Array.isArray(usage.iterations)) return fallback;
+function iterationSplit(iterations: unknown): CacheSplit | undefined {
+  if (!Array.isArray(iterations)) return;
   // The parent split can describe just the first message in an advisor turn.
-  let sum: number | undefined;
-  for (const value of usage.iterations) {
+  let sum: CacheSplit | undefined;
+  for (const value of iterations) {
     const iteration = object(value);
     if (iteration?.type !== "message") continue;
     const writes = cacheSplit(iteration.cache_creation);
-    if (writes === undefined) return fallback;
-    sum = (sum ?? 0) + writes;
-    if (!Number.isSafeInteger(sum)) return 0;
+    if (!writes) return;
+    sum ??= { total: 0, oneHour: 0 };
+    sum.total += writes.total;
+    sum.oneHour += writes.oneHour;
+    if (!Number.isSafeInteger(sum.total)) return;
   }
-  return sum ?? fallback;
+  return sum;
 }
 
 function counts(usage: Record<string, unknown>): ModelTokens {
+  const parent = cacheSplit(usage.cache_creation);
+  const messages = iterationSplit(usage.iterations);
+  const total = usage.cache_creation_input_tokens !== undefined
+    ? positiveNumber(usage.cache_creation_input_tokens) : messages?.total ?? parent?.total ?? 0;
+  const split = messages?.total === total ? messages : parent?.total === total ? parent : undefined;
   return {
     inputTokens: positiveNumber(usage.input_tokens),
     outputTokens: positiveNumber(usage.output_tokens),
-    cacheCreationTokens: cacheWrites(usage),
+    cacheCreationTokens: total,
+    ...(total && split ? { cacheCreation1hTokens: split.oneHour } : {}),
     cacheReadTokens: positiveNumber(usage.cache_read_input_tokens),
   };
 }
@@ -260,6 +258,7 @@ function processEntry(
   outer: Record<string, unknown>,
   filePath: string,
   projectsDir: string,
+  onIssue?: (kind: TranscriptIssue) => void,
 ): ClaudeCandidate | null {
   if (!outer) return null;
   const wrapped = outer.type === "progress" ? object(object(outer.data)?.message) : undefined;
@@ -268,16 +267,26 @@ function processEntry(
   const usage = object(message?.usage);
   if (!message || !usage) return null;
   const timestamp = text(entry.timestamp) ?? text(outer.timestamp);
-  if (!timestamp || !usageTimestamp(timestamp)) return null;
+  if (!timestamp || !usageTimestamp(timestamp)) { onIssue?.("invalidUsage"); return null; }
 
   const parts = path.relative(projectsDir, filePath).split(/[\\/]/).filter(Boolean);
   const fileBase = path.basename(filePath, ".jsonl");
   const project = parts[0] ?? "unknown";
   const projectName = basenameAnySeparator(entry.cwd ?? outer.cwd) ?? plainClaudeProjectName(project);
-  const session = text(entry.sessionId) ?? text(outer.sessionId)
+  const localSession = text(entry.sessionId) ?? text(outer.sessionId)
     ?? (fileBase === "chat" && parts.length >= 3 ? parts[parts.length - 2] : fileBase);
-  const common = { provider: "claude" as const, timestamp, project, session, ...(projectName ? { projectName } : {}) };
+  // The SDK marks individual inherited messages. A same-session reference
+  // or a malformed marker does not establish a copy.
+  const original = text(object(entry.forkedFrom ?? outer.forkedFrom)?.sessionId);
+  const child = text(entry.sessionId) ?? text(outer.sessionId);
   const msgId = text(message.id);
+  // Use the original identity even when the parent arrives later. A marker
+  // without a stable message identifier cannot safely merge two requests.
+  const inherited = !!(original && child && msgId && original.trim() !== child.trim());
+  const session = inherited ? original!.trim() : localSession;
+  const projectId = projectIdFromCwd(entry.cwd ?? outer.cwd);
+  const common = { provider: "claude" as const, timestamp, project, session,
+    ...(projectName ? { projectName } : {}), ...(projectId ? { projectId } : {}) };
   const cost = entry.costUSD;
   const tokens = counts(usage);
   const advisors: ClaudeUsageEntry[] = [];
@@ -295,13 +304,14 @@ function processEntry(
   return {
     entry: {
       ...common, model: text(message.model) ?? "unknown", ...tokens,
+      ...(text(message.model) ? { modelOrigin: "reported" as const } : {}),
       ...(usage.speed === "fast" || usage.speed === "standard" ? { speed: usage.speed } : {}),
       ...(msgId ? { sourceEventId: msgId } : {}),
-      ...(typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? { costUSD: cost } : {}),
+      ...(typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? { costUSD: cost, priceOrigin: "recorded" as const } : {}),
     },
     request: text(entry.requestId), uuid: text(entry.uuid), parent: text(entry.parentUuid),
     sidechain: entry.isSidechain === true || outer.isSidechain === true,
-    nested: !!wrapped,
+    nested: !!wrapped, ...(inherited ? { inheritedFrom: localSession } : {}),
     advisors,
   };
 }

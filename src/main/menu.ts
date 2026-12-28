@@ -1,5 +1,7 @@
 import { app, Menu, MenuItemConstructorOptions, shell } from "electron";
 import { effectiveWindow } from "../usage/effectiveWindow";
+import { amountText, scopedNotice } from "../providers/liveLimits";
+import type { TrayAccount } from "./liveAccounts";
 import type { TrayCommand } from "../shared/ipcContract";
 import { getAppConfigDir, getLogPath } from "../config/paths";
 import { openClaudeLoginTerminal } from "../providers/claude";
@@ -33,6 +35,8 @@ interface TrayProvider {
   status: string;
   hint?: string;
   limits: TrayLimit[];
+  notices?: string[];
+  modelWarning?: "critical" | "warning";
   weekly?: { pace: string; forecast: string; warning: boolean };
   shortForecast?: string;
   shortFirst?: boolean;
@@ -40,6 +44,7 @@ interface TrayProvider {
 }
 
 export interface TrayMenuModel {
+  pin?: TrayAccount;
   providers: TrayProvider[];
   updated: string;
   buttons: { id: TrayCommand; label: string; checked?: boolean }[];
@@ -59,7 +64,7 @@ function formatForecast(pace: UsagePace): string {
 
 function providerUsage(id: string, name: string, snapshot: UsageSnapshot): TrayProvider {
   const effective = effectiveWindow(snapshot.windows);
-  const limits = snapshot.windows.map(win => {
+  const limits = snapshot.windows.filter(win => win.name !== "credits" || !snapshot.amounts?.length).map(win => {
     const period = { fiveHour: "5-hour", weekly: "Weekly", session: "Session", monthly: "Monthly", credits: "Credits" }[win.name];
     const resetAt = win.resetsAt ? Date.parse(win.resetsAt) : NaN;
     return {
@@ -74,12 +79,18 @@ function providerUsage(id: string, name: string, snapshot: UsageSnapshot): TrayP
   });
   const week = snapshot.windows.find(win => win.name === "weekly")?.pace;
   const short = snapshot.windows.find(win => win.name === "fiveHour")?.pace;
+  const notice = scopedNotice(snapshot, !!effective);
+  const notices = snapshot.amounts?.map(amountText) ?? [];
+  if (notice) notices.unshift(notice.text + " · " + notice.period);
   const status = snapshot.status === "stale" ? "Stale" : snapshot.status === "error" ? "Unavailable"
-    : limits.length ? "" : "No readings";
+    : limits.length || notices.length ? "" : "No readings";
   const shortEta = short && !short.willLastToReset ? short.etaSeconds : null;
   const weekEta = week && !week.willLastToReset ? week.etaSeconds : null;
   return {
     id, name, login: false, status, limits,
+    ...(notices.length ? { notices } : {}),
+    ...(notice && notice.usedPercent >= 80 && snapshot.status === "ok"
+      ? { modelWarning: notice.usedPercent >= 95 ? "critical" : "warning" } : {}),
     weekly: week ? {
       pace: formatPace(week), forecast: formatForecast(week),
       warning: !week.willLastToReset && week.etaSeconds != null,
@@ -94,9 +105,10 @@ export async function buildTrayMenu(
   snapshots: UsageSnapshot[],
   providers: UsageProvider[],
   actions: MenuActions,
-  { readAuthHints = true } = {},
+  { readAuthHints = true, pin }: { readAuthHints?: boolean; pin?: TrayAccount | null } = {},
 ): Promise<TrayMenuModel> {
   const model: TrayMenuModel = { providers: [], updated: "", buttons: [], actions: new Map() };
+  if (pin) model.pin = pin;
   const byProvider = new Map(snapshots.map(snapshot => [snapshot.provider, snapshot]));
   const times: number[] = [];
   for (const provider of providers) {
@@ -149,6 +161,13 @@ export async function buildTrayMenu(
 // custom window is unavailable, e.g. if Windows cannot create its renderer.
 export function nativeTrayMenu(model: TrayMenuModel): Menu {
   const items: MenuItemConstructorOptions[] = [];
+  if (model.pin) {
+    const { label, source, status, metrics } = model.pin;
+    const title = ["Pinned", label, source, status].filter(Boolean).join(" · ");
+    items.push({ label: title.replaceAll("&", "&&"), enabled: false });
+    for (const metric of metrics.slice(0, 3)) items.push({ label: metric, enabled: false });
+    items.push({ type: "separator" });
+  }
   for (const p of model.providers) {
     items.push({ label: p.status ? `${p.name} · ${p.status}` : p.name, enabled: false });
     if (p.hint) items.push({ label: p.hint, enabled: p.login, click: p.login ? model.actions.get("login") : undefined });
@@ -157,6 +176,7 @@ export function nativeTrayMenu(model: TrayMenuModel): Menu {
       const reset = limit.reset && limit.reset !== "Resetting" ? `Resets in ${limit.reset}` : limit.reset;
       items.push({ label: [`${limit.label} ${value}`, reset].filter(Boolean).join(" · "), enabled: false });
     }
+    for (const notice of p.notices ?? []) items.push({ label: notice, enabled: false });
     if (p.shortForecast) items.push({ label: `5-hour · ${p.shortForecast}`, enabled: false });
     if (p.weekly) items.push({ label: [`Weekly pace: ${p.weekly.pace}`, p.weekly.forecast].filter(Boolean).join(" · "), enabled: false });
     if (p.cost) items.push({ label: `API-equiv: ${p.cost}`, enabled: false });

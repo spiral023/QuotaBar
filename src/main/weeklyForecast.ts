@@ -47,7 +47,7 @@ function startOfUtcDay(ms: number): number {
 export interface WeeklyForecastInput {
   weeklyUsedPercent: number;
   weeklyResetsAt: string | null;
-  /** Token-Summe des Providers innerhalb des aktuellen Weekly-Fensters (Tagesgranularität). */
+  /** Provider usage between the most recent reset and the last quota measurement. */
   tokensInCurrentWindow: number;
   burnRatePctPerHour: number | null;
   pace: UsagePace | null;

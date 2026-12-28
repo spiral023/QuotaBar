@@ -32,6 +32,37 @@ const providers: UsageProvider[] = ["claude", "codex"].map(id => ({
 beforeEach(() => vi.clearAllMocks());
 
 describe("tray menu", () => {
+  it("retains the general quota and adds a named exception and real balance to both menus", async () => {
+    const snapshot: UsageSnapshot = {
+      status: "ok", provider: "codex", updatedAt: new Date().toISOString(),
+      windows: [{ name: "fiveHour", usedPercent: 30 }, { name: "weekly", usedPercent: 33 }],
+      scopedLimits: [{ id: "spark", label: "Spark", windowSeconds: 18000, usedPercent: 99 }],
+      amounts: [{ kind: "balance", balance: 42.5, unit: "credits" }],
+    };
+    const menu = await buildTrayMenu([snapshot], [providers[1]], actions);
+    expect(menu.providers[0].limits.filter(l => l.primary).map(l => l.percent)).toEqual([33]);
+    expect(menu.providers[0].notices).toEqual(["Spark 99% used · 5h", "42.50 credits"]);
+    expect(menu.providers[0].modelWarning).toBe("critical");
+    nativeTrayMenu(menu);
+    expect(mocks.template.mock.calls[0][0].map(i => i.label)).toEqual(expect.arrayContaining(menu.providers[0].notices!));
+    const only = await buildTrayMenu([{ ...snapshot, windows: [] }], [providers[1]], actions);
+    expect(only.providers[0].status).toBe("");
+    const stale = await buildTrayMenu([{ ...snapshot, status: "stale" }], [providers[1]], actions);
+    expect(stale.providers[0].modelWarning).toBeUndefined();
+  });
+
+  it("keeps a pinned account separate in the native fallback and quotes menu shortcuts", async () => {
+    const pin = { label: "Codex · A&B", source: "Additional CLI" as const, metrics: ["Week 13.0% used"], status: "Stale" as const };
+    const menu = await buildTrayMenu([], providers, actions, { pin, readAuthHints: false });
+    expect(menu.providers.map(p => p.name)).toEqual(["Claude", "Codex"]);
+    expect(menu.pin).toEqual(pin);
+    nativeTrayMenu(menu);
+    const rows = mocks.template.mock.calls[0][0];
+    expect(rows[0]).toMatchObject({ label: "Pinned · Codex · A&&B · Additional CLI · Stale", enabled: false });
+    expect(rows[1]).toMatchObject({ label: "Week 13.0% used", enabled: false });
+    expect(rows[2].type).toBe("separator");
+  });
+
   it("uses the same actions for the popup and the native fallback", async () => {
     const model = await buildTrayMenu([], providers, actions);
     nativeTrayMenu(model);

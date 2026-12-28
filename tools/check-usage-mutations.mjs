@@ -3,7 +3,8 @@ import { startVitest } from "vitest/node";
 
 const claude = "pricing/jsonl-reader";
 const codex = "pricing/codex-log-reader";
-const suites = ["claude-selection", "codex-compaction", "codex-fork", "codex-log-reader", "cost-calculator"];
+const suites = ["claude-selection", "codex-compaction", "codex-fork", "codex-log-reader", "cost-calculator",
+  "requestPricing", "usageCoverage"];
 const mutations = [
   ["retain copied advisors", claude, "!hasUsage(tokens)", "false"],
   ["ignore zero cache totals", claude, "usage.cache_creation_input_tokens !== undefined", "usage.cache_creation_input_tokens"],
@@ -17,6 +18,15 @@ const mutations = [
   ["lose cache aliases", codex, "obj.cache_write_input_tokens ?? obj.cache_creation_input_tokens", "obj.cache_write_input_tokens"],
   ["bill at threshold", "pricing/cost-calculator", "totalInputContext > TIERED_THRESHOLD", "totalInputContext >= TIERED_THRESHOLD"],
   ["reuse compaction identity", "portable/eventIdentity", '["codex-compaction", responseId]', '["codex-compaction"]'],
+  ["count hour writes twice", "pricing/cost-calculator", "cost(writes - oneHour, shortRate)", "cost(writes, shortRate)"],
+  ["bill at 272K", "pricing/codex-pricing", "context > 272_000", "context >= 272_000"],
+  ["ignore cached context", "pricing/codex-pricing", "tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheCreationTokens", "tokens.inputTokens"],
+  ["ignore active profile", "pricing/codex-profile", "if (override) return", "if (false) return"],
+  ["accept inherited prefix", "pricing/codex-replay", "return ordered.slice(count);", "return ordered;"],
+  ["lose first owner", "portable/codexClaims", "original && committed.has(copy.id)", "false"],
+  ["drop headless results", "pricing/codex-log-reader", "if (envelope) {", "if (false) {"],
+  ["drop archives", "pricing/transcript-files", 'entry.name.endsWith(".jsonl.zst")', "false"],
+  ["forget old history boundary", "portable/ingestion", "Date.parse(timestamp) > protectedThrough[provider]", "true"],
 ];
 
 async function run(mutation) {

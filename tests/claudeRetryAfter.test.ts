@@ -14,6 +14,9 @@ describe("parseRetryAfterMs", () => {
   it("falls back for invalid or past values", () => {
     const now = new Date("2026-06-01T00:00:00.000Z");
     expect(parseRetryAfterMs("not-a-date", now)).toBe(5 * 60_000);
+    expect(parseRetryAfterMs("999999999999999999999", now)).toBe(5 * 60_000);
+    expect(parseRetryAfterMs("1.02", now)).toBe(5 * 60_000);
+    expect(parseRetryAfterMs("3600", now)).toBe(3_600_000);
     expect(parseRetryAfterMs("Mon, 01 Jun 2026 00:00:00 GMT", now)).toBe(5 * 60_000);
   });
 });

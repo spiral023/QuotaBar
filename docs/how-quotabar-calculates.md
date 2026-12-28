@@ -9,9 +9,11 @@ QuotaBar reads local JSONL files written by Claude Code and Codex CLI and derive
 | Provider | File path | Format |
 |---|---|---|
 | Claude | `~/.claude/projects/**/*.jsonl` | One JSON line per assistant message |
-| Codex | `~/.codex/{sessions,archived_sessions}/**/*.jsonl` | One JSON line per token-count event |
+| Codex | `~/.codex/{sessions,archived_sessions}/**/*.jsonl` and `*.jsonl.zst` | Token counts, compaction records and standalone results |
 
-The live cards read local provider logs. The portable importer tracks file changes and stores usage separately from quota snapshots. History, Models and Analytics use the portable store. The provider reports the current quota directly, independently of local token counts.
+The portable importer tracks file changes and stores usage separately from quota snapshots. Live cost cards, History, Models and Analytics use this same store. Current quota comes directly from each provider and can refresh while usage is still loading. The cards update again when imported costs are available.
+
+On upgrade the importer records the latest stored timestamp for each provider. It leaves earlier events, missing prices and newly discovered historical logs for [read-only review](usage-verification.md#history-review). A provider with an empty store starts with a full import.
 
 ---
 
@@ -44,7 +46,7 @@ After automatic compaction, a continued transcript can contain a copy with zeroe
 
 The reader groups repeated snapshots by request ID and message ID. It prefers a primary message over a sidechain replay and a direct record over a nested copy. Among equivalent candidates it favors the larger usage count. Within a session, a fuller streaming snapshot keeps the earliest timestamp so it can update the existing event.
 
-Without a request ID, the reader uses the session, message ID and timestamp. It also recognizes linked fragments with matching input counts and model. A reused message ID alone cannot establish that two calls are the same.
+Without a request ID, the reader uses the session, message ID and timestamp. It also recognizes linked fragments with matching input counts and model. A fork that identifies its original session can share the original message identity. The reader retains the available copy if the original is gone. A reused message ID alone cannot establish that two calls are the same.
 
 For incremental imports, the local index retains short hashes of request ownership, including while pricing is pending. This index stays on the machine. Removing a log does not remove its imported history. Earlier imports without this index can still contain duplicates.
 
@@ -58,7 +60,7 @@ For incremental imports, the local index retains short hashes of request ownersh
 | CACHE ▷ | `cache_read_input_tokens` | Tokens read from the cache (cheaper) |
 | TOTAL | Sum of all four | All processed tokens |
 
-An explicit cache write count takes precedence, including zero. If it is absent, QuotaBar adds the five-minute and one-hour counts in `cache_creation`. When every regular message iteration supplies a split, their sum takes precedence over the parent split, which can describe only the first message. Advisor writes stay with the advisor model. QuotaBar uses the model's cache write rate for both durations.
+An explicit cache write count takes precedence, including zero. If it is absent, QuotaBar adds the five-minute and one-hour counts in `cache_creation`. When every regular message iteration supplies a split, their sum can describe more than the parent split, which sometimes covers only the first message. The split must agree with the total. Advisor writes stay with the advisor model. The one-hour count is a subset of cache writes and never adds to the token total.
 
 ```
 TOTAL = INPUT + OUTPUT + CACHE+ + CACHE▷
@@ -68,7 +70,7 @@ Important: `input_tokens` in Claude JSONL contains **only** the fresh, uncached 
 
 ### Time-window filter
 
-The live reader resolves copies before filtering by the configured [cost window](#cost-window). A fuller copy from the next day can update a request that started on the previous day.
+The importer resolves copies before the dashboard applies the configured [cost window](#cost-window). A fuller copy from the next day can update an eligible request that started on the previous day.
 
 ---
 
@@ -85,11 +87,14 @@ For older entries without `costUSD`, QuotaBar fetches model prices from the [Lit
 ```
 cost = INPUT  × input_cost_per_token
      + OUTPUT × output_cost_per_token
-     + CACHE+ × cache_creation_input_token_cost
+     + (CACHE+ − one-hour writes) × short write rate
+     + one-hour writes × one-hour write rate
      + CACHE▷ × cache_read_input_token_cost
 ```
 
-The four categories are separate. A cache write can have a different rate from a cache read. A recorded `costUSD` of zero counts as a known amount. If a cost needs calculation, the reader passes the recorded speed tier to the pricing calculator. A model-less Claude entry in the live estimate uses the snapshot model if available, then `claude-sonnet-4-5`.
+The four categories are separate. A recorded `costUSD` of zero counts as a known amount. Otherwise the calculator uses the recorded speed tier and model rates. With no explicit write rate, a short write costs 1.25 times the input rate and a one-hour write costs twice the input rate. Unknown lifetimes retain the short estimate and are counted separately during review.
+
+Prompt size includes fresh input, reads and writes. The threshold applies to the whole request. Haiku 5.5 switches above 100,000 prompt tokens. Standard Sonnet and Opus 4.6 requests above 200,000 use the historical premium before March 13, 2026 UTC. Later 4.6 requests use standard context rates. See [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing) and the [March 13 release notes](https://platform.claude.com/docs/en/release-notes/overview).
 
 ### Missing prices
 
@@ -103,7 +108,7 @@ History marks incomplete amounts with an asterisk. Model tables omit affected ef
 
 ### File format
 
-Codex CLI writes two relevant line types:
+Two common Codex CLI line types establish context and usage.
 
 ```json
 { "type": "turn_context", "payload": { "model": "gpt-5.5" } }
@@ -156,7 +161,13 @@ The event model takes precedence over the current turn context. The reader falls
 
 ### Forks and subagents
 
-An explicit parent in session metadata and thread markers can identify a replay of earlier activity. QuotaBar excludes a bounded replay while retaining the cumulative baseline for the child's own work. If the markers do not establish both boundaries, the reader keeps the events. Two independent requests at the same instant remain distinct.
+An explicit parent in session metadata and thread markers can identify a replay of earlier activity. QuotaBar excludes a bounded replay while retaining the cumulative baseline for the child's own work. Without both markers it checks for a matching parent prefix or the tail retained after compaction. The parent must belong to the same Codex home. Model, usage, available response identities and cumulative evidence constrain the match. Unresolved forks remain visible in the review. Two independent requests at the same instant remain distinct.
+
+### Standalone results and compressed files
+
+The reader recognizes top-level usage in results, untyped records and completed turns, plus the response envelope of a completed response. A matching response ID can tie two representations of one request together. Arbitrary nested tool output is ignored. Unpaired compaction records appear separately in the review.
+
+The same reader handles plain JSONL and Zstandard streams with multiple frames. An active rollout takes precedence over an archived one in the same home. Plain JSONL wins over its compressed sibling in the same location. The compression suffix does not affect event identity. A broken or truncated compressed stream fails the file and leaves it eligible for retry.
 
 ---
 
@@ -169,9 +180,9 @@ cost = INPUT  × input_cost_per_token
      + OUTPUT × output_cost_per_token
 ```
 
-QuotaBar scans active and archived Codex sessions. When both folders in the same Codex home contain the same rollout filename, the active file takes precedence.
+For supported long-context GPT models such as GPT-5.4 and GPT-5.5, above 272,000 prompt tokens the standard estimate uses long rates for the entire request, including cached input. Exactly 272,000 uses base rates. Explicit long rates take precedence over the input and output multipliers of 2 and 1.5. An unsupported long Fast request leaves the cost incomplete. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing), [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4) and the [API changelog](https://developers.openai.com/api/docs/changelog).
 
-Recorded thread settings apply to subsequent turns. Priority and fast select fast pricing. Default and standard select standard pricing. When there is no recognized recorded tier, the configured Codex tier supplies the fallback. Pending pricing retains an explicit tier for later retries.
+Recorded thread settings apply to subsequent turns. Priority and fast select fast pricing. Default and standard select standard pricing. When there is no recognized recorded tier, the selected profile in that home's `config.toml` takes precedence over its global `service_tier`. Other profiles and homes do not participate. Pending pricing retains the tier for later retries. The historical review treats a current setting as an estimate and uses the stored tier for comparisons.
 
 Flex uses the model's positive LiteLLM Flex multiplier for all cost components. If it is unavailable, the tokens still count and the cost is marked incomplete. When a later price snapshot supplies the missing multiplier, QuotaBar uses the first such observation with the original base rates. Previously stored complete costs are preserved.
 
@@ -200,7 +211,7 @@ The live 7-day window covers the last 168 hours. Calendar reports group timestam
 
 ## Provider cards and Quick Stats
 
-The provider cards use rolling 168-hour or 720-hour windows over available provider logs. Quick Stats uses the portable history for seven or thirty local calendar days including today. The first partial day and archived events can therefore cause a difference even when all prices are known.
+The provider cards use rolling 168-hour or 720-hour windows over stored events. Quick Stats uses seven or thirty local calendar days including today. The first partial day and daylight saving time can therefore cause a difference even when all prices are known.
 
 Hover over or focus the period badge on a provider card to check its time window. The information icon in Quick Stats describes the stored history interval.
 
@@ -219,9 +230,27 @@ Hover over or focus the Tokens tile to see the breakdown into fresh input, outpu
 
 In the daily view, select a bar or date to see projects in descending order of known spending. Expand a project to see its sessions, then expand a session for model details. A session crossing midnight contributes only the events on the selected day. Cache share is the sum of cache reads and writes divided by total tokens. The provider filter applies to the whole day.
 
-Project labels use the folder name. Equal folder names can share one group. With anonymization enabled, the application replaces project and session identifiers before sending the report to the dashboard. History and the live agent monitor share project numbers for the current app run. Session numbers in daily details are local to the project and day.
+**Time zone** controls calendar days, Monday-based weeks and month boundaries. The same selection applies to exports. Changing the zone leaves the stored timestamps intact.
 
-**Projects** groups sessions by folder across the full date range, independent of chart resolution. Each share uses the known API equivalent for the entire selection as its denominator. Missing prices contribute tokens and no cost. When the denominator is zero the share is unavailable. A project filter applies before aggregation and matches exact folder names. Unattributed records appear under **Unknown project**.
+**Projects** groups sessions by a hash of the normalized working directory where available. Older entries without that evidence still group by folder name, separately from identified projects. Unattributed records appear under **Unknown project**. A local name changes the label only. With anonymization enabled, the application replaces project and session identifiers before sending the report to the dashboard. History and the live agent monitor share project numbers for the current app run. Session numbers in daily details are local to the project and day.
+
+Each share uses the known API equivalent for the entire selection as its denominator. Missing prices contribute tokens and no cost. When the denominator is zero the share is unavailable. Project filtering matches the group before aggregation, independent of chart resolution.
+
+### Price details
+
+**History → Insights** shows the stored subtotal. A recorded zero is valid. An entry with some priced components and gaps is incomplete. An unpriced entry remains missing. Older data can have a known amount without enough evidence to identify its source. A defaulted model, the pricing model and a service tier inferred from a profile are separate pieces of evidence.
+
+Recalculation uses the per-request token counts and the selected local rates. The effective rate per million for each component is its comparison cost times one million divided by the corresponding priced tokens. Request thresholds, the selected tier and available cache lifetimes can affect that amount. A missing comparison rate has no value. Only entries with two complete amounts contribute to the difference. Comparing prices never replaces the saved amount or changes a pricing epoch.
+
+### Completed Codex turns
+
+The optional analysis matches available local logs to stored sessions. It checks the owning thread and session, unique response records, completion timing and agreement between summed response output and reported turn output. A token count alone cannot establish completion. The completion timestamp places the turn on the selected calendar day. Individual usage records keep their own dates.
+
+- Duration and time to first model token use independent medians and sample counts. The first token can be internal reasoning. A valid zero counts. Missing measurements stay absent.
+- Throughput divides total output by total elapsed seconds across verified turns, including waits. The 95th percentile uses nearest rank once there are at least 20 verified durations.
+- Tool time is the union of measured intervals inside each turn. Combined duration sums individual calls including overlaps. A slow call lasts at least ten seconds. Tool errors, nonzero exits, declined calls and unknown outcomes are counted separately.
+
+See [Local reports and status](local-reports.md) for usage examples.
 
 ## Personal daily budget and workload advisor
 
@@ -292,6 +321,14 @@ The running ROI chart shows the cumulative factor growing over time: at each dat
 
 ---
 
+## Live limits and balances
+
+QuotaBar keeps general five-hour and weekly windows separate from model and feature limits. The primary tray meters use general windows. Live sorts the named limits by percentage used. If a provider reports the same model and duration twice, QuotaBar keeps the higher valid reading. Model-specific warnings use the high and critical rules, with separate thresholds and cooldown state from the general windows.
+
+Codex reports prepaid credits and may supply individual monthly usage and a cap. Claude reports extra usage and monthly limits in hundredths of the currency unit. For example, 1,250 in the USD response is 12.50 USD. The app preserves zero, unlimited balances, explicit absence of a cap and unknown values separately. These amounts come from the live response. They do not change estimated API costs or saved reset counts.
+
+The public service feeds are optional. A confirmed problem on a matching component or a relevant incident title can raise an incident. A provider-wide notice with unclear impact is labeled separately. An invalid or unavailable response has unknown status. Status and local sign-in or connection errors are independent.
+
 ## 5h window budget
 
 QuotaBar learns from its own usage data how many full 5-hour windows fit into a weekly window. On every poll cycle it compares the percentage increments of both windows:
@@ -315,7 +352,13 @@ When an account or plan change is detected, notification comparisons start from 
 
 The state is stored in `%USERPROFILE%\.quotabar-win\window-ratio.json` (format version 4; older files are discarded and automatically re-seeded from existing debug logs). On first start the file is built once from available live debug logs. Once the accumulated total exceeds 3000 %, both sums are halved (exponential forgetting) so provider limit changes propagate over time.
 
-**Forecast:** The "limit reached ~…" estimate is based primarily on the weekly usage profile (average tokens per weekday for the last 4 weeks, available after 2 weeks of history), otherwise on the linear weekly average rate. The current burn rate is also shown as "At current pace: …".
+### Remaining quota and forecast
+
+The weekly chart starts at the reported weekly reset minus seven days. The measured value is 100 minus the reported weekly percentage used. The chart keeps real measurement times and reduces dense stretches to five-minute buckets, preserving the endpoints of each uninterrupted stretch. Failed or missing readings, gaps longer than one hour and large drops break the line. An isolated spike is discarded only when both nearby readings support that interpretation. Bonus resets have their own markers.
+
+The even-use guide runs from 100% remaining at the start of the scheduled week to 0% at reset. The forecast starts at the last measured value. With at least two weeks represented in the past 28 days, the app estimates future consumption from average usage per UTC weekday. It calibrates the percentage per token using events from the exact start of the current window or the most recent observed bonus reset through the last measurement. Usage before that boundary on the same calendar day is excluded. Without a usable profile, the forecast falls back to the linear weekly pace when available.
+
+The forecast ends at depletion or reset. **Used** inverts measured and projected percentages together. A stale reading or one older than an hour pauses the forecast. Without a valid reset time, Live shows recent observations without an even-use guide or projection. These calculations read combined local provider activity and leave stored records unchanged.
 
 ---
 

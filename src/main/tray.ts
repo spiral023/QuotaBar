@@ -1,4 +1,6 @@
 import { Tray } from "electron";
+import { isDeepStrictEqual } from "node:util";
+import type { TrayAccount } from "./liveAccounts";
 import { renderTrayIcon } from "../icon/renderTrayIcon";
 import { buildIconState } from "../icon/iconState";
 import { normalizeProviderOrder, sortByProviderOrder } from "../providers/providerOrder";
@@ -22,6 +24,7 @@ export class TrayController {
   private providerOrder: string[];
   private menu: TrayMenuModel | null = null;
   private menuRevision = 0;
+  private pin: TrayAccount | null = null;
   private readonly popup = new TrayMenuWindow(() => this.showNativeMenu());
 
   constructor(
@@ -49,7 +52,14 @@ export class TrayController {
   setSnapshots(snapshots: UsageSnapshot[]): void {
     this.snapshots = snapshots;
     this.tray.setImage(renderTrayIcon(buildIconState(this.snapshots, this.providerOrder)));
-    this.tray.setToolTip(buildTooltip(this.snapshots, this.providerOrder));
+    this.tray.setToolTip(buildTooltip(this.snapshots, this.providerOrder, this.pin));
+  }
+
+  setPinnedAccount(pin: TrayAccount | null) {
+    if (isDeepStrictEqual(this.pin, pin) || this.tray.isDestroyed()) return;
+    this.pin = pin;
+    this.tray.setToolTip(buildTooltip(this.snapshots, this.providerOrder, pin));
+    void this.rebuildMenu({ readAuthHints: false });
   }
 
   setProviderOrder(order: unknown): void {
@@ -77,7 +87,7 @@ export class TrayController {
   async update(): Promise<void> {
     this.isStaleAfterResume = false;
     this.tray.setImage(renderTrayIcon(buildIconState(this.snapshots, this.providerOrder)));
-    this.tray.setToolTip(buildTooltip(this.snapshots, this.providerOrder));
+    this.tray.setToolTip(buildTooltip(this.snapshots, this.providerOrder, this.pin));
     await this.rebuildMenu();
   }
 
@@ -100,7 +110,7 @@ export class TrayController {
       updateReady: this.updateState?.status === "ready",
       updateVersion: this.updateState?.newVersion ?? null,
       installUpdate: () => quitAndInstall(),
-    }, options);
+    }, { ...options, pin: this.pin });
     if (revision !== this.menuRevision) return;
     const first = !this.menu;
     this.menu = menu;
@@ -112,7 +122,10 @@ export class TrayController {
     if (this.menu && !this.tray.isDestroyed()) this.tray.popUpContextMenu(nativeTrayMenu(this.menu));
   }
 
+  isMenuVisible(): boolean { return this.popup.isVisible(); }
+
   async showMenu(): Promise<void> {
+    this.refreshLoop.catchUpAfterIdle();
     try {
       if (!this.menu) await this.rebuildMenu({ readAuthHints: false });
       if (!this.menu || this.tray.isDestroyed()) return;

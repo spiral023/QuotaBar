@@ -53,7 +53,7 @@ QuotaBar sits in the Windows system tray, reads credentials and usage logs from 
 | --- | --- | --- |
 | Installer (recommended) | **[quotabar-installer.sp23.online](https://quotabar-installer.sp23.online)** | NSIS setup, built-in auto-update |
 | Portable | **[quotabar-portable.sp23.online](https://quotabar-portable.sp23.online)** | Single `.exe`, no installation — update manually |
-| ZIP (locked-down PCs) | **[quotabar-zip.sp23.online](https://quotabar-zip.sp23.online)** | Plain folder — extract anywhere and run `QuotaBar for Windows.exe`. Use this when the portable `.exe` is blocked from running out of `%TEMP%`. |
+| ZIP (locked-down PCs) | **[quotabar-zip.sp23.online](https://quotabar-zip.sp23.online)** | Extract the ZIP and run `QuotaBar.exe` from the extracted folder. Use this when the portable `.exe` is blocked from running out of `%TEMP%`. |
 
 1. Download the installer (or the portable build) from the links above.
 2. Run it — Windows may show a SmartScreen prompt since the app isn't signed; click **More info → Run anyway**.
@@ -136,13 +136,19 @@ QuotaBar reads Claude and Codex logins from known provider paths.
 
 Open **Settings → Additional accounts** to opt in. Each switch starts off and resets to off on portable import. Open **Live** to see the readings.
 
-- **Claude and Codex accounts** checks up to four additional logins per provider from the directories in **System → Data roots**. QuotaBar skips duplicate credentials and known account IDs. Renew expired logins in the corresponding CLI. Account anonymization replaces email addresses with numbered labels.
+- **Claude and Codex accounts** checks up to four additional logins per provider from the directories in **System → Data roots**. QuotaBar skips duplicate credentials and recognized logins. Two people can share a workspace. Renew expired logins in the corresponding CLI. Account anonymization hides email addresses and local names.
 - **OpenRouter key usage** reads [usage and remaining limits for the current key](https://openrouter.ai/docs/api_reference/limits) using `OPENROUTER_API_KEY`. A key limit can differ from the account balance.
 - **DeepSeek balance** reads the [available balance](https://api-docs.deepseek.com/api/get-user-balance/) using `DEEPSEEK_API_KEY`. The provider supplies the currency.
 
 Choose **Refresh** next to one login to check it separately. Each login has its own request timeout and rate-limit cooldown. **Last success** shows when QuotaBar last received a reading. After a temporary failure, **Stale** marks the previous values until a new reading succeeds. An expired CLI login clears its previous reading. These readings are held in memory only. If a provider asks you to wait, the row shows when you can retry.
 
-Set optional keys in the app's environment and restart QuotaBar after changing them. These checks are read-only and run while Live and the expanded Additional accounts section are visible. The tray, quota alerts and forecasts use the primary logins. History combines Claude and Codex logs across roots because events cannot reliably be assigned to accounts.
+Set optional keys in the app's environment and restart QuotaBar after changing them. Additional accounts refresh while their section is visible. A pinned additional account can also refresh in the background while its source is enabled.
+
+### Pin a login in the tray
+
+Select a verified account name in **Live**. Enter a local name if privacy settings permit it, choose **Pin this account in the tray** and save. Choose **Settings → Additional accounts → Unpin** to remove a pin, even if the login has disappeared. Only one login can be pinned. If the matching login is unavailable, the pin shows that state until it returns or you change the pin.
+
+Pinning adds a separate row. Both primary providers stay visible. Your CLI login, quota alerts and forecast source stay the same. The local names and pin in `live-accounts.json` stay on this device. History combines activity across roots and sign-ins. Renaming or pinning a login leaves past activity and costs unchanged.
 
 ## Supported Clients
 
@@ -160,22 +166,24 @@ QuotaBar is **path-based, not client-based** — it doesn't care which app produ
 Two boundaries to keep in mind:
 
 - **Custom directories.** If a client uses a non-default home, point QuotaBar at it via `CLAUDE_CONFIG_DIR` / `CODEX_HOME` (comma-separated roots are merged). QuotaBar does not scan the disk for other locations.
-- **Live quota vs. history are independent.** History only needs usage logs (`projects/**/*.jsonl`, `sessions/**/*.jsonl`). Live quota bars additionally need a valid `.credentials.json` / `auth.json` at the known path — a client that stores tokens elsewhere will still show history, but no live bars.
+- **Live quota vs. history are independent.** History only needs usage logs, including archived and Zstandard-compressed Codex rollouts. Live quota bars additionally need a valid `.credentials.json` / `auth.json` at the known path.
 
-The quick check for any client: confirm that `.jsonl` files appear under `~/.claude/projects/` or `~/.codex/sessions/`.
+Check for `.jsonl` files under `~/.claude/projects/` or `.jsonl` and `.jsonl.zst` files under `~/.codex/sessions/` and `~/.codex/archived_sessions/`.
 
 ## Provider Data
 
 | Provider | Live quota source | Historical cost/report source |
 | --- | --- | --- |
 | <img src="logos/claude.png" width="18" alt="Claude logo"> Claude | `~/.claude/.credentials.json` plus OAuth usage endpoint | `~/.config/claude/projects/**/*.jsonl`, `~/.claude/projects/**/*.jsonl` |
-| <img src="logos/codex.png" width="18" alt="Codex logo"> Codex | `${CODEX_HOME:-~/.codex}/auth.json` plus usage endpoint | `${CODEX_HOME:-~/.codex}/{sessions,archived_sessions}/**/*.jsonl` |
+| <img src="logos/codex.png" width="18" alt="Codex logo"> Codex | `${CODEX_HOME:-~/.codex}/auth.json` plus usage endpoint | `${CODEX_HOME:-~/.codex}/{sessions,archived_sessions}/**/*.jsonl` and `*.jsonl.zst` |
 
 Claude and Codex quota windows are fetched through unofficial provider endpoints. Those integrations are isolated in provider/auth modules and are treated as best-effort data sources.
 
 > **⚠️ Providers delete their usage logs over time.** QuotaBar can only see logs a provider still keeps on disk. **Claude** removes session transcripts older than `cleanupPeriodDays` (**default: 30 days**) — raise it in `~/.claude/settings.json` (e.g. `{ "cleanupPeriodDays": 1095 }` for ~3 years) to keep more. **Codex** currently keeps all sessions, but the same rules apply if that ever changes. See [Data Lifecycle](#data-lifecycle) for how QuotaBar makes history permanent despite this.
 
 ## Data Lifecycle
+
+**System → Portable data → Review history** compares local logs with stored usage offline. It shows gaps within each provider's stored period, possible copies, changed counts, incomplete sources and comparable prices. You can cancel at any time. The review leaves the files untouched. An upgrade protects existing history from automatic backfills and repricing. See [History review](docs/usage-verification.md#history-review) for coverage and limits.
 
 Providers (Claude, Codex) write raw usage logs locally and **delete them after a while** (Claude: 30 days by default). QuotaBar treats those files as ingestion-only sources: it incrementally converts new or changed records into the portable usage store under `%USERPROFILE%\.quotabar-win\usage\`. Dashboard, History, Models, Analytics, and Reports read the portable store, not the provider logs. An ingested event survives after the provider removes its original log.
 
@@ -229,6 +237,11 @@ Click the tray icon to open the menu. Use the arrow keys to select an action, En
 *All screenshots use sample data. This Live view has the workload advisor and agent monitor hidden.*
 
 - **Live** shows the quota windows each provider reports. Select a provider's arrow for forecasts, reset times and window budgets where available. Drag a provider card or focus it and use Alt with an arrow key to change the order.
+- **Specific limits** lists model and feature windows separately. For example, Spark can be at 99% while general Codex usage is 33%. The tray highlights the highest specific limit from 80% used. High and critical notifications follow your alert rules. A model limit only applies to that model.
+- **Balances** show the provider's units, any monthly cap and available reset or expiry dates. Prepaid credits, Claude extra usage and saved resets are separate. A missing amount stays unknown. An explicit zero remains visible.
+- **Weekly quota** opens on **Remaining**. Switch to **Used** to see the same readings as consumption. The solid line stops at the last successful measurement. The dotted line represents even use through the week. The dashed forecast estimates the remaining balance at reset or when the limit will be reached. Gaps interrupt the measured line. A stale reading pauses the projection.
+- **Settings → Public service status** is off by default. When enabled, Live checks the public [Anthropic](https://status.claude.com/) and [OpenAI](https://status.openai.com/) feeds every five minutes while visible. Select a service label to open its official page. These requests send no login or quota data. An incident can appear alongside a fresh reading. A failed quota request has its own source, last success and retry time when available.
+- **Settings → Reduce polling when idle** is off by default. After ten minutes without computer or agent activity, a hidden dashboard and closed tray menu allow up to three times the selected interval, capped at ten minutes. At a two-minute interval, an alert may arrive up to four minutes later. Opening the dashboard or tray, or detecting new agent activity, immediately resumes a delayed check. Manual and resumed checks respect provider cooldowns. An explicit command-line interval keeps polling fixed.
 - Select **Customize** on **Live** to hide costs and ROI on the provider cards, additional accounts, the workload advisor, the agent monitor or Quick stats and top models. Choose **Apply** to save. **Show all** restores visibility. Primary limits and quota warnings stay visible. Use each section's arrow to collapse it while keeping its header. QuotaBar remembers these choices across restarts. Compact Insights keeps its own Quick stats expansion state.
 - **Workload advisor** compares the remaining weekly quota with your personal daily budget. Open **Daily budget** to set a weekly reserve and weekend weight. Suggestions identify a possible shortfall, parallel sessions or concentrated model spending. All recommendations run locally. You choose whether to act on them.
 - **Saved resets** shows the inventory and next expiry when the provider supplies it. Hover over the row or focus it for the full list. Tracking is enabled by default and can be disabled in Settings. It requests optional account data at refresh time and never redeems a reset.
@@ -242,7 +255,9 @@ Click the tray icon to open the menu. Use the arrow keys to select an action, En
 
 **Chart** and **Table** show per-period costs and tokens from the portable usage store. Hover over or focus a token total to see input, output, cache reads and cache writes. **Projects** compares known API costs across the selected dates and providers. Expand a project to see its cost share, sessions, providers and models. Choose **View project history** to filter the chart, table and daily **Sessions** view. Use **Clear project filter** to return to all projects.
 
-Select a daily bar or date to see which projects, sessions and models contributed to that day's cost. Projects with the same folder name share one group. Account anonymization also hides project names in these details.
+Select a daily bar or date to see which projects, sessions and models contributed to that day's cost. New entries with a recorded working directory distinguish projects with the same folder name. Older entries without an identifier retain their original grouping. With privacy mode off, expand a project and use **Local name** to give an identified project a name on this PC.
+
+Choose **Time zone** for the calendar boundaries. Open **Insights** to inspect saved prices, compare offline rates or analyze completed Codex turns on demand. The comparison leaves historical costs untouched. See [Local reports and status](docs/local-reports.md) for examples and coverage limits.
 
 ![History showing daily output tokens split between Claude and Codex over 30 days](logos/gh-history.png)
 
@@ -263,7 +278,9 @@ Weekly buckets start on Monday.
 
 In **History**, choose **Export → CSV** or **JSON** and pick the destination in the save dialog. Chart and Table export recorded periods at the selected resolution. Projects exports a row per project and provider. Sessions exports the selected day. The provider, date and project filters apply. Empty chart gaps are omitted.
 
-The report includes token counts, models, known USD costs and a `partialPricing` flag. JSON also includes totals. Sessions have numbered labels. When the file contains projects, **Anonymized export** is the default. Choose **Include project names** to use folder names for that file only. This choice is independent of **Settings → Anonymize email addresses and project names** and resets for the next export. Unfiltered period reports omit project names and skip the prompt. Review the file before sharing it.
+The report includes token counts, models, known USD costs and a `partialPricing` flag. JSON also includes totals. Sessions have numbered labels. When the file contains projects, **Anonymized export** is the default. Choose **Include project names** to include folder labels or local project names and their short suffixes for that file only. This choice is independent of **Settings → Hide email addresses, aliases and project names** and resets for the next export. Unfiltered period reports omit project names and skip the prompt. Review the file before sharing it.
+
+Choose **CSV · No costs** or **JSON · No costs** for usage counts without cost fields or pricing flags. To repeat a report from the terminal, run `node dist/reports/command.js --report --help` after building, or use `--report` with the desktop executable. See [report options](docs/local-reports.md#repeat-a-report).
 
 ## Terminal status
 
@@ -272,7 +289,11 @@ Run the [PowerShell script](tools/quotabar-status.ps1) from the repository root 
 ```powershell
 .\tools\quotabar-status.ps1
 .\tools\quotabar-status.ps1 -Provider codex -Json
+.\tools\quotabar-status.ps1 -Provider codex -Detailed
+.\tools\quotabar-status.ps1 -Provider codex -Snapshot
 ```
+
+`-Detailed` includes measurement age and reset times. `-Snapshot` and the desktop `--status` option return versioned JSON with anonymous labels. See the [schema and local Home Assistant example](docs/local-reports.md#read-the-cached-quota).
 
 The script reads primary five-hour and weekly usage from the local cache, makes no network requests and marks readings older than ten minutes as stale. Use `-Provider claude`, `codex` or `all` (default). For a [Claude Code status line](https://code.claude.com/docs/en/statusline), adapt the following setting to your script location.
 

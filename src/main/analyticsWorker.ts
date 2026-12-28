@@ -12,7 +12,7 @@ import { exportQuery, groupProjectRows, type ExportRequest } from "../reports/ex
 import type { BackfillDayRecord, ReportResult } from "../reports/types";
 import { isIgnoredModel, normalizeModelName } from "../shared/modelNames";
 import { nextDateKey, zonedDayKey, zonedMidnightMs } from "../shared/zonedDate";
-import type { UsagePace } from "../usage/usagePace";
+import { computeLinearPace, type UsagePace } from "../usage/usagePace";
 import {
   buildCurrentWindowUsage,
   type CurrentWindowObservation,
@@ -44,6 +44,7 @@ import {
   type ProviderTriple,
 } from "./analyticsSummary";
 import type { SnapshotEvent } from "./debugEvents";
+import { measureRemaining, projectRemaining, type RemainingSeries } from "./remainingSeries";
 import { buildModelsData, type ModelsData } from "./modelsData";
 import { buildPortableSummary, priceCoverage } from "./portableSummary";
 import { buildWeeklyProfile, computeWeeklyForecast, type WeeklyForecastResult } from "./weeklyForecast";
@@ -106,6 +107,8 @@ interface ModelsTaskInput {
 }
 
 export interface WindowBudgetProviderInput {
+  measuredAt?: string;
+  stale?: boolean;
   provider: "claude" | "codex";
   weeklyUsedPercent: number;
   weeklyResetsAt: string | null;
@@ -124,6 +127,7 @@ interface WindowBudgetTaskInput {
 }
 
 export interface WindowBudgetProviderData {
+  remaining: RemainingSeries;
   series: WindowBudgetSeries;
   forecast: WeeklyForecastResult;
   hasSeriesData: boolean;
@@ -320,10 +324,10 @@ export async function runAnalyticsTask(
   // session)-Paare nicht kollidieren, und computeActiveHours die überlappenden
   // Zeitblöcke korrekt zusammenfasst (statt die Stunden zu addieren).
   const claudeActivity: ActivityEntry[] = claudeEntries.map(e => ({
-    timestamp: e.timestamp, project: `claude\0${e.project}`, session: e.session, outputTokens: e.outputTokens ?? 0,
+    timestamp: e.timestamp, project: `claude\0${e.projectId ? "id/" + e.projectId : e.project}`, session: e.session, outputTokens: e.outputTokens ?? 0,
   }));
   const codexActivity: ActivityEntry[] = codexEvents.map(e => ({
-    timestamp: e.timestamp, project: `codex\0${e.directory}`, session: e.session, outputTokens: e.outputTokens ?? 0,
+    timestamp: e.timestamp, project: `codex\0${e.projectId ? "id/" + e.projectId : e.directory}`, session: e.session, outputTokens: e.outputTokens ?? 0,
   }));
   const allActivity = [...claudeActivity, ...codexActivity];
 
@@ -399,16 +403,22 @@ async function buildWindowBudgetData(input: WindowBudgetTaskInput, deps: Analyti
     since: new Date(input.nowMs - 28 * DAY_MS).toISOString(),
     until: now.toISOString(),
   });
-  const records = portableDailyRecords(usageEvents);
   const perProvider: Record<string, WindowBudgetProviderData> = {};
   const windowStarts = input.providers.map((p) => {
     const resetMs = p.weeklyResetsAt ? new Date(p.weeklyResetsAt).getTime() : null;
-    return resetMs !== null && !Number.isNaN(resetMs) ? resetMs - WEEK_MS : input.nowMs - WEEK_MS;
+    return resetMs !== null && resetMs > input.nowMs && resetMs <= input.nowMs + WEEK_MS
+      ? resetMs - WEEK_MS : input.nowMs - WEEK_MS;
   });
   const quotaSnapshots = await (deps.readQuotaSnapshots ?? readQuotaSnapshots)(getPortableQuotaDir(), input.quotaRange ?? {
     since: new Date(Math.min(...windowStarts)).toISOString(),
     until: new Date(input.nowMs).toISOString(),
   });
+  const measurements = input.providers.map(p => measureRemaining(quotaSnapshots, p, input.nowMs));
+  const spans = new Map(input.providers.map((p, i) => [p.provider, {
+    start: measurements[i].bonuses.at(-1) ?? windowStarts[i],
+    until: measurements[i].actual.at(-1)?.x ?? input.nowMs,
+  }]));
+  const { records, currentTokens } = portableWindowUsage(usageEvents, spans);
   const seriesList = buildWeeklySeriesForProviders(
     quotaSnapshots,
     input.providers.map((p, i) => ({
@@ -423,24 +433,27 @@ async function buildWindowBudgetData(input: WindowBudgetTaskInput, deps: Analyti
   );
   for (let i = 0; i < input.providers.length; i++) {
     const p = input.providers[i];
-    const windowStartMs = windowStarts[i];
+    const observed = measurements[i];
+    const span = spans.get(p.provider)!;
     const series = withBudgetMarkers(seriesList[i], p.windowsPerWeek);
     const profile = buildWeeklyProfile(records, p.provider, now);
-    const windowStartKey = new Date(windowStartMs).toISOString().slice(0, 10);
-    const tokensInCurrentWindow = records
-      .filter((r) => r.provider === p.provider && r.date >= windowStartKey)
-      .reduce((sum, r) => sum + r.totalTokens, 0);
+    const asOf = new Date(span.until);
+    const reset = observed.guide.at(-1)?.x;
+    const pace = reset && observed.bonuses.length ? computeLinearPace({
+      usedPercent: p.weeklyUsedPercent, windowMinutes: (reset - span.start) / 60000, resetsAt: new Date(reset),
+    }, asOf) : p.pace;
     const forecast = computeWeeklyForecast({
       weeklyUsedPercent: p.weeklyUsedPercent,
       weeklyResetsAt: p.weeklyResetsAt,
-      tokensInCurrentWindow,
+      tokensInCurrentWindow: currentTokens.get(p.provider) ?? 0,
       burnRatePctPerHour: p.burnRatePctPerHour,
-      pace: p.pace,
+      pace,
       profile,
-      now,
+      now: asOf,
     });
     perProvider[p.provider] = {
       series,
+      remaining: projectRemaining(observed, input.nowMs, forecast),
       forecast,
       hasSeriesData: series.points.length > 0,
       currentUsage: series.currentUsage ?? null,
@@ -449,10 +462,28 @@ async function buildWindowBudgetData(input: WindowBudgetTaskInput, deps: Analyti
   return { perProvider };
 }
 
-function portableDailyRecords(events: readonly PortableUsageEvent[]): BackfillDayRecord[] {
+// The profile uses whole UTC days. Calibrate usage against the exact interval
+// the measured percentage covers, including a reset in the middle of a day.
+function portableWindowUsage(events: readonly PortableUsageEvent[], spans: ReadonlyMap<string, { start: number; until: number }>) {
   const grouped = new Map<string, BackfillDayRecord>();
+  const currentTokens = new Map<string, number>();
+  const bounds = new Map<string, { start: string; until: string }>();
+  for (const [provider, span] of spans) bounds.set(provider, {
+    start: new Date(span.start).toISOString(), until: new Date(span.until).toISOString(),
+  });
   for (const event of events) {
-    const date = event.occurredAt.slice(0, 10);
+    const span = bounds.get(event.provider);
+    if (!span) continue;
+    // The store validates timestamps. Fixed-width UTC times already sort in
+    // chronological order. Normalize legacy offsets and fractional precision.
+    let t = event.occurredAt;
+    if (t.length !== 24 || !t.endsWith("Z")) {
+      const time = Date.parse(t);
+      if (!Number.isFinite(time)) continue;
+      t = new Date(time).toISOString();
+    }
+    if (t > span.until) continue;
+    const date = t.slice(0, 10);
     const key = `${date}\0${event.provider}`;
     const record = grouped.get(key) ?? {
       date,
@@ -471,10 +502,12 @@ function portableDailyRecords(events: readonly PortableUsageEvent[]): BackfillDa
     record.outputTokens += event.outputTokens;
     record.cacheCreationTokens += event.cacheCreationTokens;
     record.cacheReadTokens += event.cacheReadTokens;
-    record.totalTokens += event.inputTokens + event.outputTokens + event.cacheCreationTokens + event.cacheReadTokens;
+    const tokens = event.inputTokens + event.outputTokens + event.cacheCreationTokens + event.cacheReadTokens;
+    record.totalTokens += tokens;
+    if (t >= span.start) currentTokens.set(event.provider, (currentTokens.get(event.provider) ?? 0) + tokens);
     grouped.set(key, record);
   }
-  return [...grouped.values()];
+  return { records: [...grouped.values()], currentTokens };
 }
 
 const WEEKLY_SPIKE_DELTA_PCT = 20;

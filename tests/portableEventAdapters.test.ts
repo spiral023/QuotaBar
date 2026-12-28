@@ -13,10 +13,10 @@ import {
 
 const portableKeys = [
   "schemaVersion", "id", "provider", "occurredAt", "model", "projectName",
-  "sessionKey", "source", "synthetic", "inputTokens", "outputTokens",
-  "cacheCreationTokens", "cacheReadTokens", "reasoningOutputTokens", "costUSD",
+  "projectId", "sessionKey", "source", "synthetic", "inputTokens", "outputTokens",
+  "cacheCreationTokens", "cacheCreation1hTokens", "cacheReadTokens", "reasoningOutputTokens", "costUSD",
   "inputCostUSD", "outputCostUSD", "cacheCreationCostUSD", "cacheReadCostUSD",
-  "pricingVersion",
+  "pricingVersion", "priceOrigin", "modelOrigin", "tierOrigin",
   "legacyTarget",
 ];
 

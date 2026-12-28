@@ -13,6 +13,7 @@ function sample() {
 function session(event: PortableUsageEvent) {
   return {
     provider: event.provider, model: event.model, project: event.projectName,
+    projectId: event.projectId,
     first: Infinity, last: -Infinity, tokens: 0, costUSD: 0, partialPricing: false,
     costs: new Map<string, number>(),
     current: sample(), prior: sample(),
@@ -48,7 +49,7 @@ export class AgentMonitor {
     this.cached = undefined;
   }
 
-  async snapshot(now: number, rules: ActivityRules, label: (name?: string) => string): Promise<AgentActivity[]> {
+  async snapshot(now: number, rules: ActivityRules, label: (name?: string, id?: string) => string): Promise<AgentActivity[]> {
     this.cached ??= this.read({ since: new Date(now - horizon).toISOString() });
     const pending = this.cached;
     const events = await pending.catch(error => {
@@ -62,7 +63,7 @@ export class AgentMonitor {
       const prompt = event.inputTokens + event.cacheCreationTokens + event.cacheReadTokens;
       const tokens = prompt + event.outputTokens;
       if (!tokens) continue;
-      const key = event.provider + ":" + event.sessionKey;
+      const key = event.provider + ":" + event.sessionKey + (event.projectId ? ":" + event.projectId : "");
       const group = groups.get(key) ?? session(event);
       groups.set(key, group);
       const time = now - age;
@@ -90,7 +91,7 @@ export class AgentMonitor {
     for (const key of this.numbers.keys()) if (!groups.has(key)) this.numbers.delete(key);
     return Array.from(groups, ([key, group]) => {
       if (!this.numbers.has(key)) this.numbers.set(key, this.nextNumber++);
-      const { current, prior, project, costs, ...metrics } = group;
+      const { current, prior, project, projectId, costs, ...metrics } = group;
       // Require sustained activity on both sides, not a single large context load.
       const supported = current.count >= 3 && current.last - current.first >= minute
         && prior.count >= 5 && prior.last - prior.first >= 5 * minute;
@@ -103,7 +104,7 @@ export class AgentMonitor {
       const dropped = supported && prior.prompt >= 10_000 && current.prompt >= 10_000
         && before >= threshold && after < threshold && before - after >= 5;
       return {
-        ...metrics, project: label(project), session: this.numbers.get(key)!,
+        ...metrics, project: label(project, projectId), session: this.numbers.get(key)!,
         modelCosts: Array.from(costs, ([model, costUSD]) => ({ model, costUSD })),
         tokensPerMinute: current.tokens / 5,
         burnFactor: burn ? factor : null,

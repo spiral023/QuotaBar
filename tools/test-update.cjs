@@ -9,6 +9,7 @@ const { spawn, spawnSync } = require('node:child_process');
   const releases = new Map([
     ['3.0.3', { target: '3.0.4', sha256: '15635dac5a641f211a31d2a57171d53c85f39f219c6c5eeaafb3ff6419ada160' }],
     ['3.1.0', { target: '3.1.1', sha256: '09c8ff38cac3a9cec864cd6dfe5d5cbf29ff794d736205bcc3c012fcc1500fa9' }],
+    ['3.1.1', { target: '3.2.0', sha256: '777c50a7851715bf29aea572444e4572af9598171d0252f656e7d73bd5970ccc' }],
   ]);
   const from = process.argv.filter(arg => arg.startsWith('--from-'));
   assert.ok(from.length <= 1, 'Select one published baseline');

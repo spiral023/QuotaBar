@@ -179,7 +179,10 @@ const FALLBACK_PRICES: Record<string, ModelPricing> = {
     input_cost_per_token: 5e-6,
     output_cost_per_token: 30e-6,
     cache_read_input_token_cost: 0.5e-6,
+    provider_specific_entry: { fast: 2.5, flex: 0.5 },
   },
+  "gpt-5.4-pro": { input_cost_per_token: 30e-6, output_cost_per_token: 180e-6 },
+  "gpt-5.5-pro": { input_cost_per_token: 30e-6, output_cost_per_token: 180e-6 },
   "gpt-5.4-mini": {
     input_cost_per_token: 0.75e-6,
     output_cost_per_token: 4.5e-6,
@@ -189,6 +192,7 @@ const FALLBACK_PRICES: Record<string, ModelPricing> = {
     input_cost_per_token: 2.5e-6,
     output_cost_per_token: 15e-6,
     cache_read_input_token_cost: 0.25e-6,
+    provider_specific_entry: { fast: 2, flex: 0.5 },
   },
   "gpt-5.3": {
     input_cost_per_token: 2e-6,
@@ -229,6 +233,13 @@ const FALLBACK_PRICES: Record<string, ModelPricing> = {
 };
 
 export class LiteLLMFetcher {
+  /** Local estimates only. Skip network, disk caches and status reporting. */
+  static forReadOnlyEstimate(): LiteLLMFetcher {
+    const fetcher = new LiteLLMFetcher(true);
+    fetcher.cache = new Map(Object.entries(FALLBACK_PRICES));
+    return fetcher;
+  }
+
   private cache: Map<string, ModelPricing> | null = null;
   private inFlight: Promise<Map<string, ModelPricing>> | null = null;
   // Memoisiert das Lookup-Ergebnis je Modellname (inkl. negativer Treffer als
@@ -286,6 +297,8 @@ export class LiteLLMFetcher {
     const lower = modelName.trim().toLowerCase();
     if (/^(?:local|ollama|ollama_chat|lmstudio|lm_studio|llamacpp|vllm)\/|\.gguf$|[-:]i?q[2-8](?:[_-][0-9kmsl]+)*$/.test(lower)) return null;
     if (pricing.has(lower)) return pricing.get(lower)!;
+    const snapshot = lower.replace(/^openai\//, "").replace(/^(gpt-5\.[45](?:-pro)?)-20\d\d-\d\d-\d\d$/, "$1");
+    if (/^gpt-5\.[45](?:-pro)?$/.test(snapshot) && pricing.has(snapshot)) return pricing.get(snapshot)!;
     const [route, id] = lower.split("/");
     const key = modelFamilyKey(id && lower === route + "/" + id && nativeRoutes(id).includes(route) ? id : lower);
     if (Object.hasOwn(STANDARD_RATES, key)) return pricing.get(key)!;

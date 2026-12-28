@@ -17,7 +17,9 @@ let _minDate      = null;
 let _activePreset = null;
 let _showEmpty    = true;
 let _reportRequest = 0;
-const sections = QB.sections('History views', [['chart', 'Chart'], ['table', 'Table'], ['projects', 'Projects'], ['sessions', 'Sessions']]);
+const sections = QB.sections('History views', [['chart', 'Chart'], ['table', 'Table'], ['projects', 'Projects'], ['sessions', 'Sessions'], ['insights', 'Insights']]);
+const _localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+let _zone = _localZone;
 let _filters;
 let _projectLabel;
 
@@ -30,6 +32,7 @@ QB.renderHistory = async function renderHistory() {
   const container = document.getElementById('history-content');
   if (!container) return;
 
+  if (_initialized && sections.current === 'insights') showInsights();
   if (!_initialized) {
     const minDate = await _fetchMinDate();
     if (QB.isPortableDataPreparing(minDate)) {
@@ -49,7 +52,7 @@ async function _fetchMinDate() {
     const report = await QB.ipc.invoke('reports:get', {
       type:     'daily',
       order:    'asc',
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      timezone: _zone,
       breakdown: false,
     });
     if (QB.isPortableDataPreparing(report)) return report;
@@ -62,13 +65,36 @@ async function _fetchMinDate() {
 // Period presets come from QB.filterBar (shared/filter-bar.js).
 
 function _presetDates(preset) {
-  return QB.presetRange(preset, _minDate);
+  const parts = new Intl.DateTimeFormat('en', { timeZone: _zone, year: 'numeric', month: 'numeric', day: 'numeric' })
+    .formatToParts(new Date());
+  const field = key => Number(parts.find(part => part.type === key).value);
+  return QB.presetRange(preset, _minDate, new Date(field('year'), field('month') - 1, field('day'), 12));
+}
+
+function zoneMenu() {
+  const names = new Set([_localZone, 'UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? [])]);
+  const options = Array.from(names, zone =>
+    `<option value="${QB.esc(zone)}">${zone === _localZone ? 'Local · ' : ''}${QB.esc(zone.replaceAll('_', ' '))}</option>`);
+  return `<div class="hr-context">
+    <p class="muted" id="hr-scope">History combines local activity across sign-ins. Pinning only changes the tray.</p>
+    <label class="hr-zone">Time zone<select class="qb-field" id="hr-zone">${options.join('')}</select></label>
+  </div>`;
+}
+
+function showInsights() {
+  const host = document.getElementById('hr-insights');
+  if (!host) return;
+  QB.historyInsights.show(host, {
+    since: _filters.from || undefined, until: _filters.to || undefined, timezone: _zone,
+    projectLabel: _projectLabel, provider: _filters.provider,
+  }, _filters.agg);
 }
 
 function _buildControls(container) {
   if (_activePreset === null) _activePreset = '30d';
   _filters = { ..._presetDates(_activePreset), preset: _activePreset, agg: 'daily', provider: 'all', showEmpty: _showEmpty };
   container.innerHTML = QB.filterBar.html({ prefix: 'hr', title: 'Usage history', sections, reload: true, ..._filters })
+    + zoneMenu()
     + '<div id="hr-export-status" role="status" class="muted"></div>'
     + '<button id="hr-clear-project" class="qb-btn" hidden></button><div id="hr-results"></div>';
   document.getElementById('hr-export').onchange = exportHistory;
@@ -79,14 +105,16 @@ function _buildControls(container) {
   sections.bind(container, () => {
     container.scrollTop = 0;
     if (sections.current === 'projects') void loadComparison();
+    if (sections.current === 'insights') showInsights();
+    else QB.historyInsights?.cancel();
     if (sections.current === 'sessions') openFirstDay();
     else {
       QB.closeHistoryDay();
       if (sections.current === 'chart') _barChart?.resize?.();
     }
   });
-  QB.filterBar.bind({
-    prefix: 'hr', initial: _filters, minDate: () => _minDate,
+  const applyFilters = QB.filterBar.bind({
+    prefix: 'hr', initial: _filters, minDate: () => _minDate, rangeForPreset: _presetDates,
     onChange(filters) {
       _filters = filters;
       _activePreset = filters.preset;
@@ -94,12 +122,28 @@ function _buildControls(container) {
       _loadAndRender();
     },
   });
+  const zone = document.getElementById('hr-zone');
+  zone.onchange = async () => {
+    const next = zone.value;
+    _zone = next;
+    _minDate = null;
+    if (_activePreset === 'all') {
+      const first = await _fetchMinDate();
+      if (_zone !== next) return;
+      if (typeof first === 'string') _minDate = first;
+    }
+    applyFilters(_activePreset ? _presetDates(_activePreset) : {});
+    if (!_minDate && _activePreset !== 'all') {
+      const first = await _fetchMinDate();
+      if (_zone === next && typeof first === 'string') _minDate = first;
+    }
+  };
   document.getElementById('hr-load-btn').addEventListener('click', _loadAndRender);
 }
 
 async function exportHistory(event) {
   const select = event.target;
-  const format = select.value;
+  const [format, tokensOnly] = select.value.split('-');
   select.value = '';
   if (!format) return;
   const status = document.getElementById('hr-export-status');
@@ -115,7 +159,7 @@ async function exportHistory(event) {
     const result = await QB.ipc.invoke('reports:export', {
       view, format, type: _filters.agg, provider: _filters.provider, projectLabel: _projectLabel,
       since: day || _filters.from || undefined, until: day || _filters.to || undefined,
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      timezone: _zone, noCost: tokensOnly === 'tokens',
     });
     status.textContent = { saved: format.toUpperCase() + ' report saved.', cancelled: '',
       empty: 'No usage to export for these filters.',
@@ -133,6 +177,7 @@ async function _loadAndRender() {
   const results   = document.getElementById('hr-results');
   if (!results || !container) return;
   const requestId = ++_reportRequest;
+  QB.historyInsights?.cancel();
   document.getElementById('hr-export-status').textContent = '';
   const clear = document.getElementById('hr-clear-project');
   clear.hidden = !_projectLabel;
@@ -155,7 +200,7 @@ async function _loadAndRender() {
       provider:  prov === 'all' ? undefined : prov,
       since:     from || undefined,
       until:     to   || undefined,
-      timezone:  Intl.DateTimeFormat().resolvedOptions().timeZone,
+      timezone:  _zone,
       order:     'asc',
       breakdown: false,
       ...(isHourly ? { limit: 168 } : {}),
@@ -386,7 +431,7 @@ async function openHistoryDay(day, trigger) {
   try {
     const report = await QB.ipc.invoke('reports:get', {
       type: 'session', projectLabel: _projectLabel, provider, since: day, until: day, breakdown: true,
-      timezone: _lastReport?.request?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+      timezone: _lastReport?.request?.timezone ?? _zone,
     });
     if (requestId !== _dayRequest) return;
     if (QB.isPortableDataPreparing(report)) {
@@ -409,6 +454,51 @@ async function openHistoryDay(day, trigger) {
     panel.scrollIntoView({ block: 'nearest' });
   } catch {
     if (requestId === _dayRequest) body.textContent = 'Could not load sessions. Select the day again to retry.';
+  }
+}
+
+function aliasEditor(project, index) {
+  const alias = project.sessions.find(row => typeof row.projectAlias === 'string')?.projectAlias;
+  if (QB.settings?.anonymizeAccounts !== false || alias === undefined) return '';
+  return `<form class="hr-alias" data-alias-project="${index}">
+    <label>Local name<input class="qb-field" maxlength="32" value="${QB.esc(alias)}" placeholder="Use folder name" autocomplete="off"></label>
+    <button class="qb-btn" type="submit">Save name</button>
+    <button class="qb-link" type="button" data-reset-alias>Reset</button>
+    <span role="status" class="muted"></span>
+  </form>`;
+}
+
+function bindAliasEditors(panel, projects) {
+  for (const form of panel.querySelectorAll('[data-alias-project]')) {
+    const input = form.querySelector('input');
+    const status = form.querySelector('[role=status]');
+    form.querySelector('[data-reset-alias]').onclick = () => {
+      input.value = '';
+      form.requestSubmit();
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const label = projects[Number(form.dataset.aliasProject)].name;
+      const alias = input.value.trim();
+      if (/[\\/:]|\p{C}/u.test(alias) || /^\.{1,2}$/.test(alias)) {
+        status.textContent = 'Enter a short name without paths.';
+        return;
+      }
+      const buttons = form.querySelectorAll('button');
+      buttons.forEach(button => { button.disabled = true; });
+      try {
+        const updated = await QB.ipc.invoke('reports:rename-project', { label, alias });
+        if (!panel.isConnected || QB.settings?.anonymizeAccounts !== false) return;
+        if (!updated) throw new Error('Unable to save name');
+        if (_projectLabel === label) _projectLabel = updated;
+        await _loadAndRender();
+        document.getElementById('hr-export-status').textContent = alias ? 'Local project name saved.' : 'Folder name restored.';
+      } catch {
+        status.textContent = 'Could not save this name.';
+      } finally {
+        buttons.forEach(button => { button.disabled = false; });
+      }
+    };
   }
 }
 
@@ -460,10 +550,12 @@ async function loadComparison() {
         return `<details class="hr-comparison-item"${projects.length === 1 ? ' open' : ''}>
           <summary class="hr-day-grid"><span>${QB.esc(project.name)} <small>· ${project.sessions.length} session${project.sessions.length === 1 ? '' : 's'}</small></span>${cells(project)}</summary>
           <div class="hr-comparison-body">${providers}
+            ${aliasEditor(project, index)}
             <button class="qb-link" data-filter-project="${index}">View project history<i class="qb-chevron"></i></button>
           </div></details>`;
       }).join('')}
-      <div class="hr-day-note">Matching folder names are grouped across the selected period. Shares use known costs.${total.partialPricing ? ' * Partial pricing.' : ''}</div>`;
+      <div class="hr-day-note">New projects use local IDs. Older entries with the same folder name stay grouped. Shares use known costs.${total.partialPricing ? ' * Partial pricing.' : ''}</div>`;
+    bindAliasEditors(panel, projects);
     panel.onclick = event => {
       const button = event.target.closest('[data-filter-project]');
       if (!button) return;
@@ -491,7 +583,8 @@ function _renderResults(report, agg) {
 
   if (!rows.length) {
     results.innerHTML = `
-      <div class="hr-empty-state">
+      <section data-pane="insights" id="hr-insights" hidden></section>
+      <div class="hr-empty-state" data-pane="chart table projects sessions">
         <div class="hr-empty-icon">
           <svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round">
             <rect x="3" y="5" width="22" height="18" rx="2"/>
@@ -503,6 +596,8 @@ function _renderResults(report, agg) {
         <div class="hr-empty-sub">Claude Code and Codex usage appears here as soon as it is recorded</div>
       </div>
     `;
+    sections.sync();
+    if (sections.current === 'insights') showInsights();
     return;
   }
 
@@ -595,6 +690,7 @@ function _renderResults(report, agg) {
       ${partial ? '<div class="hr-day-note">* Partial pricing. Only known costs are included.</div>' : ''}
     </section>
     <section class="qb-panel" data-pane="projects" id="hr-comparison" aria-live="polite" hidden></section>
+    <section data-pane="insights" id="hr-insights" hidden></section>
     <div class="hr-projects qb-pair" data-pane="sessions" hidden>
       ${daily ? `<section class="qb-panel hr-dates">
         <h2>Daily usage</h2><div id="hr-day-options"></div>
@@ -611,6 +707,7 @@ function _renderResults(report, agg) {
 
   QB.portalTip?.bindDataTips(results, '.hr-pricing[data-tip]');
   sections.sync();
+  if (sections.current === 'insights') showInsights();
   if (sections.current === 'projects') void loadComparison();
   _renderChart();
   _bindChartToggles();

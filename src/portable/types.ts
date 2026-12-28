@@ -1,3 +1,5 @@
+import type { PriceEvidence } from "../pricing/priceEvidence";
+
 export const PORTABLE_STORE_VERSION = 1 as const;
 export type PortableStoreVersion = typeof PORTABLE_STORE_VERSION;
 
@@ -17,13 +19,16 @@ export interface PortableLegacyTarget {
   cacheReadCostUSD: number;
 }
 
-export interface PortableUsageEvent {
+export interface PortableUsageEvent extends PriceEvidence {
+  /** Included in cacheCreationTokens, never an additional input category. */
+  cacheCreation1hTokens?: number;
   schemaVersion: PortableStoreVersion;
   id: string;
   provider: PortableProvider;
   occurredAt: string;
   model: string;
   projectName?: string;
+  projectId?: string;
   sessionKey: string;
   source: PortableEventSource;
   synthetic: boolean;
@@ -50,6 +55,10 @@ export interface PortableStoreMetadata {
 export interface PortableIngestState {
   schemaVersion: PortableStoreVersion;
   costEnrichmentVersion?: number;
+  /** Existing installations retain history through each provider's last stored instant. */
+  protectedThrough?: Record<PortableProvider, number>;
+  /** The boundary covers all events that predate project and price provenance. */
+  evidenceBoundary?: true;
   sources: Record<string, {
     size: string | number;
     mtimeMs?: number;
@@ -60,6 +69,8 @@ export interface PortableIngestState {
     path?: string;
     eventIds?: string[];
     claudeClaims?: string[];
+    codexParentKey?: string;
+    codexSuppressed?: string[];
     pendingPricing?: true;
     active?: boolean;
   }>;

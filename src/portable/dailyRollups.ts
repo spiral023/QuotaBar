@@ -65,15 +65,22 @@ export async function invalidateDailyRollups(root: string, changedPaths: readonl
 }
 
 export function aggregateDaily(events: readonly PortableUsageEvent[], timeZone: string): DailyUsageRollup[] {
+  const summary = dailySummary(timeZone);
+  for (const event of events) summary.add(event);
+  return summary.result();
+}
+
+export function dailySummary(timeZone: string) {
   new Intl.DateTimeFormat("en", { timeZone });
   const rows = new Map<string, DailyUsageRollup>();
-  for (const event of events) {
-    if (isNeutralInternalMarker(event)) continue;
+  function add(event: PortableUsageEvent) {
+    if (isNeutralInternalMarker(event)) return;
     const instant = new Date(event.occurredAt);
     const day = zonedDayKey(instant, timeZone);
     // Imported ISO timestamps may use offsets. Keep those as individual rows so
     // lexical timestamp ordering cannot corrupt exact instant range boundaries.
     const key = JSON.stringify([day, event.provider, event.model,
+      ...(event.modelOrigin ? [event.modelOrigin] : []),
       ...(event.occurredAt === instant.toISOString() ? [] : [event.id])]);
     const costs = reconcileStoredCost(event);
     let row = rows.get(key);
@@ -81,6 +88,7 @@ export function aggregateDaily(events: readonly PortableUsageEvent[], timeZone: 
       const base: PortableUsageEvent = {
         schemaVersion: 1, id: digest(key), sessionKey: digest(key),
         occurredAt: event.occurredAt, provider: event.provider, model: event.model,
+        ...(event.modelOrigin && { modelOrigin: event.modelOrigin }),
         source: event.provider === "claude" ? "claude-log" : "codex-log", synthetic: false,
         inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, reasoningOutputTokens: 0,
         costUSD: 0, inputCostUSD: 0, outputCostUSD: 0, cacheCreationCostUSD: 0, cacheReadCostUSD: 0,
@@ -117,7 +125,10 @@ export function aggregateDaily(events: readonly PortableUsageEvent[], timeZone: 
       row.pricing.cacheCost += event.cacheReadCostUSD ?? 0;
     }
   }
-  return [...rows.values()].sort((a, b) => a.firstActivity.localeCompare(b.firstActivity));
+  function result() {
+    return [...rows.values()].sort((a, b) => a.firstActivity.localeCompare(b.firstActivity));
+  }
+  return { add, result };
 }
 
 function validRows(value: unknown): value is DailyUsageRollup[] {

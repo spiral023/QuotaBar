@@ -2,6 +2,7 @@ import { MessageChannel, parentPort, workerData, type MessagePort } from "node:w
 import path from "node:path";
 import { enrichPortableEventCosts, type PortablePricingResolver } from "../portable/costEnrichment";
 import { ingestPortableUsage } from "../portable/ingestion";
+import { readUsageWindow, type WindowRequest } from "../portable/usageWindow";
 import { markMigrationComplete, migrateLegacyData, type MigrationRefreshOwner } from "../portable/migration";
 import { getSharedUsageStore } from "../portable/usageStore";
 import { appendQuotaSnapshots } from "../portable/quotaStore";
@@ -23,6 +24,7 @@ export interface UsageSources {
 export type UsageTask =
   | AnalyticsSummaryTaskInput
   | { task: "ingest"; sources: UsageSources }
+  | { task: "usage-window"; request: WindowRequest }
   | { task: "reconcile"; records: readonly BackfillDayRecord[]; owner?: MigrationRefreshOwner }
   | { task: "complete"; revision: string; owner?: MigrationRefreshOwner }
   | { task: "revision" }
@@ -67,7 +69,8 @@ async function run(input: UsageTask) {
     case "ingest": {
       const { codexSpeed, ...roots } = input.sources;
       const { inserted, updated } = await ingestPortableUsage({
-        store, ...roots, enrichCosts: events => enrichPortableEventCosts(events, pricing, codexSpeed),
+        store, ...roots, protectExistingHistory: true,
+        enrichCosts: events => enrichPortableEventCosts(events, pricing, codexSpeed),
       });
       return { inserted, updated };
     }
@@ -79,6 +82,8 @@ async function run(input: UsageTask) {
       return markMigrationComplete(statePath, input.revision, store, input.owner);
     case "revision":
       return store.getRevision();
+    case "usage-window":
+      return readUsageWindow(store, input.request);
     case "recent":
       return store.read({ since: input.since });
     case "reports":

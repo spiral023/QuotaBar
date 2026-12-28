@@ -8,6 +8,7 @@ import { httpFetch, requestSignal } from "../main/httpClient";
 import { NotAuthenticatedError, RateLimitError, toErrorMessage } from "../shared/errors";
 import { classifyFetchError } from "../usage/fetchErrorClassifier";
 import { errorSnapshot, UsageProvider, UsageSnapshot, UsageWindow } from "./types";
+import { claudeExtras } from "./liveLimits";
 import type { ProviderSettingsLoader } from "./providerRegistry";
 
 const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
@@ -93,11 +94,11 @@ export function parseRetryAfterMs(header: string | null, now = new Date()): numb
   if (!trimmed) return fallbackMs;
 
   if (/^\d+$/.test(trimmed)) {
-    const seconds = Number(trimmed);
-    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : fallbackMs;
+    const delay = Number(trimmed) * 1000;
+    return Number.isSafeInteger(delay) && delay > 0 && now.getTime() + delay <= 8.64e15 ? delay : fallbackMs;
   }
 
-  const dateMs = Date.parse(trimmed);
+  const dateMs = trimmed.includes(":") ? Date.parse(trimmed) : NaN;
   if (!Number.isFinite(dateMs)) return fallbackMs;
   const deltaMs = dateMs - now.getTime();
   return deltaMs > 0 ? deltaMs : fallbackMs;
@@ -109,24 +110,27 @@ export function normalizeClaudeUsageResponse(input: unknown, identity: { rateLim
 
   const fiveHour = asRecord(root.fiveHour ?? root.five_hour);
   const sevenDay = asRecord(root.sevenDay ?? root.seven_day);
-  const extraUsage = asRecord(root.extraUsage ?? root.extra_usage);
+  const extras = claudeExtras(root);
+  const extraUsage = extras.amounts?.[0];
 
   if (fiveHour) windows.push(toClaudeWindow(fiveHour, "fiveHour", 5 * 60 * 60));
   if (sevenDay) windows.push(toClaudeWindow(sevenDay, "weekly", 7 * 24 * 60 * 60));
   if (extraUsage) {
-    const used = numberFrom(extraUsage.usedCredits ?? extraUsage.used_credits);
-    const limit = numberFrom(extraUsage.monthlyLimit ?? extraUsage.monthly_limit);
+    const { used, limit } = extraUsage;
     if (used !== undefined && limit && limit > 0) {
       windows.push({ name: "credits", label: "Extra usage", usedPercent: Math.min(100, (used / limit) * 100) });
     }
   }
 
-  if (!windows.some(window => window.usedPercent !== undefined)) return errorSnapshot("claude", "Claude usage response format is not supported", "error");
+  if (!windows.some(window => window.usedPercent !== undefined) && !extras.scopedLimits && !extras.amounts) {
+    return errorSnapshot("claude", "Claude usage response format is not supported", "error");
+  }
 
   return {
     provider: "claude",
     status: "ok",
     planType: identity.rateLimitTier,
+    ...extras,
     windows,
     updatedAt: new Date().toISOString()
   };

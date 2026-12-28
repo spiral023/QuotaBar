@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
 import fs from "node:fs/promises";
 import { getHistoricalPricingPath } from "../config/paths";
 import { writeFileAtomic } from "../shared/atomicFile";
@@ -10,6 +11,7 @@ export interface ModelPricingLookup {
 }
 
 export interface VersionedModelPricing {
+  origin?: "historical" | "fallback" | "estimated";
   pricing: ModelPricing;
   pricingVersion: string;
 }
@@ -46,6 +48,17 @@ const PRICING_FIELDS = [
   "output_cost_per_token_above_200k_tokens",
   "cache_creation_input_token_cost_above_200k_tokens",
   "cache_read_input_token_cost_above_200k_tokens",
+  "cache_creation_input_token_cost_above_1hr",
+  "cache_creation_input_token_cost_above_1hr_above_200k_tokens",
+  "input_cost_per_token_above_100k_tokens",
+  "output_cost_per_token_above_100k_tokens",
+  "cache_creation_input_token_cost_above_100k_tokens",
+  "cache_read_input_token_cost_above_100k_tokens",
+  "cache_creation_input_token_cost_above_1hr_above_100k_tokens",
+  "input_cost_per_token_above_272k_tokens",
+  "output_cost_per_token_above_272k_tokens",
+  "cache_creation_input_token_cost_above_272k_tokens",
+  "cache_read_input_token_cost_above_272k_tokens",
 ] as const;
 
 const historyQueues = new Map<string, Promise<void>>();
@@ -122,7 +135,7 @@ export class HistoricalPricingResolver implements ModelPricingLookup {
           nextFlex = provider.flex;
         } else if (nextFlex !== undefined) {
           const combined = { ...epoch.pricing, provider_specific_entry: { ...provider, flex: nextFlex } };
-          supplemented.set(epoch, { pricing: combined, pricingVersion: `litellm:${pricingChecksum(combined)}` });
+          supplemented.set(epoch, { origin: "estimated", pricing: combined, pricingVersion: `litellm:${pricingChecksum(combined)}` });
         }
       }
       return eventTimestamps.map((eventTimestamp) => {
@@ -133,6 +146,7 @@ export class HistoricalPricingResolver implements ModelPricingLookup {
         const resolvedPricing = normalizePricing(historical?.pricing ?? currentPricing);
         return {
           pricing: resolvedPricing,
+          origin: historical ? "historical" : "fallback",
           // Epoch checksums were verified on load or computed above.
           pricingVersion: `litellm:${historical?.checksum ?? checksum}`,
         };
@@ -203,6 +217,27 @@ async function loadHistory(historyPath: string, storage: HistoricalPricingStorag
   } catch {
     return emptyHistory();
   }
+}
+
+export async function readVerifiedRates(file?: string): Promise<Map<string, ModelPricing>> {
+  if (!file) return new Map();
+  try {
+    if (!(await fs.lstat(path.dirname(file))).isDirectory()) return new Map();
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.size > 64 * 1024 * 1024) return new Map();
+    return inspectPricingHistory(JSON.parse(await fs.readFile(file, "utf8")));
+  } catch { return new Map(); }
+}
+
+/** Inspect only verified, previously observed rates. No fetch, repair or persistence. */
+export function inspectPricingHistory(value: unknown): Map<string, ModelPricing> {
+  const rates = new Map<string, ModelPricing>();
+  if (isPricingHistory(value)) {
+    for (const epochs of Object.values(value.epochs)) {
+      for (const epoch of epochs) rates.set("litellm:" + epoch.checksum, normalizePricing(epoch.pricing));
+    }
+  }
+  return rates;
 }
 
 function isPricingHistory(value: unknown): value is PricingHistory {

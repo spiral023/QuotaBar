@@ -1,4 +1,8 @@
 import { app, BrowserWindow, screen, Tray } from "electron";
+import { PublicStatus } from "../providers/serviceStatus";
+import { liveView } from "../providers/liveLimits";
+import { LiveAccounts, type TrayAccount } from "./liveAccounts";
+import type { AccountEdit } from "../shared/ipcContract";
 import fs from "node:fs/promises";
 import { Worker } from "node:worker_threads";
 import path from "path";
@@ -174,10 +178,12 @@ export async function portableDataIsReady(
 }
 
 export interface DetailsWindowDependencies {
+  onVisible: () => void;
   allTimeSummary: UsageWorkerClient["summary"];
   runReports: UsageWorkerClient["runReports"];
   readRecent: ConstructorParameters<typeof AgentMonitor>[0];
   readAccounts: LinkedAccounts["read"];
+  readPublicStatus: PublicStatus["read"];
   portableDataIsReady: () => Promise<boolean>;
   runAnalyticsWorker: (data: Record<string, unknown>) => Promise<unknown>;
   loadRuntimeSettings: () => Promise<Settings>;
@@ -199,6 +205,8 @@ export class DetailsWindowController {
   private readonly windowBudgetCache = new AsyncResultCache<WindowBudgetData>();
   private readonly windowHistoryCache = new AsyncResultCache<WindowHistoryData>();
   private readonly linkedAccounts = new LinkedAccounts();
+  private liveAccounts?: LiveAccounts;
+  private readonly publicStatus = new PublicStatus();
   readonly agentMonitor: AgentMonitor;
   private notificationService: NotificationService | null = null;
   private readonly quickStatsLoadMetric = new QuickStatsLoadMetric();
@@ -229,7 +237,26 @@ export class DetailsWindowController {
     return (this.dependencies.now ?? Date.now)();
   }
 
+  async setupAccounts(settings: Settings, onPin: (pin: TrayAccount | null) => void): Promise<void> {
+    this.liveAccounts = new LiveAccounts((...args) =>
+      (this.dependencies.readAccounts ?? this.linkedAccounts.read.bind(this.linkedAccounts))(...args), onPin);
+    await this.liveAccounts.start(settings);
+  }
+
+  private liveReadings() {
+    return this.lastSnapshots?.map(snapshot => {
+      const liveAccount = this.liveAccounts?.primary(snapshot);
+      const email = this.liveAccounts?.showNames && snapshot.identity?.email;
+      return {
+        ...liveView(snapshot),
+        ...(snapshot.identity && { identity: email ? { email } : undefined }),
+        ...(liveAccount && { liveAccount }),
+      };
+    }) ?? null;
+  }
+
   stopAccountRequests(): void {
+    void this.publicStatus.read(false);
     this.linkedAccounts.shutdown();
   }
 
@@ -286,7 +313,9 @@ export class DetailsWindowController {
       // Chromium visibility can differ from the native window state on Windows.
       const window = this.win;
       const sendVisibility = (visible: boolean) => {
-        if (!window.isDestroyed()) window.webContents.send("window:visibility", visible);
+        if (window.isDestroyed()) return;
+        window.webContents.send("window:visibility", visible);
+        if (visible) this.dependencies.onVisible?.();
       };
       window.on("show", () => sendVisibility(true));
       window.on("hide", () => sendVisibility(false));
@@ -317,6 +346,7 @@ export class DetailsWindowController {
   /** Called by RefreshLoop listener — push new data to the open window. */
   notifyUpdate(snapshots: UsageSnapshot[]): void {
     this.lastSnapshots = snapshots;
+    void this.liveAccounts?.update(snapshots);
     this.lastRefreshedAt = new Date();
     this.clearSnapshotDerivedCaches();
     this.pushUpdate();
@@ -386,9 +416,13 @@ export class DetailsWindowController {
   private pushUpdate(): void {
     if (!this.win || this.win.isDestroyed() || !this.win.isVisible()) return;
     this.win.webContents.send("quota:update", {
-      snapshots: this.lastSnapshots,
+      snapshots: this.liveReadings(),
       lastRefreshedAt: this.lastRefreshedAt?.toISOString() ?? null,
     });
+  }
+
+  isVisible(): boolean {
+    return !!this.win && !this.win.isDestroyed() && this.win.isVisible() && !this.win.isMinimized();
   }
 
   private positionWindow(isDashboard = false): void {
@@ -447,15 +481,29 @@ export class DetailsWindowController {
       query => this.requestAnalyticsWorker({ task: "projectExport", query }) as Promise<ReportResult>,
       this.dependencies.runReports);
     registerSystemIpc(() => this.quickStatsLoadMetric.valueMs);
-    rendererIpc.handle("accounts:get", async (_, refresh?: string) =>
-      (this.dependencies.readAccounts ?? this.linkedAccounts.read.bind(this.linkedAccounts))(
-        await this.runtimeSettings(), this.lastSnapshots ?? [], refresh,
-      ));
+    rendererIpc.handle("service:get", async () => {
+      const settings = await this.runtimeSettings();
+      if (!settings.serviceStatusEnabled) return this.publicStatus.read(false);
+      return this.dependencies.readPublicStatus?.(true) ?? this.publicStatus.read(true);
+    });
+    rendererIpc.handle("accounts:get", async (_, refresh?: string) => {
+      const settings = await this.runtimeSettings();
+      if (this.liveAccounts) return this.liveAccounts.additional(settings, refresh);
+      return (this.dependencies.readAccounts ?? this.linkedAccounts.read.bind(this.linkedAccounts))(
+        settings, this.lastSnapshots ?? [], refresh,
+      );
+    });
+    rendererIpc.handle("accounts:pin", () => this.liveAccounts?.pin ?? null);
+    rendererIpc.handle("accounts:edit", async (_, edit: AccountEdit) => {
+      const updated = await this.liveAccounts?.edit(edit);
+      if (updated) this.pushUpdate();
+      return updated ?? false;
+    });
     rendererIpc.on("quota:ready", async () => {
       log.debug("Dashboard window ready, pushing current data");
       if (this.win && !this.win.isDestroyed()) {
         this.win.webContents.send("quota:update", {
-          snapshots: this.lastSnapshots,
+          snapshots: this.liveReadings(),
           lastRefreshedAt: this.lastRefreshedAt?.toISOString() ?? null,
         });
         this.win.webContents.send("window:pin-state", this.isPinned);
@@ -503,6 +551,12 @@ export class DetailsWindowController {
 
     rendererIpc.handle("settings:save", async (_, partial: Record<string, unknown>) => {
       const saved = await mergeAndSaveSettings(partial, this.onSettingsSaved);
+      if (!saved.serviceStatusEnabled) void this.publicStatus.read(false);
+      if (this.liveAccounts && ["anonymizeAccounts", "additionalAccounts", "openRouterEnabled", "deepSeekEnabled",
+        "claudeRoots", "codexHomes", "providerTimeoutMs"].some(key => Object.hasOwn(partial, key))) {
+        void this.liveAccounts.configure(mergeSettingsWithAgentRoots(saved));
+        this.pushUpdate();
+      }
       log.info(`Dashboard action: settings:save keys=${Object.keys(partial).join(",") || "none"}`);
       if (Object.prototype.hasOwnProperty.call(partial, "claudeRoots")) {
         log.info(`Settings saved via dashboard: claudeRoots=${formatPathListForLog(partial.claudeRoots)}`);
@@ -607,24 +661,27 @@ export class DetailsWindowController {
       }) as Promise<ModelsData>);
     });
 
-    rendererIpc.handle("windowBudget:get", async () => {
+    rendererIpc.handle("windowBudget:get", async (_, mode?: string) => {
       if (!await this.isPortableDataReady()) return PORTABLE_DATA_PREPARING;
       const snapshots = this.lastSnapshots ?? [];
       const providers = snapshots
         .filter((s) => s.status === "ok" || s.status === "stale")
         .flatMap((s) => {
           const weekly = s.windows.find((w) => w.name === "weekly");
-          if (!weekly || typeof weekly.usedPercent !== "number") return [];
+          if (!weekly || typeof weekly.usedPercent !== "number" || !Number.isFinite(weekly.usedPercent)
+              || weekly.usedPercent < 0 || weekly.usedPercent > 100) return [];
           const budget = s.windowBudget;
-          if (!budget || budget.learning) return [];
+          if ((!budget || budget.learning) && mode !== "expanded") return [];
           if (s.provider !== "claude" && s.provider !== "codex") return [];
           return [{
             provider: s.provider,
             weeklyUsedPercent: weekly.usedPercent,
+            measuredAt: s.status === "ok" ? s.updatedAt : s.measuredAt,
+            stale: s.status === "stale",
             weeklyResetsAt: weekly.resetsAt ?? null,
             // null = kein 5h-Fenster: Serie und Forecast bleiben, nur die
             // Umrechnung in 5h-Fenster und deren Reset-Marker entfallen.
-            windowsPerWeek: budget.weeklyOnly ? null : budget.windowsPerWeek,
+            windowsPerWeek: !budget || budget.learning || budget.weeklyOnly ? null : budget.windowsPerWeek,
             burnRatePctPerHour: weekly.burnRatePctPerHour ?? null,
             pace: weekly.pace ?? null,
             planType: s.planType ?? null,

@@ -1,3 +1,4 @@
+import { validProjectId } from "../shared/projectIdentity";
 import {
   PORTABLE_STORE_VERSION,
   type PortableLegacyTarget,
@@ -57,8 +58,16 @@ export function sanitizePortableEvent(value: unknown): SanitizedResult {
       return { problem: `${field} must be finite and non-negative` };
     }
   }
+  if (item.projectId !== undefined && (!validProjectId(item.projectId) || !item.projectName || item.synthetic)) {
+    return { problem: "invalid project identity" };
+  }
   if (item.projectName !== undefined && typeof item.projectName !== "string") {
     return { problem: "projectName must be a string" };
+  }
+  if (item.cacheCreation1hTokens !== undefined && (item.source !== "claude-log" || item.provider !== "claude"
+    || !isNonNegativeFiniteNumber(item.cacheCreation1hTokens) || !Number.isSafeInteger(item.cacheCreation1hTokens)
+    || item.cacheCreation1hTokens > (item.cacheCreationTokens as number))) {
+    return { problem: "Invalid one-hour cache write count" };
   }
   if (item.pricingVersion !== undefined && !isNonEmptyString(item.pricingVersion)) {
     return { problem: "pricingVersion must be a non-empty string" };
@@ -89,6 +98,28 @@ export function sanitizePortableEvent(value: unknown): SanitizedResult {
     reasoningOutputTokens: item.reasoningOutputTokens as number,
   };
   if (item.projectName !== undefined) event.projectName = item.projectName;
+  if (item.projectId !== undefined) event.projectId = item.projectId;
+  if (item.priceOrigin !== undefined) {
+    const origin = item.priceOrigin;
+    if (origin !== "recorded" && origin !== "historical" && origin !== "fallback" && origin !== "estimated") {
+      return { problem: "invalid price origin" };
+    }
+    if (item.costUSD === undefined || item.synthetic) return { problem: "missing observed cost" };
+    event.priceOrigin = origin;
+  }
+  if (item.modelOrigin !== undefined) {
+    const origin = item.modelOrigin;
+    if (origin !== "reported" && origin !== "context" && origin !== "assumed") return { problem: "invalid model origin" };
+    event.modelOrigin = origin;
+  }
+  if (item.tierOrigin !== undefined) {
+    const origin = item.tierOrigin;
+    if (origin !== "reported" && origin !== "profile" && origin !== "config" && origin !== "default") {
+      return { problem: "invalid tier origin" };
+    }
+    event.tierOrigin = origin;
+  }
+  if (item.cacheCreation1hTokens !== undefined) event.cacheCreation1hTokens = item.cacheCreation1hTokens;
   for (const field of COST_FIELDS) {
     if (item[field] !== undefined) event[field] = item[field] as number;
   }
@@ -101,8 +132,10 @@ export function validatePortableEventForArchive(value: unknown): PortableUsageEv
   const event = requirePortableEvent(value);
   const raw = value as Record<string, unknown>;
   const optional = [
-    "projectName", "costUSD", "inputCostUSD", "outputCostUSD",
+    "cacheCreation1hTokens",
+    "projectName", "projectId", "costUSD", "inputCostUSD", "outputCostUSD",
     "cacheCreationCostUSD", "cacheReadCostUSD", "pricingVersion", "legacyTarget",
+    "priceOrigin", "modelOrigin", "tierOrigin",
   ].filter((key) => raw[key] !== undefined);
   const required = [
     "schemaVersion", "id", "provider", "occurredAt", "model", "sessionKey", "source", "synthetic",
@@ -172,11 +205,13 @@ export function canonicalSerialize(event: PortableUsageEvent): string {
 
 // Exhaustive at compile time so new persisted fields cannot silently bypass reconciliation.
 const EVENT_SCALARS: Record<Exclude<keyof PortableUsageEvent, "legacyTarget">, true> = {
+  cacheCreation1hTokens: true,
   schemaVersion: true, id: true, provider: true, occurredAt: true, model: true,
-  projectName: true, sessionKey: true, source: true, synthetic: true,
+  projectName: true, projectId: true, sessionKey: true, source: true, synthetic: true,
   inputTokens: true, outputTokens: true, cacheCreationTokens: true, cacheReadTokens: true,
   reasoningOutputTokens: true, costUSD: true, inputCostUSD: true, outputCostUSD: true,
   cacheCreationCostUSD: true, cacheReadCostUSD: true, pricingVersion: true,
+  priceOrigin: true, modelOrigin: true, tierOrigin: true,
 };
 const eventScalarKeys = Object.keys(EVENT_SCALARS) as Array<keyof typeof EVENT_SCALARS>;
 

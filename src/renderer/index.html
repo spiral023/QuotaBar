@@ -17,6 +17,8 @@
   <script src="shared/colors.js"></script>
   <script src="shared/charts.js"></script>
   <script src="shared/provider-order.js"></script>
+  <script src="tabs/live-details.js"></script>
+  <script src="tabs/account-editor.js"></script>
   <script src="tabs/live.js"></script>
   <script src="tabs/planner.js"></script>
   <script src="tabs/agents.js"></script>
@@ -30,8 +32,10 @@
   <script src="tabs/models-details.js"></script>
   <script src="tabs/models.js"></script>
   <script src="tabs/notifications.js"></script>
+  <script src="tabs/history-insights.js"></script>
   <script src="tabs/history.js"></script>
   <script src="tabs/system-view.js"></script>
+  <script src="tabs/system-review.js"></script>
   <script src="tabs/system-roots-view.js"></script>
   <script src="tabs/system-updates-view.js"></script>
   <script src="tabs/system.js"></script>
@@ -300,10 +304,11 @@
             <button class="pill" data-val="120">2 min</button>
             <button class="pill" data-val="300">5 min</button>
           </div>
-          <p>Interval changes take effect after restart.</p>
+          <label class="s-row">Reduce polling when idle<input type="checkbox" class="qb-switch" id="tog-adaptive"></label>
+          <p>After 10 minutes without computer or agent activity, hidden windows can use up to three times the interval, capped at 10 minutes. Opening the dashboard or tray catches up on delayed checks. Alerts may arrive later. Manual refresh and provider cooldowns still apply.</p>
           <h2>Options</h2>
           <label class="s-row">Pricing offline mode<input type="checkbox" class="qb-switch" id="tog-offline"></label>
-          <label class="s-row">Anonymize email addresses and project names<input type="checkbox" class="qb-switch" id="tog-anonymize"></label>
+          <label class="s-row">Hide email addresses, aliases and project names<input type="checkbox" class="qb-switch" id="tog-anonymize"></label>
           <h2 id="budget-settings">Daily budget</h2>
           <label class="s-row">Weekly reserve
             <span class="qb-field"><input type="number" id="inp-reserve" min="0" max="100" step="any" required>%</span>
@@ -336,7 +341,11 @@
           </div>
           <div class="qb-notice">Auto checks HTTPS_PROXY and the local proxy on 127.0.0.1:3128. Manual uses the specified URL. Off connects directly.</div>
           <p>QuotaBar uses the system certificate store. Network changes apply immediately after saving.</p>
+          <label class="s-row">Public service status<input class="qb-switch" type="checkbox" id="tog-service-status"></label>
+          <p>Check the public status pages of Anthropic and OpenAI every five minutes while Live is visible. No login or usage data is sent.</p>
           <h2>Additional accounts</h2>
+          <div class="s-row" id="tray-account" hidden><span>Pinned in tray <span class="muted" id="tray-account-name"></span></span><button class="qb-link" id="tray-unpin">Unpin</button></div>
+          <p>Click a verified account name in Live to rename it or pin it in the tray. Names stay on this device.</p>
           <label class="s-row">Claude and Codex accounts<input class="qb-switch" type="checkbox" id="tog-accounts"></label>
           <p>Show up to four additional logins per provider from known data roots. Sign in through the corresponding CLI to renew an expired login.</p>
           <label class="s-row">OpenRouter key usage<input class="qb-switch" type="checkbox" id="tog-openrouter"></label>
@@ -368,6 +377,25 @@
   </div>
 
   <div class="refresh-fuse"><div class="refresh-fuse-fill" id="refresh-fuse-fill"></div></div>
+
+  <dialog class="qb-dialog" id="account-editor" aria-labelledby="account-name">
+    <div class="qb-row">
+      <h2 id="account-name"></h2>
+      <button id="account-close" class="dialog-close" aria-label="Close">×</button>
+    </div>
+    <p id="account-source" class="muted"></p>
+    <label class="account-field">Local name
+      <input id="account-alias" class="qb-field" maxlength="32" placeholder="Use default name" autocomplete="off" spellcheck="false">
+    </label>
+    <p class="muted" id="alias-hidden" hidden>Turn off account anonymization in Settings to edit the name.</p>
+    <label class="qb-row filter-option">Pin this account in the tray<input id="account-pin" type="checkbox" class="qb-switch"></label>
+    <p class="muted">One account can be pinned at a time. Both primary providers stay visible. Pinning does not switch your CLI login or split shared history and costs.</p>
+    <p class="b-warn" id="account-error" role="alert" hidden>Could not save this account. Check the login and try again.</p>
+    <div class="qb-row dialog-actions">
+      <button class="qb-btn" id="account-cancel">Cancel</button>
+      <button class="qb-btn primary" id="account-apply">Save</button>
+    </div>
+  </dialog>
 
   <dialog class="qb-dialog" id="live-layout-dialog" aria-labelledby="live-layout-title">
     <div class="qb-row">

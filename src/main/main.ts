@@ -1,4 +1,4 @@
-import { app, shell } from "electron";
+import { app, powerMonitor, shell } from "electron";
 import path from "node:path";
 import { getAppConfigDir, getBonusStatePath, getClaudeProjectsDirs, getCodexConfigPaths, getCodexSessionsDirs, getDebugLogDir, getLegacyQuotaImportManifestPath, getPortableMigrationPath, getPortableQuotaDir, getUsageSnapshotCachePath, getWindowRatioPath } from "../config/paths";
 import { isNotificationRuleId, loadSettings, normalizeNotificationSettings, updateSettings } from "../config/settings";
@@ -41,9 +41,16 @@ import { TrayController } from "./tray";
 import { initializeUpdater, quitAndInstall, setUpdateManualCallback, setUpdateReadyCallback } from "./updater";
 import { seedFromDebugLogs } from "./windowRatioSeeder";
 
+import { hasReadOnlyCommand } from "../reports/command";
+import { runDesktopCommand } from "./desktopCommand";
+
+const commandArgs = process.argv.slice(app.isPackaged ? 1 : 2);
+const readOnly = hasReadOnlyCommand(commandArgs);
 const cli = parseRuntimeCliArgs(process.argv, app.isPackaged);
-initializeLogging(cli.debug);
-configureAppIdentity();
+if (!readOnly) {
+  initializeLogging(cli.debug);
+  configureAppIdentity();
+}
 
 // Wird in whenReady gesetzt, sobald der NotificationService existiert. Der
 // second-instance-Handler kann eine quotabar://-Aktivierung dann weiterreichen.
@@ -55,7 +62,9 @@ function findProtocolUrl(argv: readonly string[]): string | null {
   return argv.find((arg) => arg.startsWith("quotabar://")) ?? null;
 }
 
-if (!app.requestSingleInstanceLock()) {
+if (readOnly) {
+  runDesktopCommand(commandArgs);
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => {
@@ -127,7 +136,12 @@ if (!app.requestSingleInstanceLock()) {
       const usageSnapshotCachePath = getUsageSnapshotCachePath();
       const cachedSnapshots = markSnapshotsFromCache(await loadCachedSnapshots(usageSnapshotCachePath));
       const store = new UsageStore(cachedSnapshots);
-      const pricingEngine = new PricingEngine(runtimeSettings, undefined, undefined, undefined, loadRuntimeSettings);
+      let costsReady = false;
+      const pricingEngine = new PricingEngine(runtimeSettings, undefined, undefined, undefined, loadRuntimeSettings, {
+        // Quota polling must not wait on a cold archive import. Once ready, use
+        // the same stored request prices as History, with rolling time bounds.
+        readWindow: async request => costsReady ? usage.usageWindow(request) : undefined,
+      });
       let shutdownStarted = false;
       const refreshWrites = new Set<Promise<unknown>>();
       function trackRefreshWrite(write: Promise<unknown>): void {
@@ -171,7 +185,10 @@ if (!app.requestSingleInstanceLock()) {
           claudeRoots: currentSettings.claudeRoots ?? [],
           codexHomes: currentSettings.codexHomes ?? [],
         };
-        const codexSpeed = await readCodexSpeedTierFromPaths(getCodexConfigPaths(pathContext));
+        // The reader resolves each home independently. Never borrow another
+        // home's priority setting when a local configuration is absent.
+        const codexSpeed = getCodexConfigPaths(pathContext).length === 1
+          ? await readCodexSpeedTierFromPaths(getCodexConfigPaths(pathContext)) : "standard";
         return usage.ingest({
           claudeProjectsDirs: getClaudeProjectsDirs(pathContext),
           codexSessionsDirs: getCodexSessionsDirs(pathContext),
@@ -181,6 +198,7 @@ if (!app.requestSingleInstanceLock()) {
       const tray = new TrayController(providers, refreshLoop, async () => {
         await portableIngestionLifecycle?.trigger("manual-recompute");
       }, settings.providerOrder);
+      const idle = (): boolean => !detailsWindow.isVisible() && !tray.isMenuVisible() && powerMonitor.getSystemIdleTime() >= 600;
       const detailsWindow = new DetailsWindowController(
         () => tray.getTray(),
         recorder,
@@ -188,8 +206,13 @@ if (!app.requestSingleInstanceLock()) {
           if (changedKeys.includes("providerOrder")) {
             tray.setProviderOrder(savedSettings.providerOrder);
           }
+          if (changedKeys.includes("pollIntervalSeconds") || changedKeys.includes("adaptivePolling")) {
+            refreshLoop.configurePolling(cli.pollIntervalSeconds || savedSettings.pollIntervalSeconds,
+              savedSettings.adaptivePolling && !cli.pollIntervalSeconds ? idle : undefined);
+          }
         },
         {
+          onVisible: () => refreshLoop.catchUpAfterIdle(),
           portableDataIsReady: () => portableDataIsReady(getPortableMigrationPath(), usage),
           readRecent: range => usage.readRecent(range),
           runReports: query => usage.runReports(query),
@@ -197,6 +220,8 @@ if (!app.requestSingleInstanceLock()) {
         },
       );
       tray.setDetailsWindow(detailsWindow);
+      await detailsWindow.setupAccounts(runtimeSettings, pin => tray.setPinnedAccount(pin));
+      refreshLoop.configurePolling(settings.pollIntervalSeconds, settings.adaptivePolling && !cli.pollIntervalSeconds ? idle : undefined);
       if (cachedSnapshots.length > 0) {
         tray.setSnapshots(cachedSnapshots);
         detailsWindow.notifyUpdate(cachedSnapshots);
@@ -247,6 +272,12 @@ if (!app.requestSingleInstanceLock()) {
           log.warn(`Portable data preparation failed${errnoSuffix(err)}`);
         });
         if (portableReady && !portableStartupStop.signal.aborted) {
+          costsReady = true;
+          const publishCosts = async () => {
+            await refreshLoop.recomputeCost(false);
+            if (!shutdownStarted) detailsWindow.notifyUpdate(store.getAll());
+          };
+          void publishCosts().catch(() => log.warn("Could not display stored usage costs"));
           portableIngestionLifecycle = createPortableIngestionLifecycle(createPortableIngestionRunner(async () => {
             const refresh = await refreshPortableData({
               readCompleteRevision: () => readCompleteMigrationRevision(getPortableMigrationPath()),
@@ -269,6 +300,8 @@ if (!app.requestSingleInstanceLock()) {
               },
             });
             if (refresh.status === "complete" && refresh.ingested > 0 && !shutdownStarted) {
+              refreshLoop.noteAgentActivity();
+              await publishCosts().catch(() => log.warn("Could not refresh stored usage costs"));
               await notificationService.onActivity(detailsWindow.agentMonitor).catch(() => {
                 log.warn("Could not evaluate agent activity alerts");
               });
@@ -423,7 +456,7 @@ if (!app.requestSingleInstanceLock()) {
     });
 }
 
-app.on("window-all-closed", () => {
+if (!readOnly) app.on("window-all-closed", () => {
   // Keep the tray app alive even if Electron ever creates/closes an auxiliary window.
 });
 

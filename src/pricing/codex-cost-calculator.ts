@@ -1,5 +1,5 @@
-import fs from "node:fs/promises";
-import { parseCodexTier, type CodexTier, type CodexTokenEvent } from "./codex-log-reader";
+import { type CodexTier, type CodexTokenEvent } from "./codex-log-reader";
+import { readCodexProfile } from "./codex-profile";
 import { resolveUsagePrices, type HistoricalPricingResolver } from "./historical-pricing-resolver";
 import { type CostBreakdown, sumBreakdown } from "./cost-calculator";
 
@@ -25,6 +25,8 @@ export async function calculateCodexUsageCost(
     const rate = rates[index];
     if (!rate) continue;
     const cost = codexBreakdown({
+      model: event.model,
+      occurredAt: event.timestamp,
       inputTokens: Math.max(0, event.inputTokens - event.cachedInputTokens - (event.cacheCreationTokens ?? 0)),
       outputTokens: event.outputTokens,
       cacheCreationTokens: event.cacheCreationTokens ?? 0,
@@ -59,14 +61,7 @@ export async function findUnpricedCodexModels(
 }
 
 export async function readCodexSpeedTier(configPath: string): Promise<CodexTier> {
-  try {
-    const content = await fs.readFile(configPath, "utf8");
-    const match = /^service_tier\s*=\s*["']?([\w-]+)["']?/m.exec(content);
-    return parseCodexTier(match?.[1]) ?? "standard";
-  } catch {
-    // config not found or not readable — default to standard
-  }
-  return "standard";
+  return (await readCodexProfile(configPath))?.speed ?? "standard";
 }
 
 export async function readCodexSpeedTierFromPaths(configPaths: string[]): Promise<CodexTier> {

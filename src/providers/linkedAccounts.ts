@@ -8,9 +8,11 @@ import { RateLimitError } from "../shared/errors";
 import { parseRetryAfterMs, readClaudeAccount } from "./claude";
 import { readCodexAccount } from "./codex";
 import type { UsageSnapshot } from "./types";
+import { amountText, formatLimit, limitPeriod } from "./liveLimits";
 
 type Family = "claude" | "codex" | "openrouter" | "deepseek";
 export interface AccountReading {
+  liveAccount?: LiveAccount;
   id?: string;
   measuredAt?: number;
   retryAt?: number;
@@ -18,6 +20,44 @@ export interface AccountReading {
   label: string;
   status: "ok" | "unavailable" | "expired" | "missing" | "limited";
   metrics: string[];
+}
+
+export interface LiveAccount {
+  handle: string;
+  alias?: string;
+  pinned: boolean;
+}
+
+// Keep even opaque identifiers out of browser messages, exports and logs.
+const bindings = new WeakMap<AccountReading, string>();
+export function bindAccount(row: AccountReading, key?: string): AccountReading {
+  if (key) bindings.set(row, key);
+  return row;
+}
+export function bindingFor(row: AccountReading) {
+  return bindings.get(row);
+}
+
+export function loginBinding(provider: string, identity?: UsageSnapshot["identity"]) {
+  if (provider !== "codex" && provider !== "claude") return;
+  const id = typeof identity?.accountId === "string" ? identity.accountId.trim() : "";
+  const email = typeof identity?.email === "string" ? identity.email.trim().toLowerCase() : "";
+  // A workspace ID can be shared by multiple users. Qualify it with the login
+  // when available, and never fall back to a position or display label.
+  if (!id && !email) return;
+  return cacheKey(provider, JSON.stringify([id, email]));
+}
+
+export function quotaMetrics(snap: UsageSnapshot): string[] {
+  const metrics = snap.windows.flatMap(w => {
+    if ((w.name !== "weekly" && w.name !== "fiveHour") || !Number.isFinite(w.usedPercent)) return [];
+    return [`${w.name === "weekly" ? "Week" : "5h"} ${w.usedPercent!.toFixed(1)}% used`];
+  });
+  for (const limit of snap.scopedLimits ?? []) {
+    metrics.push(limit.label + " " + limitPeriod(limit.windowSeconds) + " " + formatLimit(limit.usedPercent) + " used");
+  }
+  for (const amount of snap.amounts ?? []) metrics.push(amountText(amount));
+  return metrics;
 }
 
 function amount(value: unknown): number | undefined {
@@ -66,12 +106,9 @@ async function balance(provider: "openrouter" | "deepseek", key: string, signal:
   return { provider, label, status: metrics.length ? "ok" : "unavailable", metrics };
 }
 
-function accountKey(identity: UsageSnapshot["identity"]): string | undefined {
-  return identity?.accountId || identity?.email?.toLowerCase();
-}
-
 interface Job {
   key: string;
+  binding?: string;
   provider: Family;
   run(signal: AbortSignal): Promise<Measurement>;
 }
@@ -84,6 +121,7 @@ interface Measurement {
 
 interface Entry {
   id: string;
+  binding?: string;
   pending?: Promise<void>;
   value?: Measurement;
   measuredAt?: number;
@@ -101,10 +139,7 @@ function quotaJob(provider: "claude" | "codex", key: string, expired: boolean,
   return { provider, key, async run(signal) {
     if (expired) return { status: "expired", metrics: [] };
     const snap = await fetch(signal);
-    const metrics = snap.windows.flatMap(w => {
-      if ((w.name !== "weekly" && w.name !== "fiveHour") || !Number.isFinite(w.usedPercent)) return [];
-      return [`${w.name === "weekly" ? "Week" : "5h"} ${w.usedPercent!.toFixed(1)}% used`];
-    });
+    const metrics = quotaMetrics(snap);
     const status = snap.status === "not_authenticated" ? "expired" : metrics.length ? "ok" : "unavailable";
     return { status, metrics, identity: snap.identity };
   } };
@@ -120,17 +155,19 @@ async function secondary(provider: "claude" | "codex", settings: Settings, known
     const first = selected.credentials ?? candidates.find(entry => entry.path === selected.path)?.credentials;
     if (first) {
       seen.add(first.accessToken);
-      const id = accountKey(first);
+      const id = loginBinding(provider, first);
       if (id) known.add(id);
     }
     const queued = new Set(known);
     for (const { credentials } of candidates.sort((a,b) => (b.credentials.expiresAt ?? 0) - (a.credentials.expiresAt ?? 0))) {
-      const id = accountKey(credentials);
+      const id = loginBinding(provider, credentials);
       if (seen.has(credentials.accessToken) || (id && queued.has(id))) continue;
       seen.add(credentials.accessToken);
       if (id) queued.add(id);
-      jobs.push(quotaJob(provider, cacheKey(provider, JSON.stringify([credentials.accountId, credentials.accessToken])),
-        credentials.expiresAt !== undefined && credentials.expiresAt <= Date.now(), signal => readCodexAccount(credentials, signal)));
+      const job = quotaJob(provider, cacheKey(provider, JSON.stringify([credentials.accountId, credentials.accessToken])),
+        credentials.expiresAt !== undefined && credentials.expiresAt <= Date.now(), signal => readCodexAccount(credentials, signal));
+      job.binding = loginBinding(provider, credentials);
+      jobs.push(job);
       if (jobs.length === 4) break;
     }
   } else {
@@ -176,6 +213,7 @@ export class LinkedAccounts {
     entry.nextPollAt = entry.retryAt ?? now + 60000;
     if (value.status === "ok") {
       entry.value = value;
+      entry.binding = loginBinding(job.provider, value.identity) ?? job.binding;
       entry.measuredAt = now;
     } else if (value.status === "expired" || value.status === "missing") {
       entry.value = { status: value.status, metrics: [] };
@@ -189,7 +227,9 @@ export class LinkedAccounts {
     let entry = this.cache.get(job.key);
     if (!entry) {
       if (refresh) return;
-      entry = { id: randomUUID(), nextPollAt: 0 };
+      // Some providers identify a login locally, before the first successful
+      // response. A cooldown on that request still belongs to the saved pin.
+      entry = { id: randomUUID(), nextPollAt: 0, binding: job.binding };
       this.cache.set(job.key, entry);
     }
     const now = Date.now();
@@ -203,7 +243,7 @@ export class LinkedAccounts {
     return entry;
   }
 
-  async read(settings: Settings, snapshots: UsageSnapshot[], refresh?: string): Promise<AccountReading[]> {
+  async read(settings: Settings, snapshots: UsageSnapshot[], refresh?: string, onlyPinned?: string): Promise<AccountReading[]> {
     if (this.stop.signal.aborted) return [];
     const generation = ++this.generation;
     const providers: Family[] = [];
@@ -212,14 +252,16 @@ export class LinkedAccounts {
     if (settings.deepSeekEnabled) providers.push("deepseek");
     const active = new Set<string>();
     const groups = await Promise.all(providers.map(async (provider): Promise<AccountReading[]> => {
+      if (onlyPinned && !onlyPinned.startsWith(provider + ":")) return [];
       const name = names[provider];
-      const primary = accountKey(snapshots.find(s => s.provider === provider)?.identity);
+      const primary = loginBinding(provider, snapshots.find(s => s.provider === provider)?.identity);
       const known = new Set(primary ? [primary] : []);
       let jobs: Job[];
       try {
         if (provider === "openrouter" || provider === "deepseek") {
           const key = process.env[provider === "openrouter" ? "OPENROUTER_API_KEY" : "DEEPSEEK_API_KEY"]?.trim() ?? "";
-          jobs = [{ provider, key: cacheKey(provider, key), run: signal => balance(provider, key, signal) }];
+          const digest = cacheKey(provider, key);
+          jobs = [{ provider, key: digest, binding: key ? digest : undefined, run: signal => balance(provider, key, signal) }];
         } else {
           jobs = await secondary(provider, settings, known);
         }
@@ -229,24 +271,38 @@ export class LinkedAccounts {
       if (this.stop.signal.aborted) return [];
       const entries = await Promise.all(jobs.map(job => {
         active.add(job.key);
+        const knownBinding = job.binding ?? this.cache.get(job.key)?.binding;
+        if (onlyPinned && knownBinding && knownBinding !== onlyPinned) return undefined;
         return this.readOne(job, settings, refresh);
       }));
       const rows: AccountReading[] = [];
       for (const entry of entries) {
         if (!entry?.value) continue;
         const { status, metrics, identity } = entry.value;
-        const id = accountKey(identity);
+        const id = loginBinding(provider, identity);
         if (id && known.has(id)) continue;
         if (id) known.add(id);
         const account = settings.anonymizeAccounts === false && identity?.email || `Account ${rows.length + 2}`;
         const label = provider === "claude" || provider === "codex" ? `${name} · ${account}` : name;
-        rows.push({ provider, label, status, metrics, id: entry.id, measuredAt: entry.measuredAt, retryAt: entry.retryAt });
+        if (onlyPinned && entry.binding !== onlyPinned) continue;
+        rows.push(bindAccount({ provider, label, status, metrics, id: entry.id, measuredAt: entry.measuredAt,
+          retryAt: entry.retryAt }, entry.binding));
       }
       return rows;
     }));
     if (this.stop.signal.aborted) return [];
     if (generation === this.generation) {
-      for (const key of this.cache.keys()) if (!active.has(key)) this.cache.delete(key);
+      // A background check enumerates only the pinned provider. Retire
+      // removed logins in that provider without flushing other accounts.
+      const prefix = onlyPinned ? onlyPinned.split(":", 1)[0] + ":" : "";
+      for (const [key, entry] of this.cache) {
+        if (!key.startsWith(prefix) || active.has(key)) continue;
+        if (entry.retryAt && entry.retryAt > Date.now()) {
+          // A temporarily removed key must not bypass a provider cooldown.
+          this.cache.set(key, { id: randomUUID(), binding: entry.binding, retryAt: entry.retryAt,
+            nextPollAt: entry.retryAt, value: { status: "limited", metrics: [] } });
+        } else this.cache.delete(key);
+      }
     }
     return groups.flat();
   }

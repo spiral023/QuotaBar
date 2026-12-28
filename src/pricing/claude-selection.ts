@@ -5,6 +5,7 @@ export interface ClaudeOrigin {
   message: string;
   sidechain: boolean;
   nested: boolean;
+  inherited?: boolean;
   advisor?: number;
 }
 
@@ -22,6 +23,7 @@ export function distinctRequestId(message: string, request: string, advisor?: nu
 
 /** Parsing metadata stays in the reader, out of portable records and reports. */
 export interface ClaudeCandidate {
+  inheritedFrom?: string;
   entry: ClaudeUsageEntry;
   request?: string;
   uuid?: string;
@@ -36,12 +38,14 @@ function volume(entry: ClaudeUsageEntry): number {
 }
 
 function preferred(a: ClaudeCandidate, b: ClaudeCandidate): ClaudeCandidate {
+  if (!!a.inheritedFrom !== !!b.inheritedFrom) return a.inheritedFrom ? b : a;
   if (a.sidechain !== b.sidechain) return a.sidechain ? b : a;
   if (a.nested !== b.nested) return a.nested ? b : a;
   const left = a.entry, right = b.entry;
   const difference = volume(left) - volume(right)
     || a.advisors.length - b.advisors.length
     || Number(left.costUSD !== undefined) - Number(right.costUSD !== undefined)
+    || Number(left.cacheCreation1hTokens !== undefined) - Number(right.cacheCreation1hTokens !== undefined)
     || Date.parse(right.timestamp) - Date.parse(left.timestamp)
     || right.session.localeCompare(left.session);
   return difference >= 0 ? a : b;
@@ -98,7 +102,7 @@ export function selectClaudeUsage(candidates: ClaudeCandidate[], start?: Date, e
 
   const result: ClaudeUsageEntry[] = [];
   const identities = new Set<string>();
-  for (const { entry, advisors, request, sidechain, nested } of selected) {
+  for (const { entry, advisors, request, sidechain, nested, inheritedFrom } of selected) {
     const time = Date.parse(entry.timestamp);
     if ((start && time < start.getTime()) || (end && time > end.getTime())) continue;
     let identity = entry.sourceEventId;
@@ -108,7 +112,9 @@ export function selectClaudeUsage(candidates: ClaudeCandidate[], start?: Date, e
       identities.add(key);
     }
     const main = identity === entry.sourceEventId ? entry : { ...entry, sourceEventId: identity };
-    const origin = entry.sourceEventId ? { message: entry.sourceEventId, request, sidechain, nested } : undefined;
+    const origin = entry.sourceEventId
+      ? { message: entry.sourceEventId, request, sidechain, nested, ...(inheritedFrom ? { inherited: true } : {}) }
+      : undefined;
     if (origin) origins.set(main, origin);
     result.push(main);
     for (const [index, advisor] of advisors.entries()) {

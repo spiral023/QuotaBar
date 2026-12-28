@@ -54,6 +54,10 @@ function providerRow(provider) {
   const hint = provider.hint ? QB.esc(provider.hint) : '';
   const limits = provider.limits.map(limitRow).join('');
   const details = [];
+  for (const [index, notice] of (provider.notices ?? []).entries()) {
+    const warning = index === 0 && provider.modelWarning;
+    details.push(`<div class="tray-notice${warning ? ' ' + QB.esc(warning) : ''}">${QB.esc(notice)}</div>`);
+  }
   if (provider.shortForecast && !showShort) details.push(detail('5-hour forecast', provider.shortForecast));
   if (week) {
     const showForecast = !showWeek && week.forecast;
@@ -96,7 +100,21 @@ function actionGroups(buttons) {
 QB.portalTip.bindDataTips(document.getElementById('providers'), '[data-tip]');
 document.body.addEventListener('scroll', () => QB.portalTip.hide());
 
-QB.ipc.on('tray:state', ({ providers, buttons, updated, opening, revision }) => {
+function pinnedRow(pin) {
+  if (!pin) return '';
+  const timestamp = ms => new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const last = pin.measuredAt ? 'Last success ' + timestamp(pin.measuredAt) : 'No successful reading';
+  const retry = pin.retryAt > Date.now() ? 'Retry after ' + timestamp(pin.retryAt) : '';
+  const full = [...pin.metrics, last, retry].filter(Boolean).join('\n');
+  const text = pin.metrics.slice(0, 2).join(' · ');
+  const note = [pin.source, pin.status].filter(Boolean).join(' · ');
+  return `<section class="tray-pin qb-panel" tabindex="0" data-tip="${QB.esc(full)}">
+    <div class="qb-row"><strong>Pinned · ${QB.esc(pin.label)}</strong><span>${QB.esc(note)}</span></div>
+    ${text ? `<p>${QB.esc(text)}${pin.metrics.length > 2 ? ' · +' + (pin.metrics.length - 2) : ''}</p>` : ''}
+  </section>`;
+}
+
+QB.ipc.on('tray:state', ({ providers, buttons, updated, opening, revision, pin }) => {
   QB.portalTip.hide();
   if (opening) {
     document.getElementById('tray-actions').classList.remove('keyboard');
@@ -104,7 +122,7 @@ QB.ipc.on('tray:state', ({ providers, buttons, updated, opening, revision }) => 
   }
   const active = opening ? 'dashboard' : document.activeElement?.dataset.command || 'dashboard';
   document.getElementById('updated').textContent = updated ? `Updated ${updated}` : '';
-  document.getElementById('providers').innerHTML = providers.map(providerRow).join('');
+  document.getElementById('providers').innerHTML = pinnedRow(pin) + providers.map(providerRow).join('');
   document.getElementById('tray-actions').innerHTML = actionGroups(buttons);
   (document.querySelector(`[data-command="${active}"]`) || document.querySelector('[data-command="dashboard"]')).focus({ preventScroll: true });
   // Size the frameless popup after the bundled fonts have their final metrics.

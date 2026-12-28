@@ -25,6 +25,7 @@ describe("computeBackoffMs", () => {
 
   it("is capped at MAX_RETRY_MS", () => {
     expect(computeBackoffMs(5_000, 20, noJitter)).toBe(MAX_RETRY_MS);
+    expect(computeBackoffMs(3_600_000, 2, noJitter)).toBe(3_600_000);
   });
 
   it("adds jitter from the injected random source", () => {
