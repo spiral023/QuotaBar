@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.2.0 - 2026-12-28
+
+- Open **System → Portable data → Review history** to compare saved usage with local logs. Check for gaps, possible copies and price differences without changing the saved records. The upgrade protects existing history from automatic backfills and repricing.
+- Read compressed Codex logs and improve how QuotaBar counts repeated requests, forks, compactions and Claude cache writes. Missing prices remain visible in reports.
+- See model limits, balances and weekly remaining quota alongside the forecast. Pin a verified account in the tray and optionally show public service status on Live.
+- Distinguish new projects with matching folder names and give them local names. Older entries keep their original grouping.
+- Open **History → Insights** to inspect saved prices, compare offline rates and measure completed Codex tasks, first responses and tool waits.
+- Choose a time zone and export JSON or CSV with or without costs. Use `--report` for local reports and `--status` for anonymous quota readings in scripts or Home Assistant.
+
 ## 3.1.1 - 2026-12-26
 
 - Open the tray menu faster while QuotaBar imports usage or reconciles a large history. The menu reuses its window and can open before account checks finish.
