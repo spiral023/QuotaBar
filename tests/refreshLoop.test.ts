@@ -13,6 +13,9 @@ import { WindowRatioTracker, emptyRatioFile, emptyProviderState } from "../src/u
 import { BonusResetTracker } from "../src/usage/bonusReset";
 import { log } from "../src/main/logging";
 
+// A log write still running holds a lock whose heartbeat counts as a fake timer
+vi.mock("../src/main/asyncLogWriter");
+
 function okSnap(provider: string): UsageSnapshot {
   return {
     provider,
