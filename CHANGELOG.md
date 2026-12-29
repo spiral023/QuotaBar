@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 3.2.1 - 2026-12-29
 
+- History and Analytics now place plan changes in the correct hour, day, ISO week or month for the chart’s time zone. Changes in hidden gaps no longer jump to a different date.
+- Plan markers follow the selected provider and refresh after you edit a plan. Labels stay readable when changes are close together or near the right edge of a chart.
 - Alerts held back by quiet hours or minimum spacing no longer start their cooldown. Thanks to [@mac430](https://github.com/mac430) for [#21](https://github.com/spiral023/QuotaBar/pull/21).
 - When several alerts compete for the same quota window, only the one selected for delivery starts its cooldown. A depletion forecast can appear on the next refresh if it still applies.
 
