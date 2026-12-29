@@ -278,6 +278,27 @@ describe("rule: highUsage", () => {
     expect(events.some(e => e.ruleId === "highUsage")).toBe(true);
   });
 
+  it("defers a competing depletion forecast until the next refresh if it still applies", () => {
+    const rules = {
+      ...defaultNotificationSettings.rules,
+      projectedDepletion: { ...defaultNotificationSettings.rules.projectedDepletion, enabled: true },
+    };
+    const previous = [snap("claude", [{ name: "fiveHour", usedPercent: 79 }])];
+    const current = [snap("claude", [{
+      name: "fiveHour", usedPercent: 80, resetsAt: new Date(Date.now() + 4 * 3_600_000).toISOString(),
+      pace: {
+        stage: "ahead", deltaPercent: 10, expectedUsedPercent: 70, actualUsedPercent: 80,
+        etaSeconds: 3600, willLastToReset: false,
+      },
+    }])];
+    const refresh = (before: UsageSnapshot[]) =>
+      engine.evaluate(ctx(current, before, { rules }), state).map(event => event.ruleId);
+
+    expect(refresh(previous)).toEqual(["highUsage"]);
+    expect(refresh(current)).toEqual(["projectedDepletion"]);
+    expect(refresh(current)).toEqual([]);
+  });
+
   it("does not fire when already above threshold in previous poll", () => {
     const current  = [snap("claude", [{ name: "fiveHour", usedPercent: 85 }])];
     const previous = [snap("claude", [{ name: "fiveHour", usedPercent: 82 }])];
@@ -310,6 +331,17 @@ describe("rule: criticalUsage", () => {
     const previous = [snap("claude", [{ name: "weekly", usedPercent: 93 }])];
     const events = engine.evaluate(ctx(current, previous), state);
     expect(events.some(e => e.ruleId === "criticalUsage")).toBe(true);
+  });
+
+  it("allows a new high usage warning after a critical alert took priority", () => {
+    const poll = (usedPercent: number) => engine.evaluate(
+      ctx([snap("claude", [{ name: "fiveHour", usedPercent }])], []), state,
+    ).map(event => event.ruleId);
+
+    expect(poll(79)).toEqual([]);
+    expect(poll(96)).toEqual(["criticalUsage"]);
+    expect(poll(79)).toEqual([]);
+    expect(poll(81)).toEqual(["highUsage"]);
   });
 
   it("criticalUsage replaces highUsage in same poll for same window", () => {
@@ -573,6 +605,7 @@ describe("quiet hours", () => {
     };
     const at = (time: string) => {
       const now = new Date(`2026-06-01T${time}:00`);
+      vi.setSystemTime(now);
       const resetsAt = new Date(now.getTime() + 4 * 3_600_000).toISOString();
       const current = [snap("claude", [{ name: "fiveHour", usedPercent: 50, resetsAt, pace }])];
       return engine.evaluate({ current, previous: current, settings, now }, state).map(e => e.ruleId);
@@ -582,9 +615,9 @@ describe("quiet hours", () => {
       vi.setSystemTime(new Date("2026-06-01T07:45:00"));
       if ("minimumGapMinutes" in muting) state.recordGlobalFired();
       expect(at("07:50")).toEqual([]);
-      vi.setSystemTime(new Date("2026-06-01T08:20:00"));
       expect(at("08:20")).toEqual(["projectedDepletion"]);
       expect(at("08:55")).toEqual([]); // delivered once, now its own cooldown applies
+      expect(at("10:20")).toEqual(["projectedDepletion"]);
     } finally {
       vi.useRealTimers();
     }

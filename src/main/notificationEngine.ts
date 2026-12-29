@@ -21,6 +21,13 @@ export interface NotificationEvent {
   openTab?: NotificationOpenTab;
 }
 
+// A scoped limit uses a stable ID instead of its display label. Stale and
+// recovered alerts share a public rule ID but have independent cooldowns.
+interface NotificationCandidate extends NotificationEvent {
+  cooldownKey: string;
+  cooldownRuleId?: string;
+}
+
 export interface NotificationContext {
   current: UsageSnapshot[];
   previous: UsageSnapshot[];
@@ -239,22 +246,23 @@ export class NotificationEngine {
     const quietNow = isQuietHours(settings.quietHours, now);
     const gapMs = settings.minimumGapMinutes * 60_000;
     const gapActive = gapMs > 0 && now.getTime() - state.getLastGlobalFiredAt() < gapMs;
-    // Only critical events are delivered now. The others must not start their
-    // cooldown, or a condition that still holds afterwards stays silent.
     const muted = quietNow || gapActive;
 
-    const events: NotificationEvent[] = [];
+    const events: NotificationCandidate[] = [];
 
     for (const next of current) {
       const prev = previous.find(p => p.provider === next.provider);
       const changed = state.observeAccount(next, prev);
-      if (settings.enabled) events.push(...evaluateProvider(next, prev, settings, state, now, changed, muted));
+      if (settings.enabled) events.push(...evaluateProvider(next, prev, settings, state, now, changed));
     }
 
-    let result = deduplicateEvents(events);
-
-    // During quiet hours, or soon after another notification, suppress non-critical events
-    if (muted) result = result.filter(e => e.severity === "critical");
+    // Start cooldowns only for alerts selected for delivery on this refresh.
+    const result: NotificationEvent[] = [];
+    for (const { cooldownKey, cooldownRuleId, ...event } of deduplicateEvents(events)) {
+      if (muted && event.severity !== "critical") continue;
+      state.recordFired(cooldownRuleId ?? event.ruleId, cooldownKey);
+      result.push(event);
+    }
 
     // Defer reminders behind quota warnings and only mark an expiry after delivery.
     const reminder = settings.rules.resetCreditExpiry;
@@ -295,12 +303,11 @@ function evaluateProvider(
   state: NotificationStateStore,
   now: Date,
   changed: boolean,
-  muted: boolean,
-): NotificationEvent[] {
-  const events: NotificationEvent[] = [];
+): NotificationCandidate[] {
+  const events: NotificationCandidate[] = [];
 
   // Rule 18 runs even when status != ok
-  events.push(...evaluateProviderDataHealth(next, settings, state, now, muted));
+  events.push(...evaluateProviderDataHealth(next, settings, state, now));
 
   // Update stale tracking
   if (next.status === "stale" || next.status === "error") {
@@ -328,13 +335,12 @@ function evaluateProvider(
       if ((before === undefined || before < rule.thresholdPercent) && state.canFire(ruleId, key, rule.cooldownMinutes)) {
         const windowName = limit.label + " " + limitPeriod(limit.windowSeconds);
         events.push({
-          ruleId, provider: next.provider, windowName, openTab: "live",
+          ruleId, cooldownKey: key, provider: next.provider, windowName, openTab: "live",
           severity: ruleId === "criticalUsage" ? "critical" : "warning",
           title: cap1(next.provider) + " · " + windowName + " · " + formatLimit(limit.usedPercent) + " used",
           body: "This limit applies only to " + limit.label + ". General quota is tracked separately.",
           reason: "Specific limit crossed " + rule.thresholdPercent + "%.", firedAt: localISOString(now),
         });
-        if (!muted || ruleId === "criticalUsage") state.recordFired(ruleId, key);
       }
       break;
     }
@@ -344,7 +350,7 @@ function evaluateProvider(
     if (typeof win.usedPercent !== "number") continue;
     const prevWin = prev?.windows.find(w => w.name === win.name);
 
-    if (!changed) events.push(...evaluateWindowRules(next, win, prevWin, settings, state, now, muted));
+    if (!changed) events.push(...evaluateWindowRules(next, win, prevWin, settings, state, now));
 
     // Update per-window state after evaluating all rules so rules can still read
     // the previous resetsAt value.
@@ -363,9 +369,8 @@ function evaluateWindowRules(
   settings: NotificationSettings,
   state: NotificationStateStore,
   now: Date,
-  muted: boolean,
-): NotificationEvent[] {
-  const events: NotificationEvent[] = [];
+): NotificationCandidate[] {
+  const events: NotificationCandidate[] = [];
   const { rules } = settings;
   const p = cap(win.usedPercent ?? 0);
   const pPrev = prevWin !== undefined ? cap(prevWin.usedPercent ?? 0) : state.getLastPercent(snap.provider, win.name);
@@ -384,7 +389,7 @@ function evaluateWindowRules(
     if (!rules.confirmedReset.enabled) return;
     if (!state.canFire("confirmedReset", key, rules.confirmedReset.cooldownMinutes)) return;
     events.push({
-      ruleId: "confirmedReset",
+      ruleId: "confirmedReset", cooldownKey: key,
       provider: snap.provider, windowName: win.name,
       severity: "info",
       title: `${cap1(snap.provider)} ${windowLabel(win.name)} reset`,
@@ -392,7 +397,6 @@ function evaluateWindowRules(
       firedAt: localISOString(now),
       reason,
     });
-    if (!muted) state.recordFired("confirmedReset", key);
     state.setResetDetectedAt(snap.provider, win.name, now.getTime());
   };
 
@@ -416,7 +420,7 @@ function evaluateWindowRules(
       fireConfirmedReset(`usedPercent ${pPrev.toFixed(0)}% -> ${p.toFixed(0)}% (scheduled reset observed late)`);
     } else if (state.canFire("unexpectedReset", key, cfg2.cooldownMinutes)) {
       events.push({
-        ruleId: "unexpectedReset",
+        ruleId: "unexpectedReset", cooldownKey: key,
         provider: snap.provider, windowName: win.name,
         severity: "watch",
         title: `${cap1(snap.provider)} ${windowLabel(win.name)}: Unexpected reset`,
@@ -424,7 +428,6 @@ function evaluateWindowRules(
         firedAt: localISOString(now),
         reason: `usedPercent ${pPrev.toFixed(0)}% -> ${p.toFixed(0)}% (outside scheduled reset)`,
       });
-      if (!muted) state.recordFired("unexpectedReset", key);
     }
   }
 
@@ -435,7 +438,7 @@ function evaluateWindowRules(
     if (minutesUntilReset > 0 && minutesUntilReset <= cfg3.minutesBeforeReset) {
       if (state.canFire("resetSoon", key, cfg3.cooldownMinutes)) {
         events.push({
-          ruleId: "resetSoon",
+          ruleId: "resetSoon", cooldownKey: key,
           provider: snap.provider, windowName: win.name,
           severity: "info",
           title: `${cap1(snap.provider)} ${windowLabel(win.name)} resets soon`,
@@ -443,7 +446,6 @@ function evaluateWindowRules(
           firedAt: localISOString(now),
           reason: `resetsAt in ${minutesUntilReset.toFixed(0)} min`,
         });
-        if (!muted) state.recordFired("resetSoon", key);
       }
     }
   }
@@ -453,7 +455,7 @@ function evaluateWindowRules(
   if (cfg4.enabled && p >= cfg4.thresholdPercent && (pPrev === undefined || pPrev < cfg4.thresholdPercent)) {
     if (state.canFire("highUsage", key, cfg4.cooldownMinutes)) {
       events.push({
-        ruleId: "highUsage",
+        ruleId: "highUsage", cooldownKey: key,
         provider: snap.provider, windowName: win.name,
         severity: "warning",
         title: `${cap1(snap.provider)} ${windowLabel(win.name)}: ${p.toFixed(0)}% used`,
@@ -461,7 +463,6 @@ function evaluateWindowRules(
         firedAt: localISOString(now),
         reason: `usedPercent crossed ${cfg4.thresholdPercent}%`,
       });
-      if (!muted) state.recordFired("highUsage", key);
     }
   }
 
@@ -470,7 +471,7 @@ function evaluateWindowRules(
   if (cfg5.enabled && p >= cfg5.thresholdPercent && (pPrev === undefined || pPrev < cfg5.thresholdPercent)) {
     if (state.canFire("criticalUsage", key, cfg5.cooldownMinutes)) {
       events.push({
-        ruleId: "criticalUsage",
+        ruleId: "criticalUsage", cooldownKey: key,
         provider: snap.provider, windowName: win.name,
         severity: "critical",
         title: `${cap1(snap.provider)} ${windowLabel(win.name)}: ${p.toFixed(0)}% used`,
@@ -478,7 +479,6 @@ function evaluateWindowRules(
         firedAt: localISOString(now),
         reason: `usedPercent crossed ${cfg5.thresholdPercent}%`,
       });
-      state.recordFired("criticalUsage", key);
     }
   }
 
@@ -491,7 +491,7 @@ function evaluateWindowRules(
     if (minutesUntilReset > 0 && minutesUntilEmpty >= 2 && minutesUntilEmpty < minutesUntilReset - cfg6.minEarlyMinutes) {
       if (state.canFire("projectedDepletion", key, cfg6.cooldownMinutes)) {
         events.push({
-          ruleId: "projectedDepletion",
+          ruleId: "projectedDepletion", cooldownKey: key,
           provider: snap.provider, windowName: win.name,
           severity: "warning",
           title: `${cap1(snap.provider)} ${windowLabel(win.name)}: Quota will run out`,
@@ -499,7 +499,6 @@ function evaluateWindowRules(
           firedAt: localISOString(now),
           reason: `etaSeconds=${Math.round(win.pace.etaSeconds)}, minutesUntilReset=${minutesUntilReset.toFixed(0)}`,
         });
-        if (!muted) state.recordFired("projectedDepletion", key);
       }
     }
   }
@@ -520,7 +519,7 @@ function evaluateWindowRules(
     if (state.canFire("farAhead", key, cfg7.cooldownMinutes)) {
       const delta = (win.pace?.deltaPercent ?? 0).toFixed(0);
       events.push({
-        ruleId: "farAhead",
+        ruleId: "farAhead", cooldownKey: key,
         provider: snap.provider, windowName: win.name,
         severity: "watch",
         title: `${cap1(snap.provider)} ${windowLabel(win.name)}: Usage well above pace`,
@@ -528,7 +527,6 @@ function evaluateWindowRules(
         firedAt: localISOString(now),
         reason: `pace transitioned to farAhead (delta=${delta}%)`,
       });
-      if (!muted) state.recordFired("farAhead", key);
     }
   }
 
@@ -544,7 +542,7 @@ function evaluateWindowRules(
     if (state.canFire("farBehind", key, cfg8.cooldownMinutes)) {
       const delta = Math.abs(win.pace?.deltaPercent ?? 0).toFixed(0);
       events.push({
-        ruleId: "farBehind",
+        ruleId: "farBehind", cooldownKey: key,
         provider: snap.provider, windowName: win.name,
         severity: "info",
         title: `${cap1(snap.provider)} ${windowLabel(win.name)}: Well below pace`,
@@ -552,7 +550,6 @@ function evaluateWindowRules(
         firedAt: localISOString(now),
         reason: `pace transitioned to farBehind (delta=-${delta}%)`,
       });
-      if (!muted) state.recordFired("farBehind", key);
     }
   }
 
@@ -566,12 +563,11 @@ function evaluateProviderDataHealth(
   settings: NotificationSettings,
   state: NotificationStateStore,
   now: Date,
-  muted: boolean,
-): NotificationEvent[] {
+): NotificationCandidate[] {
   const cfg = settings.rules.providerDataHealth;
   if (!cfg.enabled) return [];
 
-  const events: NotificationEvent[] = [];
+  const events: NotificationCandidate[] = [];
   const key = snap.provider;
   const prevStatus = state.getLastStatus(snap.provider);
   const isStaleNow = snap.status === "stale" || snap.status === "error";
@@ -580,9 +576,10 @@ function evaluateProviderDataHealth(
     const staleStart = state.getStaleStartedAt(snap.provider) ?? now.getTime();
     const staleMinutes = (now.getTime() - staleStart) / 60_000;
     if (staleMinutes >= cfg.staleMinutes) {
-      if (state.canFire("providerDataHealth:stale", key, cfg.cooldownMinutes)) {
+      const cooldownRuleId = "providerDataHealth:stale";
+      if (state.canFire(cooldownRuleId, key, cfg.cooldownMinutes)) {
         events.push({
-          ruleId: "providerDataHealth",
+          ruleId: "providerDataHealth", cooldownKey: key, cooldownRuleId,
           provider: snap.provider,
           severity: "watch",
           title: `${cap1(snap.provider)}: data is stale`,
@@ -590,13 +587,13 @@ function evaluateProviderDataHealth(
           firedAt: localISOString(now),
           reason: `status=${snap.status} for ${staleMinutes.toFixed(0)} min`,
         });
-        if (!muted) state.recordFired("providerDataHealth:stale", key);
       }
     }
   } else if ((prevStatus === "stale" || prevStatus === "error") && snap.status === "ok") {
-    if (cfg.notifyRecovered && state.canFire("providerDataHealth:recovered", key, cfg.cooldownMinutes)) {
+    const cooldownRuleId = "providerDataHealth:recovered";
+    if (cfg.notifyRecovered && state.canFire(cooldownRuleId, key, cfg.cooldownMinutes)) {
       events.push({
-        ruleId: "providerDataHealth",
+        ruleId: "providerDataHealth", cooldownKey: key, cooldownRuleId,
         provider: snap.provider,
         severity: "info",
         title: `${cap1(snap.provider)}: data is current again`,
@@ -604,7 +601,6 @@ function evaluateProviderDataHealth(
         firedAt: localISOString(now),
         reason: `status recovered from ${prevStatus} to ok`,
       });
-      if (!muted) state.recordFired("providerDataHealth:recovered", key);
     }
   }
 
@@ -615,7 +611,7 @@ function evaluateProviderDataHealth(
 
 const SEVERITY_RANK: Record<NotificationSeverity, number> = { critical: 3, warning: 2, watch: 1, info: 0 };
 
-function deduplicateEvents(events: NotificationEvent[]): NotificationEvent[] {
+function deduplicateEvents(events: NotificationCandidate[]): NotificationCandidate[] {
   // criticalUsage replaces highUsage for same provider+window
   const hasCritical = new Set(events.filter(e => e.ruleId === "criticalUsage").map(e => `${e.provider}:${e.windowName}`));
   // unexpectedReset replaces confirmedReset for same key
@@ -634,7 +630,7 @@ function deduplicateEvents(events: NotificationEvent[]): NotificationEvent[] {
   // Per provider+window: keep only highest severity. Provider-level events
   // (no windowName) are handled separately below and must be excluded here,
   // otherwise they would be returned twice (once via best, once via providerLevel).
-  const best = new Map<string, NotificationEvent>();
+  const best = new Map<string, NotificationCandidate>();
   for (const e of filtered) {
     if (!e.windowName) continue;
     const k = `${e.provider}:${e.windowName}`;

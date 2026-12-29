@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Alerts held back by quiet hours or minimum spacing no longer start their cooldown. Thanks to [@mac430](https://github.com/mac430) for [#21](https://github.com/spiral023/QuotaBar/pull/21).
+- When several alerts compete for the same quota window, only the one selected for delivery starts its cooldown. A depletion forecast can appear on the next refresh if it still applies.
+
 ## 3.2.0 - 2026-12-28
 
 - Open **System → Portable data → Review history** to compare saved usage with local logs. Check for gaps, possible copies and price differences without changing the saved records. The upgrade protects existing history from automatic backfills and repricing.
