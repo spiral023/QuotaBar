@@ -391,11 +391,7 @@ function _buildLineChart(data) {
     : _chartMode === 'tokens' ? buckets.map(b => b.codexTokens)
     : buckets.map(b => b.days > 0 ? b.codexUSD / b.days : 0);
 
-  // Plan-Wechsel-Marker (nur Tages/Wochen/Monats-Modus).
-  const dayKeys = buckets.map(b => b.date);
-  const changes = resolution === 'hourly'
-    ? []
-    : QB.charts.mapChangesToIndex(data.planChanges || [], dayKeys);
+  const changes = QB.charts.mapChangesToIndex(data.planChanges, buckets.map(b => b.date), resolution, _provider);
 
   // "Kein Abo"-Hinweis (nur ROI): keine Abo-Baseline im sichtbaren Bereich.
   const totalSub = buckets.reduce((sum, b) => sum

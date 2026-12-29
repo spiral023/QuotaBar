@@ -1,6 +1,6 @@
 import type { PlanPeriod } from "../config/settings";
 import type { FxLookup } from "./fx-fetcher";
-import { nextDateKey, zonedMidnightMs } from "../shared/zonedDate";
+import { nextDateKey, zonedHourKey, zonedMidnightMs } from "../shared/zonedDate";
 
 export interface BillingInterval { startMs: number; endMs: number }
 
@@ -46,30 +46,33 @@ export function periodSubCostUSD(
   return sum;
 }
 
-export interface PlanChangePoint { day: string; provider: "claude" | "codex"; label: string; }
+export interface PlanChangePoint { day: string; hour: string; provider: "claude" | "codex"; label: string; }
 
 export function planChangePoints(
   plans: PlanPeriod[], provider: "claude" | "codex",
-  sinceDay: string, untilDay: string,
+  sinceDay: string, untilDay: string, timeZone = "UTC",
 ): PlanChangePoint[] {
-  const inRange = (d: string) => d >= sinceDay && d <= untilDay;
   const mine = plans.filter(p => p.provider === provider);
   const pts: PlanChangePoint[] = [];
+  function add(at: number, label: string) {
+    if (!Number.isFinite(at)) return;
+    const hour = zonedHourKey(new Date(at), timeZone);
+    const day = hour.slice(0, 10);
+    if (day >= sinceDay && day <= untilDay) pts.push({ day, hour, provider, label });
+  }
   for (const p of mine) {
-    const startDay = p.startsAt.slice(0, 10);
-    if (inRange(startDay)) {
-      const ended = mine.find(q => q.id !== p.id && q.endsAt && q.endsAt.slice(0, 10) === startDay);
-      const overlapping = mine.some(q => q.id !== p.id && q.startsAt < p.startsAt && (!q.endsAt || q.endsAt > p.startsAt));
-      const label = ended ? `${ended.name} → ${p.name}` : overlapping ? `+ ${p.name}` : p.name;
-      pts.push({ day: startDay, provider, label });
-    }
+    // A switch ends one plan at the exact instant the replacement starts.
+    const start = Date.parse(p.startsAt);
+    const ended = mine.find(q => q.id !== p.id && q.endsAt && Date.parse(q.endsAt) === start);
+    const overlapping = mine.some(q => Date.parse(q.startsAt) < start && (!q.endsAt || Date.parse(q.endsAt) > start));
+    add(start, ended ? `${ended.name} → ${p.name}` : overlapping ? `+ ${p.name}` : p.name);
     if (p.endsAt) {
-      const endDay = p.endsAt.slice(0, 10);
-      const replaced = mine.some(q => q.id !== p.id && q.startsAt.slice(0, 10) === endDay);
-      if (inRange(endDay) && !replaced) pts.push({ day: endDay, provider, label: `${p.name} ends` });
+      const end = Date.parse(p.endsAt);
+      const replaced = mine.some(q => q.id !== p.id && Date.parse(q.startsAt) === end);
+      if (!replaced) add(end, `${p.name} ends`);
     }
   }
-  return pts.sort((a, b) => a.day.localeCompare(b.day));
+  return pts.sort((a, b) => a.hour.localeCompare(b.hour));
 }
 
 function eachLocalDay(sinceDay: string, untilDay: string): string[] {

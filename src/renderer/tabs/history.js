@@ -11,6 +11,7 @@ let _barChart    = null;
 let _initialized = false;
 let _lastRows    = [];
 let _lastReport  = null;
+let _needsReport = true;
 let _chartMode   = 'tokens'; // 'cost' | 'tokens'
 let _tokenMode   = 'output'; // 'total' | 'input' | 'output' | 'cache'
 let _minDate      = null;
@@ -28,6 +29,8 @@ QB.resetHistoryPrivacy = function () {
   if (_initialized) void _loadAndRender();
 };
 
+QB.invalidateHistoryPlans = () => { _needsReport = true; };
+
 QB.renderHistory = async function renderHistory() {
   const container = document.getElementById('history-content');
   if (!container) return;
@@ -43,6 +46,9 @@ QB.renderHistory = async function renderHistory() {
     _minDate = minDate;
     _initialized = true;
     _buildControls(container);
+  }
+  if (_needsReport) {
+    _needsReport = false;
     await _loadAndRender();
   }
 };
@@ -253,7 +259,7 @@ function _renderChart() {
   const metric = _chartMode === 'cost' ? 'Cost' : { total: 'Total tokens', input: 'Input tokens', output: 'Output tokens', cache: 'Cache tokens' }[_tokenMode];
   document.getElementById('hr-chart-title').textContent = `${metric} per ${unit}`;
 
-  const changes = QB.charts.mapChangesToIndex(_lastReport?.planChanges || [], labels);
+  const changes = QB.charts.mapChangesToIndex(_lastReport?.planChanges, labels, _filters.agg, _filters.provider);
   _barChart = QB.charts.createStackedBar(ctx, labels, [
     { label: 'Claude', data: claudeData, backgroundColor: QB.providerColor('claude'),  borderRadius: 2 },
     { label: 'Codex',  data: codexData,  backgroundColor: QB.providerColor('codex'),   borderRadius: 2 },

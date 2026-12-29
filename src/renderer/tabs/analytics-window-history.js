@@ -52,7 +52,7 @@ async function _renderWindowHistory() {
 
 // Provider reset instants differ: use shared calendar months or ISO weeks.
 function _whBucketKey(weekEndIso) {
-  const day = weekEndIso.slice(0, 10);
+  const day = QB.localDayKey(weekEndIso);
   return getAggregation() === 'monthly' ? day.slice(0, 7) : _isoWeekStart(day);
 }
 
@@ -85,8 +85,7 @@ function _buildWindowHistoryChart() {
   for (const e of entries) {
     const key = _whBucketKey(e.weekEnd);
     let b = buckets.get(key);
-    if (!b) { b = { key, repDay: e.weekStart.slice(0, 10), prov: {} }; buckets.set(key, b); }
-    if (e.weekStart.slice(0, 10) < b.repDay) b.repDay = e.weekStart.slice(0, 10);
+    if (!b) { b = { prov: {} }; buckets.set(key, b); }
     let pp = b.prov[e.provider];
     if (!pp) { pp = { used: 0, n: 0, max: 0, maxN: 0, bonus: false }; b.prov[e.provider] = pp; }
     pp.used += e.usedWindows; pp.n += 1;
@@ -106,7 +105,6 @@ function _buildWindowHistoryChart() {
   if (note) note.hidden = true;
 
   const labels  = keys.map(_whBucketLabel);
-  const dayKeys = keys.map(k => buckets.get(k).repDay);
   const isPct   = _whMode === 'util';
 
   const valueOf = (pp) => {
@@ -140,7 +138,8 @@ function _buildWindowHistoryChart() {
     };
   });
 
-  const changes = QB.charts.mapChangesToIndex(planChanges, dayKeys);
+  const resolution = getAggregation() === 'monthly' ? 'monthly' : 'weekly';
+  const changes = QB.charts.mapChangesToIndex(planChanges, keys, resolution, provider);
 
   _whChart = new Chart(ctx, {
     type: 'line',

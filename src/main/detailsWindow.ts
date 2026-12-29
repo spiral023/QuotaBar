@@ -35,7 +35,7 @@ import { detectAppVariant } from "./appIdentity";
 import { AsyncResultCache } from "./asyncResultCache";
 import { readDataSourceInfo } from "./dataSourceStatus";
 import type { DebugRecorder } from "./debugRecorder";
-import { nextDateKey, zonedMidnightMs } from "../shared/zonedDate";
+import { nextDateKey, zonedDayKey, zonedMidnightMs } from "../shared/zonedDate";
 import { configureHttpProxy, getActiveProxyUrl, httpFetch } from "./httpClient";
 import { log } from "./logging";
 import type { ModelsData } from "./modelsData";
@@ -717,11 +717,12 @@ export class DetailsWindowController {
       await saveWindowHistoryFile(histPath, { version: 2, entries }).catch((err: unknown) => {
         log.warn(`Window-history save failed: ${err instanceof Error ? err.message : String(err)}`);
       });
-      const sinceDay = entries[0]?.weekStart?.slice(0, 10);
-      const untilDay = new Date().toISOString().slice(0, 10);
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const sinceDay = entries.length ? zonedDayKey(new Date(entries[0].weekStart), zone) : undefined;
+      const untilDay = zonedDayKey(new Date(), zone);
       const planChanges = sinceDay ? [
-        ...planChangePoints(settings.plans, "claude", sinceDay, untilDay),
-        ...planChangePoints(settings.plans, "codex", sinceDay, untilDay),
+        ...planChangePoints(settings.plans, "claude", sinceDay, untilDay, zone),
+        ...planChangePoints(settings.plans, "codex", sinceDay, untilDay, zone),
       ] : [];
       return { entries, planChanges };
     });

@@ -314,8 +314,8 @@ export async function runAnalyticsTask(
   };
 
   const planChanges: PlanChangePoint[] = [
-    ...planChangePoints(input.settings.plans, "claude", input.since, untilDay),
-    ...planChangePoints(input.settings.plans, "codex",  input.since, untilDay),
+    ...planChangePoints(input.settings.plans, "claude", input.since, untilDay, input.timeZone),
+    ...planChangePoints(input.settings.plans, "codex", input.since, untilDay, input.timeZone),
   ];
   const totalTokens       = buildTotalTokens(claudeReport.rows, codexReport.rows);
 

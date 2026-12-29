@@ -5,15 +5,17 @@ window.QB = window.QB || {};
 QB.charts = QB.charts || {};
 QB.charts.mutedTextColor = '#a4aebe';
 
-// Zeichnet vertikale Linien + Labels an Plan-Wechselpunkten.
-// changes: [{ label, _index }] — _index = Position auf der Kategorie-X-Achse.
+// Keep nearby plan labels on separate lines, including at the right edge.
 QB.charts.planChangePlugin = {
   id: 'planChanges',
   afterDatasetsDraw(chart, _args, opts) {
     const changes = opts && opts.changes;
     if (!Array.isArray(changes) || !changes.length) return;
-    const { ctx, chartArea: { top, bottom }, scales: { x } } = chart;
+    const { ctx, chartArea: { top, bottom, left, right }, scales: { x } } = chart;
     ctx.save();
+    ctx.font = "9px 'DM Sans', system-ui, sans-serif";
+    ctx.textBaseline = 'top';
+    const rows = [];
     for (const ch of changes) {
       if (ch._index == null) continue;
       const px = x.getPixelForValue(ch._index);
@@ -22,23 +24,39 @@ QB.charts.planChangePlugin = {
       ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
       ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = 'rgba(180,200,216,0.9)';
-      ctx.font = "9px 'DM Sans', system-ui, sans-serif";
-      ctx.save(); ctx.translate(px + 3, top + 4); ctx.fillText(ch.label, 0, 0); ctx.restore();
+      const width = Math.min(ctx.measureText(ch.label).width, right - left);
+      const start = px + 3 + width <= right ? px + 3 : Math.max(left, px - 3 - width);
+      let row = 0;
+      while (rows[row]?.some(([a, b]) => start < b + 4 && start + width + 4 > a)) row++;
+      (rows[row] ??= []).push([start, start + width]);
+      const y = top + row * 12;
+      ctx.fillStyle = 'rgba(15,19,25,0.85)';
+      ctx.fillRect(start - 2, y, width + 4, 12);
+      ctx.fillStyle = '#b4c8d8';
+      ctx.fillText(ch.label, start, y + 2, right - left);
     }
     ctx.restore();
   },
 };
 
-// Bildet planChanges (mit `day`: YYYY-MM-DD) auf Bucket-Indizes ab.
-// dayKeys = die Labels/Buckets der X-Achse (für daily = YYYY-MM-DD).
-QB.charts.mapChangesToIndex = function(changes, dayKeys) {
-  if (!Array.isArray(changes)) return [];
-  return changes.map(ch => {
-    let idx = dayKeys.findIndex(d => d >= ch.day);
-    if (idx === -1) idx = dayKeys.length - 1;
-    return { label: ch.label, _index: idx };
-  }).filter(c => c._index >= 0);
+// History uses ISO weeks and months, while Analytics uses period start dates.
+// Only mark a period present on the axis. Gaps must never shift an event.
+QB.charts.mapChangesToIndex = function(changes, keys, resolution, provider = 'all') {
+  if (!Array.isArray(changes) || !changes.length) return [];
+  function period(key) {
+    if (resolution === 'monthly') return key.slice(0, 7);
+    if (resolution === 'weekly' && !key.includes('-W')) return QB.modelsCalc.isoWeek(key);
+    return key;
+  }
+  const positions = new Map(keys.map((key, index) => [period(key), index]));
+  const markers = [];
+  for (const change of changes) {
+    if (provider !== 'all' && change.provider !== provider) continue;
+    const key = resolution === 'hourly' ? change.hour : period(change.day);
+    const index = positions.get(key);
+    if (index !== undefined) markers.push({ label: change.label, _index: index });
+  }
+  return markers;
 };
 
 // Match the precision of the tick interval, including narrow price ranges.

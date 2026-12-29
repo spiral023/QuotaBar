@@ -1,6 +1,7 @@
 import { dialog } from "electron";
 import path from "node:path";
 import { writeFileAtomic } from "../shared/atomicFile";
+import { zonedDayKey } from "../shared/zonedDate";
 import { exportQuery, serializeReport, type ExportRequest } from "../reports/exportReport";
 import type { Settings } from "../config/settings";
 import { planChangePoints } from "../pricing/plan-cost";
@@ -120,11 +121,10 @@ export function registerReportIpc(
     rendererIpc.handle("reports:get", async (_, request: ReportRequest & { projectLabel?: string }) => {
       if (!await isReady()) return PORTABLE_DATA_PREPARING;
       const { report, settings } = await readReport(request);
-      const sinceDay = request.since ?? report.rows[0]?.bucket?.slice(0, 10);
-      const untilDay = request.until ?? new Date().toISOString().slice(0, 10);
-      const planChanges = (sinceDay && untilDay) ? [
-        ...planChangePoints(settings.plans, "claude", sinceDay, untilDay),
-        ...planChangePoints(settings.plans, "codex",  sinceDay, untilDay),
+      const { timezone, since = "", until = zonedDayKey(new Date(), timezone) } = report.request;
+      const planChanges = report.rows.length ? [
+        ...planChangePoints(settings.plans, "claude", since, until, timezone),
+        ...planChangePoints(settings.plans, "codex", since, until, timezone),
       ] : [];
       return { ...report, planChanges };
     });

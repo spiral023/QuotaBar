@@ -67,6 +67,7 @@ async function _save(plans) {
   await QB.ipc.invoke('plans:save', clean);
   _plans = clean;
   QB.clearAnalyticsCache?.();
+  QB.invalidateHistoryPlans?.();
   QB.refreshPlanCosts?.();
 }
 
