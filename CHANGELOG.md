@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.2 - 2026-12-31
+
+- **Moving to another computer?** Update QuotaBar on both computers, then make a fresh ZIP with **System → Portable data → Export data**. This release uses archive format 2 and rejects older ZIPs before replacing any data. Updating in place preserves your saved usage history.
+- QuotaBar now checks saved Claude requests when rebuilding the local import index. This prevents a later copy in another transcript from being counted twice when the original can be matched. Existing history is left untouched.
+- QuotaBar stops when it encounters an unsupported usage data or import index version. The import dialog explains when a ZIP is incompatible.
+
 ## 3.2.1 - 2026-12-29
 
 - History and Analytics now place plan changes in the correct hour, day, ISO week or month for the chart’s time zone. Changes in hidden gaps no longer jump to a different date.
