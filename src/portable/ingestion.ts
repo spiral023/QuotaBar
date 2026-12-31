@@ -30,6 +30,7 @@ import {
   portableIngestSourceKey,
   PORTABLE_INGEST_JOURNAL_FILE,
   serializePortableIngestJournalEntry,
+  UnsupportedIndexVersion,
   type CurrentIngestSourceState,
   type PortableIngestJournalBase,
   type PortableIngestStateDelta,
@@ -37,7 +38,7 @@ import {
 import { renameWithRetry } from "../shared/atomicFile";
 import { boundaryError } from "../shared/errors";
 import { withNamedPortableRootLock } from "./rootLock";
-import { PORTABLE_STORE_VERSION, type PortableIngestState, type PortableProvider, type PortableUsageEvent } from "./types";
+import { INGEST_INDEX_VERSION, type PortableIngestState, type PortableProvider, type PortableUsageEvent } from "./types";
 import { getSharedUsageStore, PortableUsageStore, type IngestJournalWrite } from "./usageStore";
 import { clonePortableEvent } from "./usageEventCodec";
 
@@ -262,8 +263,29 @@ async function ingestExclusive(
   const codexClaims = new CodexClaims(previousState);
   const scanCodex = createCodexScan(knownSources.filter(source => source.provider === "codex").map(source => source.ref),
     codexClaims.hooks());
-  const readClaude = async (refs: SourceFileRef[]) => (await (options.readClaude ?? readClaudeUsageEntriesFromFilesStrict)(refs))
-    .filter(entry => eligible("claude", entry.timestamp));
+  const claudeClaims = new ClaudeClaims();
+  const upgradingIndex = previousState.schemaVersion !== INGEST_INDEX_VERSION;
+  const hasProtectedClaude = protectedThrough && protectedThrough.claude !== -1;
+  const storedClaudeIds = (events: PortableUsageEvent[]) => {
+    const ids = new Set<string>();
+    for (const event of events) {
+      if (event.source === "claude-log" && !eligible("claude", event.occurredAt)) ids.add(event.id);
+    }
+    return ids;
+  };
+  let protectedClaudeIds = initial && hasProtectedClaude ? storedClaudeIds(initial) : undefined;
+  const readClaude = async (refs: SourceFileRef[]) => {
+    const entries = await (options.readClaude ?? readClaudeUsageEntriesFromFilesStrict)(refs);
+    if (!hasProtectedClaude) return entries;
+    const key = sourceKey("claude", refs[0].file);
+    const recent = entries.filter(entry => eligible("claude", entry.timestamp));
+    if (recent.length !== entries.length && (upgradingIndex || !previousState.sources[key]?.claudeClaims)) {
+      if (!store.read) throw new Error("Cannot verify protected Claude history");
+      protectedClaudeIds ??= storedClaudeIds(await store.read());
+      claudeClaims.rememberStored(key, entries.filter(entry => !eligible("claude", entry.timestamp)), protectedClaudeIds);
+    }
+    return recent;
+  };
   const readCodex = async (refs: CodexSourceFileRef[]) => (await (options.readCodex ? options.readCodex(refs) : scanCodex(refs[0])))
     .filter(entry => eligible("codex", entry.timestamp));
   const sourceByKey = new Map(knownSources.map((source) => [source.key, source]));
@@ -295,7 +317,7 @@ async function ingestExclusive(
   }
 
   initial = undefined;
-  let activityChanged = loaded.rewriteRequired || !!establishBoundary;
+  let activityChanged = loaded.rewriteRequired || !!establishBoundary || upgradingIndex;
   for (const [key, source] of Object.entries(nextSources)) {
     if (!isCurrentIngestSourceState(source) || currentKeys.has(sourceKey(source.provider, source.path))) continue;
     if (source.active !== false && isUnderFailedRoot(source, discovery.failedRoots)) {
@@ -335,7 +357,10 @@ async function ingestExclusive(
       && source.provider === "codex" && source.path.endsWith(".jsonl.zst")
       && BigInt(value.mtimeNs) < BigInt(protectedThrough.codex) * 1_000_000n
       && BigInt(value.ctimeNs) < BigInt(protectedThrough.codex) * 1_000_000n) continue;
-    if (!previous || !previous.active || previous.pendingPricing || !sameFingerprint(previous, value)) {
+    // A v1 index could mark a protected file as scanned without retaining its request ownership.
+    const missingClaims = upgradingIndex && hasProtectedClaude && source.provider === "claude"
+      && !previous?.claudeClaims && !previous?.eventIds.length;
+    if (missingClaims || !previous || !previous.active || previous.pendingPricing || !sameFingerprint(previous, value)) {
       // Already read at exactly this fingerprint and its events reconciled; only
       // the missing price kept it out of the state, so reading it again is moot.
       const pending = retryMemo?.unresolved.get(source.key);
@@ -346,7 +371,6 @@ async function ingestExclusive(
   }
 
   const batches = new Map<string, PortableUsageEvent[]>();
-  const claudeClaims = new ClaudeClaims();
   const failedKeys = new Set<string>();
   for (const key of changedKeys) {
     await readSource(sourceByKey.get(key) as KnownSource, readClaude, readCodex, options.enrichCosts, batches, failedKeys, errors, claudeClaims);
@@ -460,7 +484,7 @@ async function ingestExclusive(
         : previousState.costEnrichmentVersion
     : previousState.costEnrichmentVersion;
   const nextState: PortableIngestState = {
-    schemaVersion: PORTABLE_STORE_VERSION,
+    schemaVersion: INGEST_INDEX_VERSION,
     ...(protectedThrough ? { protectedThrough } : {}),
     ...(establishBoundary || previousState.evidenceBoundary ? { evidenceBoundary: true as const } : {}),
     ...(nextCostEnrichmentVersion !== undefined
@@ -752,7 +776,8 @@ function planJournalWrite(
   const previousState = loaded.state;
   if (!store.reconcileWithIngestJournal || !journal || loaded.rewriteRequired) return undefined;
   if (journal.snapshotBytes < limits.minSnapshotBytes) return undefined;
-  if (nextState.costEnrichmentVersion !== previousState.costEnrichmentVersion
+  if (nextState.schemaVersion !== previousState.schemaVersion
+    || nextState.costEnrichmentVersion !== previousState.costEnrichmentVersion
     || nextState.protectedThrough !== previousState.protectedThrough) return undefined;
   const delta: PortableIngestStateDelta = {};
   for (const [key, record] of Object.entries(nextState.sources)) {
@@ -789,7 +814,8 @@ async function readStateRecovering(statePath: string): Promise<LoadedState> {
   let parsed: ReturnType<typeof parsePortableIngestStateForLoad> | undefined;
   try {
     parsed = parsePortableIngestStateForLoad(JSON.parse(text));
-  } catch {
+  } catch (error) {
+    if (error instanceof UnsupportedIndexVersion) throw error;
     parsed = undefined;
   }
   if (parsed) {
@@ -900,7 +926,7 @@ function fingerprintKey(fingerprint: Omit<PortableSourceFingerprint, "isFile">):
 }
 
 function emptyState(): PortableIngestState {
-  return { schemaVersion: PORTABLE_STORE_VERSION, sources: {} };
+  return { schemaVersion: INGEST_INDEX_VERSION, sources: {} };
 }
 
 function emptyResult(

@@ -207,6 +207,66 @@ describe("headless requests and linked forks", () => {
 });
 
 describe("read-only history", () => {
+  const request = (hour: number, sessionId: string, requestId = "original-request") => ({
+    type: "assistant", requestId, sessionId, timestamp: timestamp(hour), costUSD: 0.25,
+    message: { id: "shared-message", model: "claude-sonnet-4", usage: { input_tokens: 100, output_tokens: 20 } },
+  });
+
+  it.each(["import", "missing", "damaged", "delayed", "previous index"])(
+    "rebuilds Claude ownership from protected history after %s without rewriting it", async mode => {
+      const source = path.join(projects, "z-original.jsonl");
+      const copy = path.join(projects, "a-copy.jsonl");
+      const index = path.join(usageDir, "ingest-state.json");
+      const partition = path.join(usageDir, "events", "2026-12.jsonl");
+      await writeFile(source, lines(request(1, "original")));
+      await ingest(true);
+      const bytes = await readFile(partition, "utf8");
+      if (mode === "missing") await rm(index);
+      else if (mode === "damaged") await writeFile(index, "{");
+      else if (mode === "previous index") {
+        const state = JSON.parse(await readFile(index, "utf8"));
+        state.schemaVersion = 1;
+        state.protectedThrough.claude = Date.parse(timestamp(1));
+        for (const key of Object.keys(state.sources)) {
+          delete state.sources[key].claudeClaims;
+          state.sources[key].eventIds = [];
+        }
+        await writeFile(index, JSON.stringify(state));
+      } else await writeFile(index, JSON.stringify({ schemaVersion: 2, sources: {} }));
+      if (mode === "delayed") {
+        await ingest(true);
+        await rm(source);
+      }
+      await writeFile(copy, lines(request(2, "mirror")));
+      expect(await ingest(true)).toMatchObject({ inserted: 0, updated: 0, errors: [] });
+      expect(await readFile(partition, "utf8")).toEqual(bytes);
+      expect(await history()).toMatchObject([{ inputTokens: 100, outputTokens: 20, costUSD: 0.25 }]);
+      expect(await readFile(index, "utf8")).not.toContain("original-request");
+      await appendFile(copy, lines(request(3, "mirror", "independent")));
+      expect(await ingest(true)).toMatchObject({ inserted: 1, updated: 0, errors: [] });
+      expect(await ingest(true)).toMatchObject({ inserted: 0, updated: 0, errors: [] });
+      expect(await history()).toHaveLength(2);
+    });
+
+  it("does not claim a protected log entry absent from the store", async () => {
+    await writeFile(path.join(projects, "existing.jsonl"), lines(request(2, "existing", "different")));
+    await ingest(true);
+    await rm(path.join(usageDir, "ingest-state.json"));
+    await writeFile(path.join(projects, "gap.jsonl"), lines(request(1, "missing")));
+    await writeFile(path.join(projects, "copy.jsonl"), lines(request(3, "copy")));
+    expect(await ingest(true)).toMatchObject({ inserted: 1, errors: [] });
+    expect(await history()).toHaveLength(2);
+  });
+
+  it("refuses a future index instead of quarantining and rebuilding it", async () => {
+    const index = path.join(usageDir, "ingest-state.json");
+    const future = JSON.stringify({ schemaVersion: 999, sources: {} });
+    await writeFile(index, future);
+    await expect(ingest(true)).rejects.toThrow(/unsupported.*version/i);
+    expect(await readFile(index, "utf8")).toBe(future);
+    expect((await readdir(usageDir)).some(name => name.includes(".corrupt."))).toBe(false);
+  });
+
   it("protects the full pre-upgrade history even when an older boundary already exists", async () => {
     const file = path.join(dir, "current.jsonl");
     await writeFile(file, lines(typed(2)));

@@ -218,6 +218,8 @@ Open **System → Portable data** and choose **Export data** to create a portabl
 
 System Import accepts only ZIPs created by **Export data**. Choose **Import data**, select a portable export ZIP, review the replacement warning, and confirm. Import is a replacement, not a merge: the archive's portable statistics and settings replace the corresponding local data. Before anything is replaced, QuotaBar creates and verifies a full timestamped backup in `%USERPROFILE%\QuotaBar Backups\`, then restarts to apply the staged import.
 
+**Transfer compatibility.** Use the same QuotaBar version on both computers and make a fresh export before moving. This build accepts archive format 2 with usage schema 1. Earlier ZIPs are rejected before replacement. Updating in place preserves the existing monthly history and upgrades the local import index automatically. Avoid running older builds against the updated profile.
+
 The automatic file is a private full same-machine safety backup used by recovery, not a portable import archive. It can contain application logs, caches, and target-local paths, so do not share it or import it into another Windows account. To restore one manually:
 
 1. Fully quit QuotaBar, including its tray process.

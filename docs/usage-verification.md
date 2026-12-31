@@ -32,6 +32,10 @@ Both entry points read monthly usage partitions, local logs and saved price snap
 
 ### Upgrade behavior
 
+The ZIP manifest declares archive format 2 and usage schema 1 separately. Change the archive format when a required payload changes incompatibly, including portable settings. Change the usage schema when a monthly event can no longer be read safely using the current rules. The application version identifies the writer only. Unknown formats must fail before staging a replacement.
+
+The local source index uses its own version 2. A normal upgrade keeps the existing history boundary and request ownership. A transfer starts with an empty index. When rebuilding it, QuotaBar matches protected Claude log entries to committed event IDs before using their request and message identifiers to recognize later copies. These entries never enter the pricing or write batch. Only local digests survive the scan. If the original is gone and the index has no matching evidence, equal token counts alone cannot prove that two calls are the same. Existing duplicates are never removed automatically.
+
 At first ingestion the app saves a per-provider cutoff in its local ingest index. Previously stored events through that instant stay outside automatic imports and missing-price retries. Older logs discovered later are available for review. A provider with an empty store imports all available records. A new compaction replay cannot move a protected stored record to a newer timestamp. Regular polling continues for new activity.
 
 ## Read-only duplicate preview

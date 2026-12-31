@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import * as yauzl from "yauzl";
 import { ZipFile as YazlZipFile } from "yazl";
 import { appVersion as QUOTABAR_VERSION } from "../shared/appVersion";
+import { PORTABLE_STORE_VERSION } from "./types";
 import {
   assertContained,
   assertDestinationAvailable,
@@ -251,6 +252,7 @@ export function manifestFromSnapshots(files: readonly SnapshotFile[]): ArchiveMa
   return parseArchiveManifest(Buffer.from(JSON.stringify({
     format: ARCHIVE_FORMAT,
     formatVersion: ARCHIVE_FORMAT_VERSION,
+    usageSchemaVersion: PORTABLE_STORE_VERSION,
     quotaBarVersion: QUOTABAR_VERSION,
     createdAt: new Date().toISOString(),
     entries: files.map((file) => ({ path: file.path, size: file.size, sha256: file.sha256 }))

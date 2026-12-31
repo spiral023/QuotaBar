@@ -13,6 +13,7 @@ import {
   getWindowRatioPath
 } from "../config/paths";
 import { exportPortableData, stagePortableImport } from "../portable/archiveService";
+import { UnsupportedManifestError } from "../portable/archiveManifest";
 import { errnoCode } from "../shared/errors";
 import { getRuntimeAgentRoots, refreshRuntimeWslAgentRoots } from "./agentRootDiscovery";
 import { detectAppVariant } from "./appIdentity";
@@ -124,6 +125,12 @@ export function registerSystemIpc(getQuickStatsLoadDurationMs: () => number | nu
         restartScheduled: true,
       };
     } catch (error) {
+      if (error instanceof UnsupportedManifestError) {
+        return {
+          ok: false, error: "unsupported_archive_version",
+          message: "This archive uses an unsupported format. Choose a portable ZIP exported by this version of QuotaBar.",
+        };
+      }
       const message = "Portable data import failed.";
       log.warn(`Portable archive action=import error=${message}${codeField(error)}`);
       return { ok: false, error: "portable_import_failed", message };

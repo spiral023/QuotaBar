@@ -58,6 +58,19 @@ describe("PortableUsageStore", () => {
     expect(store.getIngestStatePath()).toBe(path.join(rootDir, "ingest-state.json"));
   });
 
+  it.each(["events/2026-07.jsonl", "store-metadata.json"])("preserves an unsupported version in %s", async file => {
+    const time = "2026-07-01T00:00:00.000Z";
+    await store.upsert([event("original", time)]);
+    const target = path.join(rootDir, file);
+    const future = { ...JSON.parse(await readFile(target, "utf8")), schemaVersion: 999 };
+    const bytes = JSON.stringify(future) + "\n";
+    await writeFile(target, bytes);
+    await expect(store.read()).rejects.toThrow("Unsupported usage data version");
+    await expect(store.upsert([event("new", time)])).rejects.toThrow("Unsupported usage data version");
+    await expect(store.rebuildMetadata()).rejects.toThrow("Unsupported usage data version");
+    expect(await readFile(target, "utf8")).toEqual(bytes);
+  });
+
   it("exposes lock-safe pending transaction recovery without reading events", async () => {
     await store.recoverPending();
 

@@ -28,6 +28,7 @@ import {
 } from "../src/portable/archiveService";
 import { preflightPortableZip } from "../src/portable/streamingZip";
 import { PortableUsageStore } from "../src/portable/usageStore";
+import { ingestPortableUsage } from "../src/portable/ingestion";
 import { MAX_COMPRESSED_PORTABLE_ARCHIVE_SIZE } from "../src/portable/streamingZip";
 
 const roots: string[] = [];
@@ -88,6 +89,40 @@ async function writeSyntheticZip(target: string, addEntries: (zip: YazlZipFile) 
 }
 
 describe("portable archive service", () => {
+  it("counts a mirrored Claude request once across export, import, and restart", async () => {
+    const root = await tempRoot();
+    const targetHome = path.join(root, "B");
+    const source = path.join(root, "A", ".quotabar-win");
+    const target = path.join(targetHome, ".quotabar-win");
+    const archive = path.join(root, "transfer.zip");
+    const request = (sessionId: string, hour: number) => JSON.stringify({
+      sessionId, requestId: "private-request", timestamp: new Date(Date.UTC(2026, 6, 1, hour)).toISOString(),
+      costUSD: 0.25, message: { id: "private-message", model: "claude-sonnet-4", usage: { input_tokens: 100, output_tokens: 20 } },
+    }) + "\n";
+    const ingest = (app: string) => ingestPortableUsage({
+      store: new PortableUsageStore(path.join(app, "usage")), protectExistingHistory: true,
+      claudeProjectsDirs: [path.join(path.dirname(app), "projects")], codexSessionsDirs: [],
+    });
+    await put(source, "settings.json", "{}");
+    await put(target, "settings.json", "{}");
+    await put(path.dirname(source), "projects/original.jsonl", request("original", 1));
+    expect(await ingest(source)).toMatchObject({ inserted: 1, errors: [] });
+    await exportPortableData(source, archive);
+    const zip = new AdmZip(archive);
+    expect(parseArchiveManifest(zip.readFile("manifest.json")!)).toMatchObject({ formatVersion: 2, usageSchemaVersion: 1 });
+    for (const entry of zip.getEntries()) expect(entry.getData().toString()).not.toMatch(/private-request|private-message|claudeClaims/);
+    await stagePortableImport(archive, target, targetHome);
+    await applyPendingImport(target);
+    await put(targetHome, "projects/original.jsonl", request("original", 1));
+    await put(targetHome, "projects/mirror.jsonl", request("mirror", 2));
+    for (let pass = 0; pass < 2; pass++) {
+      expect(await ingest(target)).toMatchObject({ inserted: 0, updated: 0, errors: [] });
+    }
+    const store = new PortableUsageStore(path.join(target, "usage"));
+    expect(await store.read()).toMatchObject([{ inputTokens: 100, outputTokens: 20, costUSD: 0.25 }]);
+    expect(await store.readDaily("UTC")).toMatchObject([{ count: 1, reportEvent: { costUSD: 0.25 } }]);
+  });
+
   it("round-trips an older event alongside known short and one-hour cache writes", async () => {
     const root = await tempRoot();
     const source = path.join(root, "A", ".quotabar-win");
@@ -306,7 +341,7 @@ describe("portable archive service", () => {
     expect(await readFile(path.join(bob, "usage/events/2026-07.jsonl"), "utf8")).toBe(aliceEvent);
     await expect(readFile(path.join(bob, "usage/events/2026-06.jsonl"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(JSON.parse(await readFile(path.join(bob, "usage/ingest-state.json"), "utf8"))).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       sources: {},
     });
     const settings = JSON.parse(await readFile(path.join(bob, "settings.json"), "utf8"));
@@ -369,7 +404,8 @@ describe("portable archive service", () => {
     manifest.formatVersion = 999;
     manifestEntry.setData(Buffer.from(JSON.stringify(manifest)));
     unsupported.writeZip(unsupportedZip);
-    await expect(stagePortableImport(unsupportedZip, target, targetHome)).rejects.toThrow("Portable data import failed");
+    await expect(stagePortableImport(unsupportedZip, target, targetHome)).rejects.toThrow("Unsupported archive manifest");
+    expect(await fsPromises.readdir(targetHome)).toEqual([".quotabar-win"]);
 
     await expect(access(path.join(target, ".portable-import.pending.json"))).rejects.toMatchObject({ code: "ENOENT" });
     expect((await fsPromises.readdir(targetHome)).filter((name) => name.includes("portable-import"))).toEqual([]);

@@ -29,6 +29,7 @@ import {
   isPortableArchivePath,
   normalizeArchivePath,
   parseArchiveManifest,
+  UnsupportedManifestError,
   sanitizeImportedSettings,
   type ArchiveManifest,
   type ArchiveManifestEntry
@@ -39,7 +40,7 @@ import {
   preflightPortableZip,
   type StreamingPortablePreflight,
 } from "./streamingZip";
-import { PORTABLE_STORE_VERSION } from "./types";
+import { INGEST_INDEX_VERSION } from "./types";
 export { ArchiveBackupDependencies, ArchiveOperationResult, BackupWriterPolicy, privateBackupWriterPolicy } from "./archiveBackup";
 
 import { renameWithRetry } from "../shared/atomicFile";
@@ -191,7 +192,7 @@ export async function stagePortableImport(
         settings.size = settings.data.byteLength;
         settings.sha256 = sha256Bytes(settings.data);
       }
-      const ingestState = Buffer.from(`${JSON.stringify({ schemaVersion: PORTABLE_STORE_VERSION, sources: {} }, null, 2)}\n`, "utf8");
+      const ingestState = Buffer.from(`${JSON.stringify({ schemaVersion: INGEST_INDEX_VERSION, sources: {} }, null, 2)}\n`, "utf8");
       const stagedManifest = {
         ...streaming.manifest,
         entries: stagedFiles.map(({ path: filePath, size, sha256 }) => ({ path: filePath, size, sha256 }))
@@ -774,7 +775,7 @@ function verifyFreshIngestState(data: Uint8Array): void {
   try {
     const parsed = JSON.parse(Buffer.from(data).toString("utf8"));
     if (!isRecord(parsed) || !hasExactKeys(parsed, ["schemaVersion", "sources"])
-      || parsed.schemaVersion !== PORTABLE_STORE_VERSION || !isRecord(parsed.sources)
+      || parsed.schemaVersion !== INGEST_INDEX_VERSION || !isRecord(parsed.sources)
       || Object.keys(parsed.sources).length !== 0) {
       throw new Error("shape");
     }
@@ -847,6 +848,7 @@ async function genericFailure<T>(message: string, operation: () => Promise<T>): 
     return await operation();
   } catch (error) {
     // Archive diagnostics can contain host paths; keep only the errno code.
+    if (error instanceof UnsupportedManifestError) throw error;
     throw boundaryError(message, error);
   }
 }

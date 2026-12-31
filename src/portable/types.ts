@@ -1,6 +1,8 @@
 import type { PriceEvidence } from "../pricing/priceEvidence";
 
 export const PORTABLE_STORE_VERSION = 1 as const;
+// The local source index evolves independently of the canonical monthly events.
+export const INGEST_INDEX_VERSION = 2 as const;
 export type PortableStoreVersion = typeof PORTABLE_STORE_VERSION;
 
 export type PortableProvider = "claude" | "codex";
@@ -53,7 +55,7 @@ export interface PortableStoreMetadata {
 }
 
 export interface PortableIngestState {
-  schemaVersion: PortableStoreVersion;
+  schemaVersion: 1 | typeof INGEST_INDEX_VERSION;
   costEnrichmentVersion?: number;
   /** Existing installations retain history through each provider's last stored instant. */
   protectedThrough?: Record<PortableProvider, number>;

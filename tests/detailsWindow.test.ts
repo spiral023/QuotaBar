@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSettings } from "../src/config/settings";
 import { getAppConfigDir } from "../src/config/paths";
+import { UnsupportedManifestError } from "../src/portable/archiveManifest";
 
 const archiveMocks = vi.hoisted(() => ({
   exportPortableData: vi.fn(),
@@ -598,6 +599,20 @@ describe("DetailsWindowController system IPC", () => {
     });
     expect(app.relaunch).not.toHaveBeenCalled();
     expect(app.exit).not.toHaveBeenCalled();
+  });
+
+  it("explains unsupported archives without forwarding the selected path or restarting", async () => {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: ["C:\\private\\old.zip"] });
+    archiveMocks.stagePortableImport.mockRejectedValueOnce(new UnsupportedManifestError());
+    new DetailsWindowController(() => null);
+    const handler = findIpcHandler<{ id: number }>("system:import-portable-data");
+    const event = { sender: {} };
+    const selection = await handler(event, "choose");
+    await expect(handler(event, selection.id)).resolves.toEqual({
+      ok: false, error: "unsupported_archive_version",
+      message: "This archive uses an unsupported format. Choose a portable ZIP exported by this version of QuotaBar.",
+    });
+    expect(app.relaunch).not.toHaveBeenCalled();
   });
 
   it("returns a stable sanitized import failure and releases the archive operation", async () => {

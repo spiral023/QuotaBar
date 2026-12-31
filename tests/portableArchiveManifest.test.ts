@@ -41,6 +41,7 @@ function manifest(entries: ArchiveManifest["entries"]): ArchiveManifest {
   return {
     format: ARCHIVE_FORMAT,
     formatVersion: ARCHIVE_FORMAT_VERSION,
+    usageSchemaVersion: 1,
     quotaBarVersion: "1.5.0",
     createdAt: "2026-07-13T10:00:00.000Z",
     entries,
@@ -347,7 +348,10 @@ describe("portable archive manifest", () => {
   it("rejects unsupported formats and versions without echoing archive contents", () => {
     for (const value of [
       { ...manifest([]), format: "Other/archive" },
-      { ...manifest([]), formatVersion: 2 },
+      { ...manifest([]), formatVersion: 1 },
+      { ...manifest([]), formatVersion: ARCHIVE_FORMAT_VERSION + 1 },
+      { ...manifest([]), usageSchemaVersion: 2 },
+      { ...manifest([]), usageSchemaVersion: undefined },
     ]) {
       expect(() => parseArchiveManifest(JSON.stringify(value))).toThrow("Unsupported archive manifest");
     }

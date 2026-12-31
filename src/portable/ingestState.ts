@@ -1,6 +1,6 @@
 import path from "node:path";
 import {
-  PORTABLE_STORE_VERSION,
+  INGEST_INDEX_VERSION,
   type PortableIngestState,
   type PortableProvider,
 } from "./types";
@@ -199,9 +199,16 @@ function sameBase(left: PortableIngestJournalBase, right: PortableIngestJournalB
   return left.size === right.size && left.mtimeNs === right.mtimeNs && left.sha256 === right.sha256;
 }
 
+export class UnsupportedIndexVersion extends Error {
+  constructor() { super("Unsupported usage index version. Open this profile with a compatible QuotaBar version."); }
+}
+
 function parseState(value: unknown): ParsedPortableIngestState {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid state");
   const fields = value as Record<string, unknown>;
+  if (fields.schemaVersion !== undefined && fields.schemaVersion !== 1 && fields.schemaVersion !== INGEST_INDEX_VERSION) {
+    throw new UnsupportedIndexVersion();
+  }
   const stateKeys = fields.costEnrichmentVersion === undefined
     ? ["schemaVersion", "sources"]
     : ["schemaVersion", "costEnrichmentVersion", "sources"];
@@ -218,7 +225,7 @@ function parseState(value: unknown): ParsedPortableIngestState {
     stateKeys.push("evidenceBoundary");
   }
   if (!hasExactKeys(fields, stateKeys)
-    || fields.schemaVersion !== PORTABLE_STORE_VERSION
+    || fields.schemaVersion === undefined
     || (fields.costEnrichmentVersion !== undefined
       && (!Number.isSafeInteger(fields.costEnrichmentVersion) || (fields.costEnrichmentVersion as number) < 1))
     || !fields.sources || typeof fields.sources !== "object" || Array.isArray(fields.sources)) {
@@ -270,7 +277,7 @@ function parseState(value: unknown): ParsedPortableIngestState {
   }
   return {
     state: {
-      schemaVersion: PORTABLE_STORE_VERSION,
+      schemaVersion: fields.schemaVersion,
       ...(boundary ? { protectedThrough: { ...boundary } } : {}),
       ...(fields.evidenceBoundary === true ? { evidenceBoundary: true as const } : {}),
       ...(fields.costEnrichmentVersion !== undefined

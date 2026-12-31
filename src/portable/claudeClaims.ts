@@ -32,6 +32,20 @@ export class ClaudeClaims {
   private readonly claimsBySource = new Map<string, Claims>();
   private readonly skipped = new Set<Event>();
 
+  /** Rebuild local evidence only for requests already committed to the protected partition. */
+  rememberStored(source: string, entries: ClaudeUsageEntry[], stored: ReadonlySet<string>): void {
+    const claims: Claims = [];
+    for (const [i, event] of fromClaudeEntries(entries).entries()) {
+      if (!stored.has(event.id)) continue;
+      const origin = claudeOrigin(entries[i]);
+      if (!origin) continue;
+      const { request, message, advisor, sidechain } = origin;
+      if (!sidechain) claims.push(digest(["parent", event.sessionKey, message, advisor]));
+      if (request) claims.push(digest(["request", request, message, advisor]) + event.id.slice(0, 32));
+    }
+    if (claims.length) this.claimsBySource.set(source, claims);
+  }
+
   collect(source: string, entries: ClaudeUsageEntry[], events: Event[]): void {
     for (const [i, entry] of entries.entries()) {
       const origin = claudeOrigin(entry);
@@ -61,6 +75,16 @@ export class ClaudeClaims {
       wantedIds.add(candidate.event.id);
     }
     const existing = new Set<string>();
+    function remember(claims: Claims, overlaps: boolean) {
+      for (const claim of claims) {
+        const key = claim.slice(0, 32);
+        if (overlaps && claim.length === 64) requestById.set(claim.slice(32), key);
+        if (!wanted.has(key)) continue;
+        if (claim.length === 32) parents.add(key);
+        else owners.set(key, claim.slice(32));
+      }
+    }
+    for (const claims of this.claimsBySource.values()) remember(claims, false);
     for (const state of Object.values(previous.sources)) {
       if (state.provider !== "claude") continue;
       // Only a source sharing an event ID needs a reverse ownership lookup.
@@ -71,13 +95,7 @@ export class ClaudeClaims {
         existing.add(id);
         overlaps = true;
       }
-      for (const claim of state.claudeClaims ?? []) {
-        const key = claim.slice(0, 32);
-        if (overlaps && claim.length === 64) requestById.set(claim.slice(32), key);
-        if (!wanted.has(key)) continue;
-        if (claim.length === 32) parents.add(key);
-        else owners.set(key, claim.slice(32));
-      }
+      if (state.claudeClaims) remember(state.claudeClaims, overlaps);
     }
     // A prior import may have seen only a copy. Retain the committed ID rather
     // than inserting the same request again under a different session.

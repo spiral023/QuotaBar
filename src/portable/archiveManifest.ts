@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { defaultSettings, normalizeSettings, Settings } from "../config/settings";
+import { PORTABLE_STORE_VERSION } from "./types";
 
 export const ARCHIVE_FORMAT = "QuotaBar/archive" as const;
-export const ARCHIVE_FORMAT_VERSION = 1 as const;
+// Bump for incompatible changes to any payload, including the exact portable settings shape.
+export const ARCHIVE_FORMAT_VERSION = 2 as const;
 export const MAX_ARCHIVE_ENTRIES = 25_000;
 export const MAX_ARCHIVE_FILE_SIZE = 64 * 1024 * 1024;
 export const MAX_ARCHIVE_TOTAL_SIZE = 1024 * 1024 * 1024;
@@ -22,6 +24,7 @@ export interface ArchiveManifestEntry {
 export interface ArchiveManifest {
   format: typeof ARCHIVE_FORMAT;
   formatVersion: typeof ARCHIVE_FORMAT_VERSION;
+  usageSchemaVersion: typeof PORTABLE_STORE_VERSION;
   quotaBarVersion: string;
   createdAt: string;
   entries: ArchiveManifestEntry[];
@@ -210,6 +213,7 @@ export function createArchiveManifest(
   return {
     format: ARCHIVE_FORMAT,
     formatVersion: ARCHIVE_FORMAT_VERSION,
+    usageSchemaVersion: PORTABLE_STORE_VERSION,
     quotaBarVersion: options.quotaBarVersion,
     createdAt,
     entries,
@@ -226,10 +230,11 @@ export function parseArchiveManifest(input: string | Uint8Array): ArchiveManifes
     if (!isRecord(parsed)) {
       throw new Error("shape");
     }
-    if (parsed.format !== ARCHIVE_FORMAT || parsed.formatVersion !== ARCHIVE_FORMAT_VERSION) {
+    if (parsed.format !== ARCHIVE_FORMAT || parsed.formatVersion !== ARCHIVE_FORMAT_VERSION
+      || parsed.usageSchemaVersion !== PORTABLE_STORE_VERSION) {
       throw new UnsupportedManifestError();
     }
-    if (!hasExactKeys(parsed, ["format", "formatVersion", "quotaBarVersion", "createdAt", "entries"])
+    if (!hasExactKeys(parsed, ["format", "formatVersion", "usageSchemaVersion", "quotaBarVersion", "createdAt", "entries"])
       || !isNonEmptyString(parsed.quotaBarVersion)
       || !isIsoDate(parsed.createdAt)
       || !Array.isArray(parsed.entries)
@@ -241,14 +246,13 @@ export function parseArchiveManifest(input: string | Uint8Array): ArchiveManifes
     return {
       format: ARCHIVE_FORMAT,
       formatVersion: ARCHIVE_FORMAT_VERSION,
+      usageSchemaVersion: PORTABLE_STORE_VERSION,
       quotaBarVersion: parsed.quotaBarVersion,
       createdAt: parsed.createdAt,
       entries,
     };
   } catch (error) {
-    if (error instanceof UnsupportedManifestError) {
-      throw new Error("Unsupported archive manifest", { cause: error });
-    }
+    if (error instanceof UnsupportedManifestError) throw error;
     // Do not attach archive-controlled parser errors because callers may log error causes.
     // eslint-disable-next-line preserve-caught-error
     throw new Error("Invalid archive manifest");
@@ -553,4 +557,6 @@ function hasExactKeys(value: Record<string, unknown>, expectedKeys: readonly str
   return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
 }
 
-class UnsupportedManifestError extends Error {}
+export class UnsupportedManifestError extends Error {
+  constructor() { super("Unsupported archive manifest or usage data version."); }
+}

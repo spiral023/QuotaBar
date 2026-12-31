@@ -654,7 +654,7 @@ describe("portable usage ingestion", () => {
     expect(await store.read()).toHaveLength(1);
   });
 
-  it("writes only fingerprint and non-secret identity metadata to version 1 state", async () => {
+  it("writes only fingerprint and non-secret identity metadata to version 2 state", async () => {
     const ref = await claudeRef(rootDir, "state.jsonl", "provider-event-body-secret");
     await ingestPortableUsage({
       store,
@@ -670,7 +670,7 @@ describe("portable usage ingestion", () => {
       sources: Record<string, Record<string, unknown>>;
     };
     const source = Object.values(state.sources)[0];
-    expect(state.schemaVersion).toBe(1);
+    expect(state.schemaVersion).toBe(2);
     expect(source).toMatchObject({ provider: "claude", path: ref.file, active: true, size: "26" });
     expect(source.eventIds).toEqual([expect.stringMatching(/^[a-f0-9]{64}$/)]);
     expect(source.mtimeNs).toMatch(/^\d+$/);
@@ -778,7 +778,7 @@ describe("portable usage ingestion", () => {
     const result = await ingestPortableUsage({ store, statePath, claudeRefs: [], codexRefs: [] });
 
     expect(result.diagnostics).toEqual([{ code: "state_recovered", path: statePath }]);
-    expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual({ schemaVersion: 1, sources: {} });
+    expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual({ schemaVersion: 2, sources: {} });
     const quarantined = (await readdir(rootDir)).filter((name) => /^ingest-state\.corrupt\.\d+\.json$/.test(name));
     expect(quarantined).toHaveLength(1);
     expect(await readFile(path.join(rootDir, quarantined[0]), "utf8")).toBe(unsafe);
@@ -806,7 +806,7 @@ describe("portable usage ingestion", () => {
     const result = await ingestPortableUsage({ store, statePath, claudeRefs: [], codexRefs: [] });
 
     expect(result.diagnostics).toEqual([{ code: "state_recovered", path: statePath }]);
-    expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual({ schemaVersion: 1, sources: {} });
+    expect(JSON.parse(await readFile(statePath, "utf8"))).toEqual({ schemaVersion: 2, sources: {} });
   });
 
   it("retains only the newest three exact corrupt-state files and preserves unrelated entries", async () => {
@@ -1064,7 +1064,7 @@ describe("portable usage ingestion", () => {
     const result = await ingestPortableUsage({ store, statePath, claudeRefs: [], codexRefs: [] });
 
     expect(result.diagnostics).toEqual([]);
-    expect(await readFile(statePath, "utf8")).toBe(`${JSON.stringify(legacyState, null, 2)}\n`);
+    expect(await readFile(statePath, "utf8")).toBe(`${JSON.stringify({ ...legacyState, schemaVersion: 2 }, null, 2)}\n`);
   });
 
   it("migrates the prior owned version 1 record without treating it as corruption", async () => {

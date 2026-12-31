@@ -89,12 +89,19 @@ export function getSharedUsageStore(rootDir = getPortableUsageDir()): PortableUs
   return store;
 }
 
+function assertUsageVersion(value: unknown): void {
+  if (value && typeof value === "object" && "schemaVersion" in value && value.schemaVersion !== PORTABLE_STORE_VERSION) {
+    throw new Error("Unsupported usage data version. Open this profile with a compatible QuotaBar version.");
+  }
+}
+
 export class PortableUsageStore {
   private readonly transaction: StoreTransaction;
   private readonly rootDir: string;
   private readonly rootKey: string;
   private readonly partitionCache = new Map<string, PartitionCacheEntry>();
   private metadataIdentity?: string;
+  private checkedMetadata?: string;
   private revisionMemo?: { fingerprint: string; revision: string };
   private metadataPartitions?: Map<string, string>;
   /** Partition path -> size this store last wrote, the precondition for appending. */
@@ -577,6 +584,18 @@ export class PortableUsageStore {
   }
 
   private async prepareStore(): Promise<void> {
+    // Unknown formats must never be treated as damage that can be repaired by rewriting the store.
+    const identity = await this.readMetadataIdentity();
+    if (identity !== "missing" && identity !== this.checkedMetadata) {
+      const contents = await this.fileSystem.readFile(this.metadataPath(), "utf8");
+      try {
+        assertUsageVersion(JSON.parse(contents));
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        // Malformed metadata can still be rebuilt from the canonical partitions.
+      }
+    }
+    this.checkedMetadata = identity;
     await this.transaction.recover();
     await this.cleanupStaleTemps();
   }
@@ -713,9 +732,12 @@ export class PortableUsageStore {
     for (const line of contents.split(/\r?\n/)) {
       if (!line.trim()) continue;
       try {
-        const result = sanitizePortableEvent(JSON.parse(line));
+        const raw: unknown = JSON.parse(line);
+        assertUsageVersion(raw);
+        const result = sanitizePortableEvent(raw);
         if (result.event) events.push(result.event);
-      } catch {
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
         // A damaged line must not hide valid records in the same partition.
       }
     }
