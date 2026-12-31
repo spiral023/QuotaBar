@@ -2,6 +2,7 @@ import { getClaudeProjectsDirs, getCodexConfigPaths, getCodexSessionsDirs, getDe
 import type { Settings } from "../config/settings";
 import { defaultSettings } from "../config/settings";
 import { isNeutralInternalMarker } from "../portable/eventAdapters";
+import { compareOccurredAt } from "../portable/usageEventCodec";
 import { basenameAnySeparator } from "../shared/projectName";
 import type { PortableUsageEvent } from "../portable/types";
 import { getSharedUsageStore, PortableUsageStore } from "../portable/usageStore";
@@ -154,7 +155,7 @@ function buildPortableRows(events: PortableUsageEvent[], request: ReportResult["
       group = { bucket, project, projectId: event.projectId, last: occurredAt, fallback: false, models: new Map() };
       groups[provider].set(key, group);
     }
-    if (occurredAt > group.last) group.last = occurredAt;
+    if (compareOccurredAt(occurredAt, group.last) > 0) group.last = occurredAt;
     if (event.modelOrigin ? event.modelOrigin === "assumed" : model === "gpt-5") group.fallback = true;
     let sum = group.models.get(model);
     if (!sum) {

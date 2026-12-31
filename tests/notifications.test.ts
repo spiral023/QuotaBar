@@ -182,6 +182,16 @@ describe("rule: confirmedReset", () => {
 // ── Rule 2: Unexpected limit reset ────────────────────────────────────────
 
 describe("rule: unexpectedReset", () => {
+  it("reports an early drop from saturation even if the new reading exceeds one percent", () => {
+    const resetsAt = "2026-12-30T12:00:00Z";
+    const previous = snap("claude", [{ name: "weekly", usedPercent: 100, resetsAt }]);
+    const current = snap("claude", [{ name: "weekly", usedPercent: 2, resetsAt }]);
+    const result = new NotificationEngine().evaluate({
+      ...ctx([current], [previous]), now: new Date("2026-12-30T11:00:00Z"),
+    }, new NotificationStateStore());
+    expect(result.map(event => event.ruleId)).toEqual(["unexpectedReset"]);
+  });
+
   let engine: NotificationEngine;
   let state: NotificationStateStore;
 
@@ -216,6 +226,21 @@ describe("rule: unexpectedReset", () => {
 // the past, the drop is expected and should produce friendly reset info instead.
 
 describe("scheduled reset observed late (machine was offline)", () => {
+  it.each([1, 2, 5])("reports a scheduled reset from saturation to %i%% exactly when due, including after restart", usedPercent => {
+    const resetsAt = "2026-12-30T12:00:00.000Z";
+    const old = snap("codex", [{ name: "weekly", usedPercent: 100, resetsAt }]);
+    const next = snap("codex", [{ name: "weekly", usedPercent, resetsAt: "2027-01-06T12:00:00.000Z" }]);
+    const saved = new NotificationStateStore();
+    saved.setLastPercent("codex", "weekly", 100);
+    saved.setLastResetsAt("codex", "weekly", resetsAt);
+    for (const previous of [[old], []]) {
+      const restored = new NotificationStateStore();
+      if (!previous.length) restored.loadPersisted(saved.serialize());
+      const result = new NotificationEngine().evaluate({ ...ctx([next], previous), now: new Date(resetsAt) }, restored);
+      expect(result.map(event => event.ruleId)).toEqual(["confirmedReset"]);
+    }
+  });
+
   let engine: NotificationEngine;
   let state: NotificationStateStore;
 

@@ -239,7 +239,7 @@ export function compareCanonicalEvents(left: PortableUsageEvent, right: Portable
 
 export function compareOccurredAt(left: string, right: string): number {
   if (left === right) return 0;
-  if (left.length === right.length) return left < right ? -1 : 1;
+  if (left.length === right.length && left.endsWith("Z") && right.endsWith("Z")) return left < right ? -1 : 1;
   return Date.parse(left) - Date.parse(right);
 }
 

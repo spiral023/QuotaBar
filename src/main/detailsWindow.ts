@@ -692,7 +692,6 @@ export class DetailsWindowController {
         this.requestAnalyticsWorker({
           task: "windowBudget",
           nowMs: this.nowMs(),
-          usageRange: { since: new Date(this.nowMs() - 28 * 24 * 3600 * 1000).toISOString(), until: new Date(this.nowMs()).toISOString() },
           quotaRange: { since: new Date(this.nowMs() - 28 * 24 * 3600 * 1000).toISOString(), until: new Date(this.nowMs()).toISOString() },
           providers,
         }) as Promise<WindowBudgetData>

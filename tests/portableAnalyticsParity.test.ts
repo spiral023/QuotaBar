@@ -5,6 +5,9 @@ import { defaultSettings } from "../src/config/settings";
 import { fromClaudeEntries, fromCodexEvents } from "../src/portable/eventAdapters";
 import { buildModelsData } from "../src/main/modelsData";
 import { runAnalyticsTask } from "../src/main/analyticsWorker";
+import { aggregateDaily } from "../src/portable/dailyRollups";
+import { generateUsageReport } from "../src/reports/reportService";
+import { serializeReport } from "../src/reports/exportReport";
 
 vi.mock("../src/portable/quotaStore", () => ({
   readQuotaSnapshots: vi.fn(async () => [{
@@ -28,6 +31,42 @@ const events = [
 ];
 
 describe("portable models and analytics parity", () => {
+  it.each([
+    ["2026-03-29", "2026-03-28T23:00:00Z", 23],
+    ["2026-10-25", "2026-10-24T22:00:00Z", 25],
+  ] as const)("keeps reports, exports and analytics aligned on %s in Vienna", async (day, first, hours) => {
+    const periodStartMs = Date.parse(first);
+    const periodEndMs = periodStartMs + hours * 3600_000 - 1;
+    // Include a full hour on each side so both range boundaries are exercised.
+    const usageEvents = Array.from({ length: hours + 2 }, (_, i) =>
+      [events[0], events[3]].map(e => ({
+        ...e, id: e.id + i, occurredAt: new Date(periodStartMs + (i - 1) * 3600_000).toISOString(),
+      }))).flat();
+    const timezone = "Europe/Vienna";
+    const query = { timezone, provider: "all", since: day, until: day, view: "periods" } as const;
+    const expected = { totalTokens: hours * 520, costUSD: hours * 4.25 };
+    const daily = aggregateDaily(usageEvents, timezone).map(d => d.reportEvent);
+    for (const type of ["hourly", "daily", "weekly", "monthly"] as const) {
+      const report = await generateUsageReport({ ...query, type }, { usageEvents: type === "hourly" ? usageEvents : daily });
+      expect(report.rows).toHaveLength(type === "hourly" ? 2 * hours : 2);
+      expect(report.totals).toMatchObject(expected);
+      const json = serializeReport(report, { ...query, type, format: "json" });
+      expect(JSON.parse(json).totals).toMatchObject(expected);
+      const csv = serializeReport(report, { ...query, type, format: "csv" });
+      const [header, ...rows] = csv.trim().split("\r\n").map(line => line.slice(1, -1).split('","'));
+      for (const [field, total] of Object.entries(expected)) {
+        expect(rows.reduce((sum, row) => sum + Number(row[header.indexOf(field)]), 0)).toBe(total);
+      }
+    }
+    const result = await runAnalyticsTask({
+      task: "get", periodStartMs, periodEndMs, windowDays: 1, since: day, until: day, timeZone: timezone,
+      settings, cacheHitRate: { claude: 0, codex: 0 }, nowMs: periodEndMs,
+    }, { usageEvents });
+    expect(result.apiCostUSD.total).toBe(expected.costUSD);
+    const { claude, codex } = result.totalTokens;
+    expect([...Object.values(claude), ...Object.values(codex)].reduce((a, b) => a + b, 0)).toBe(expected.totalTokens);
+  });
+
   it("aggregates UTC model days with authoritative stored costs and components", async () => {
     const data = await buildModelsData({ settings, usageEvents: events, benchmarksFile: path.join(__dirname, "..", "src", "config", "model-benchmarks.json") });
     expect(data.days.map(({ date, provider, model, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, costUSD }) =>
@@ -76,6 +115,18 @@ describe("portable models and analytics parity", () => {
     expect(result.apiCostUSD.claude).toBe(real.costUSD! + syntheticSameDay.costUSD! + syntheticOtherDay.costUSD!);
     expect(result.activeDays).toBe(1);
     expect(result.sessionStats.claude.sessionsPerActiveDay).toBe(1);
+  });
+
+  it("assigns Monday calls and their tokens to the same Vienna week", async () => {
+    const usageEvents = [events[0], events[3]].map(e => ({ ...e, occurredAt: "2026-12-27T23:30:00.000Z" }));
+    const result = await runAnalyticsTask({
+      task: "get", periodStartMs: Date.parse("2026-12-27T23:00:00Z"), periodEndMs: Date.parse("2026-12-28T22:59:59.999Z"),
+      windowDays: 1, since: "2026-12-28", until: "2026-12-28", timeZone: "Europe/Vienna",
+      settings, cacheHitRate: { claude: 0, codex: 0 }, nowMs: Date.parse("2026-12-29T00:00:00Z"),
+    }, { usageEvents });
+    expect(result.weeklySummary).toMatchObject([{
+      weekStart: "2026-12-28", claudeMessages: 1, codexEvents: 1, claudeTokens: 160, codexTokens: 360,
+    }]);
   });
 
   it("keeps a custom-timezone evening event after UTC midnight", async () => {

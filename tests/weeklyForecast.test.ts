@@ -44,6 +44,25 @@ describe("buildWeeklyProfile", () => {
 });
 
 describe("computeWeeklyForecast", () => {
+  it.each([
+    [24_000, 20, null],
+    [72_000, 20, "2026-12-29T00:10:00.000Z"],
+    [24_000, 45, "2026-12-29T00:30:00.000Z"],
+    [6_000, 45, null],
+  ] as const)("splits a Monday hour at midnight with Tuesday volume %i and reset at 00:%i", (tuesday, minute, expected) => {
+    const reset = Date.UTC(2026, 11, 29, 0, minute);
+    const fc = computeWeeklyForecast({
+      weeklyUsedPercent: 99, weeklyResetsAt: new Date(reset).toISOString(),
+      tokensInCurrentWindow: 99_000, now: new Date("2026-12-28T23:30:00Z"),
+      profile: { avgTokensPerWeekday: [0, 24_000, tuesday, 0, 0, 0, 0], weeksOfData: 4 },
+      burnRatePctPerHour: null, pace: null,
+    });
+    expect(fc.primaryAt).toBe(expected);
+    expect(fc.primaryLastsUntilReset).toBe(expected === null);
+    expect(fc.projection?.[1]).toEqual({ t: Date.UTC(2026, 11, 29), weeklyPct: 99.5 });
+    expect(fc.projection?.at(-1)?.t).toBe(expected ? Date.parse(expected) : reset);
+  });
+
   const flatProfile: WeeklyProfile = {
     avgTokensPerWeekday: new Array(7).fill(2_400_000),
     weeksOfData: 4,

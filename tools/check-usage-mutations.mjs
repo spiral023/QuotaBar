@@ -3,9 +3,9 @@ import { startVitest } from "vitest/node";
 
 const claude = "pricing/jsonl-reader";
 const codex = "pricing/codex-log-reader";
-const suites = ["claude-selection", "codex-compaction", "codex-fork", "codex-log-reader", "cost-calculator",
+const usageSuites = ["claude-selection", "codex-compaction", "codex-fork", "codex-log-reader", "cost-calculator",
   "requestPricing", "usageCoverage"];
-const mutations = [
+const usageMutations = [
   ["retain copied advisors", claude, "!hasUsage(tokens)", "false"],
   ["ignore zero cache totals", claude, "usage.cache_creation_input_tokens !== undefined", "usage.cache_creation_input_tokens"],
   ["omit one-hour writes", claude, "positiveNumber(short) + positiveNumber(long)", "positiveNumber(short)"],
@@ -29,7 +29,35 @@ const mutations = [
   ["forget old history boundary", "portable/ingestion", "Date.parse(timestamp) > protectedThrough[provider]", "true"],
 ];
 
-async function run(mutation) {
+const groups = [
+  [usageSuites, usageMutations],
+  [["weeklyForecast", "bonusReset", "burnRateTracker", "remainingSeries"], [
+    ["shift weekday", "main/weeklyForecast", "new Date(t).getUTCDay()] / 24", "(new Date(t).getUTCDay() + 1) % 7] / 24"],
+    ["ignore midnight", "main/weeklyForecast", "startOfUtcDay(t) + DAY_MS", "Infinity"],
+    ["deplete exactly at reset", "main/weeklyForecast", "limitAt < resetMs!", "limitAt <= resetMs!"],
+    ["miss exact bonus", "usage/weeklyTransition", "drop >= BONUS_DROP_MIN_PCT", "drop > BONUS_DROP_MIN_PCT"],
+    ["delay rate", "usage/burnRateTracker", "dtMs < MIN_SPAN_MS", "dtMs <= MIN_SPAN_MS"],
+    ["discard 15-point correction", "usage/burnRateTracker", "point.pct < previous.pct - RESET_DROP_THRESHOLD", "point.pct <= previous.pct - RESET_DROP_THRESHOLD"],
+    ["ignore age", "main/remainingSeries", "now - measured > GAP_THRESHOLD_MS", "false"],
+  ]],
+  [["notifications", "scopedWarnings"], [
+    ["miss exact reset", "main/notificationEngine", "prevResetMs <= now.getTime()", "prevResetMs < now.getTime()"],
+    ["miss saturated reset", "main/notificationEngine", "!confirmedDrop", "pPrev < 99.5"],
+    ["ignore global spacing", "main/notificationEngine", "quietNow || gapActive", "quietNow"],
+    ["mute critical alerts", "main/notificationEngine", 'muted && event.severity !== "critical"', "muted"],
+  ]],
+  [["analyticsDeepDive", "portableAnalyticsParity", "portableReports"], [
+    ["use UTC weeks", "main/analyticsSummary", "zonedDayKey(new Date(e.timestamp), timeZone)).codexEvents", 'zonedDayKey(new Date(e.timestamp), "UTC")).codexEvents'],
+    ["compare timestamp strings", "reports/reportService", "compareOccurredAt(occurredAt, group.last) > 0", "occurredAt > group.last"],
+  ]],
+  [["refreshLoop"], [
+    ["keep old account rate", "usage/refreshLoop", "this.burnRateTracker.clearProvider(snapshot.provider);", ""],
+    ["carry bonus between accounts", "usage/refreshLoop", "this.bonusTracker?.clearProvider(snapshot.provider);", ""],
+    ["learn across logins", "usage/refreshLoop", "this.windowRatioTracker?.clearObservations(snapshot.provider);", ""],
+  ]],
+];
+
+async function run(suites, mutation) {
   let injected = false;
   const plugin = {
     name: "quotabar-usage-mutation",
@@ -61,16 +89,20 @@ async function run(mutation) {
   }
 }
 
-const baseline = await run();
-if (baseline.failed.length || process.exitCode) throw new Error("Baseline failed");
-console.log("Baseline passed", baseline.count);
 let detected = 0;
-for (const mutation of mutations) {
-  const { count, failed } = await run(mutation);
-  if (count !== baseline.count) throw new Error("Test count changed");
-  if (failed.length) detected++;
-  console.log(failed.length ? "DETECTED" : "SURVIVED", mutation[0], failed[0]?.name ?? "");
-  process.exitCode = 0;
+let total = 0;
+for (const [suites, mutations] of groups) {
+  const baseline = await run(suites);
+  if (baseline.failed.length || process.exitCode) throw new Error("Baseline failed");
+  console.log("Baseline passed", baseline.count, suites.join(", "));
+  for (const mutation of mutations) {
+    const { count, failed } = await run(suites, mutation);
+    if (count !== baseline.count) throw new Error("Test count changed");
+    total++;
+    if (failed.length) detected++;
+    console.log(failed.length ? "DETECTED" : "SURVIVED", mutation[0], failed[0]?.name ?? "");
+    process.exitCode = 0;
+  }
 }
-console.log("Detected", detected, "of", mutations.length);
-if (detected !== mutations.length) process.exitCode = 1;
+console.log("Detected", detected, "of", total);
+if (detected !== total) process.exitCode = 1;

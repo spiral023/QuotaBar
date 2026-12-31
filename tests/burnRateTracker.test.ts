@@ -8,6 +8,18 @@ function atOffset(baseMs: number, offsetMinutes: number): Date {
 describe("BurnRateTracker", () => {
   const BASE = new Date("2026-01-01T12:00:00.000Z").getTime();
 
+  it("uses three measurements spanning exactly two minutes", () => {
+    const tracker = new BurnRateTracker();
+    [10, 11, 12].forEach((value, i) => tracker.record("codex", "weekly", value, atOffset(BASE, i)));
+    expect(tracker.getBurnRate("codex", "weekly")).toBeCloseTo(60);
+  });
+
+  it("keeps a 15-point correction without a confirmed rollover", () => {
+    const tracker = new BurnRateTracker();
+    [10, 30, 15].forEach((value, i) => tracker.record("codex", "weekly", value, atOffset(BASE, i * 10)));
+    expect(tracker.getBurnRate("codex", "weekly")).toBeCloseTo(15);
+  });
+
   it("returns null with fewer than 3 recorded points", () => {
     const t = new BurnRateTracker();
     t.record("claude", "fiveHour", 10, atOffset(BASE, 0));

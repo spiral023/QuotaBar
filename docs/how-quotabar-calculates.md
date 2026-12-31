@@ -358,7 +358,9 @@ The weekly chart starts at the reported weekly reset minus seven days. The measu
 
 The even-use guide runs from 100% remaining at the start of the scheduled week to 0% at reset. The forecast starts at the last measured value. With at least two weeks represented in the past 28 days, the app estimates future consumption from average usage per UTC weekday. It calibrates the percentage per token using events from the exact start of the current window or the most recent observed bonus reset through the last measurement. Usage before that boundary on the same calendar day is excluded. Without a usable profile, the forecast falls back to the linear weekly pace when available.
 
-The forecast ends at depletion or reset. **Used** inverts measured and projected percentages together. A stale reading or one older than an hour pauses the forecast. Without a valid reset time, Live shows recent observations without an even-use guide or projection. These calculations read combined local provider activity and leave stored records unchanged.
+The forecast splits an hour at UTC midnight so each part uses its own weekday profile. It ends at depletion or reset. **Used** inverts measured and projected percentages together. A stale reading or one older than an hour pauses the forecast. Without a valid reset time, Live shows recent observations without an even-use guide or projection. These calculations read combined local provider activity and leave stored records unchanged.
+
+After a detected primary login change, QuotaBar starts fresh rate and bonus observations. It retains learned plan ratios but never pairs the last observation of the previous login with the first one of the new login. After a confirmed window reset, the current rate requires three new readings spanning at least two minutes.
 
 ---
 

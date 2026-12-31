@@ -102,6 +102,12 @@ function emptyBonusProviderState(): BonusProviderState {
 export class BonusResetTracker {
   constructor(private file: BonusStateFile = emptyBonusStateFile()) {}
 
+  clearProvider(provider: string): void {
+    for (const key of Object.keys(this.file.providers)) {
+      if (key.startsWith(provider + ":")) delete this.file.providers[key];
+    }
+  }
+
   /** Eine neue Weekly-Beobachtung verarbeiten und den Bonus-Marker aktualisieren. */
   record(provider: string, planType: string | null | undefined, obs: WeeklyObservation): void {
     const key = ratioKey(provider, planType);

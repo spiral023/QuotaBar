@@ -275,6 +275,7 @@ describe("read-only history", () => {
     const entryFile = path.join(usageDir, "events", "2026-12.jsonl");
     const stateFile = path.join(usageDir, "ingest-state.json");
     // Simulate an older installation where even events after the first boundary had no project identity.
+    expect(existing).toBeDefined();
     const { modelOrigin: _origin, ...old } = existing;
     const bytes = lines(old);
     await writeFile(entryFile, bytes);

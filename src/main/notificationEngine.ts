@@ -401,7 +401,8 @@ function evaluateWindowRules(
   };
 
   // Rule 1: Confirmed limit reset (previous >= 99.5%, current <= 1%)
-  if (p <= 1 && pPrev !== undefined && pPrev >= 99.5) {
+  const confirmedDrop = p <= 1 && pPrev !== undefined && pPrev >= 99.5;
+  if (confirmedDrop) {
     fireConfirmedReset(`usedPercent ${pPrev.toFixed(0)}% → ${p.toFixed(0)}%`);
   }
 
@@ -412,7 +413,7 @@ function evaluateWindowRules(
     pPrev !== undefined &&
     pPrev >= cfg2.minPreviousPercent &&
     p <= cfg2.maxNextPercent &&
-    !(pPrev >= 99.5) // not handled by rule 1
+    !confirmedDrop
   ) {
     if (scheduledResetDue) {
       // Scheduled reset observed late: send a friendly reset info instead of an

@@ -46,6 +46,64 @@ const side = row("session-original", "message-one", "request-side", 50000, day2,
 const other = row("session-copy", "message-two", "request-two", 30, day2);
 
 describe("Claude copies in the portable importer", () => {
+  it("does not claim an ambiguous base ID for either of two unmatched requests after transfer", async () => {
+    const { run, write, directory } = await setup();
+    await write("one", main);
+    await run();
+    const second = row("session-original", "message-one", "request-two", 30, day1);
+    await write("one", second, main);
+    await writeFile(path.join(directory, "ingest-state.json"), JSON.stringify({ schemaVersion: 2, sources: {} }));
+    await write("two", { ...second, sessionId: "session-copy", timestamp: day2 });
+    const rebuilt = await run({ protectExistingHistory: true });
+    expect(rebuilt.rows.map(e => e.outputTokens)).toEqual([20, 30]);
+  });
+
+  it("restores both owners after a newly preceding call and a transfer", async () => {
+    const { run, write, directory } = await setup();
+    await write("one", main);
+    await run();
+    const before = row("session-original", "message-one", "request-a", 30, day1);
+    await write("one", before, main);
+    const original = (await run()).rows;
+    expect(original).toHaveLength(2);
+    await writeFile(path.join(directory, "ingest-state.json"), JSON.stringify({ schemaVersion: 2, sources: {} }));
+    await write("two", { ...copy, timestamp: day2 }, { ...before, sessionId: "session-copy", timestamp: day2 });
+    const rebuilt = await run({ protectExistingHistory: true });
+    expect(rebuilt.rows).toEqual(original);
+  });
+
+  it("preserves the first owner's ID when a new request sorts before it", async () => {
+    const { run, write } = await setup();
+    await write("one", main);
+    const [existing] = (await run()).rows;
+    const before = row("session-original", "message-one", "request-a", 30, day1);
+    const updated = row("session-original", "message-one", "request-one", 400, day1);
+    await write("one", before, main, updated);
+    const current = (await run()).rows;
+    expect(current).toHaveLength(2);
+    expect(current.find(e => e.id === existing.id)?.outputTokens).toBe(400);
+    expect(current.find(e => e.id !== existing.id)?.outputTokens).toBe(30);
+    await write("one", updated, before);
+    expect((await run()).rows).toEqual(current);
+  });
+
+  it.each([false, true])("updates colliding requests after reordering (reverse=%s)", async reverse => {
+    const { run, write } = await setup();
+    const second = row("session-original", "message-one", "request-two", 30, day1);
+    await write("one", main, second);
+    const first = (await run()).rows;
+    expect(first).toHaveLength(2);
+    const updated = row("session-original", "message-one", "request-one", 400, day1);
+    await write("one", ...(reverse ? [second, main] : [main, second]), updated);
+    const current = (await run()).rows;
+    expect(current).toHaveLength(2);
+    for (const previous of first) {
+      const expected = previous.outputTokens === 20 ? 400 : 30;
+      expect(current.find(e => e.id === previous.id)).toMatchObject({ outputTokens: expected, costUSD: expected / 10 });
+    }
+    expect((await run()).rows).toEqual(current);
+  });
+
   it("keeps distinct requests sharing the same session, message ID and instant across files", async () => {
     const { run, write, source } = await setup();
     const concurrent = row("session-original", "message-one", "request-two", 30, day1);

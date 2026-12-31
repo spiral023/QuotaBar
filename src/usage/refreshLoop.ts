@@ -1,7 +1,7 @@
 import { UsageProvider, UsageSnapshot, errorSnapshot } from "../providers/types";
 import { RateLimitError, toErrorMessage } from "../shared/errors";
 import { log } from "../main/logging";
-import { UsageStore } from "./usageStore";
+import { identityConflict, UsageStore } from "./usageStore";
 import { computeLinearPace, toRateWindow, computeSafetyGap } from "./usagePace";
 import { BurnRateTracker } from "./burnRateTracker";
 import type { PricingEngine } from "../pricing/subscription-factor";
@@ -169,12 +169,19 @@ export class RefreshLoop {
       if (this.lifetime.signal.aborted) return this.store.getAll();
       const now = new Date();
       for (const snapshot of snapshots) {
+        const previous = this.store.get(snapshot.provider);
+        if (snapshot.status === "not_authenticated" || previous?.status === "not_authenticated"
+          || (previous && identityConflict(previous, snapshot))) {
+          this.burnRateTracker.clearProvider(snapshot.provider);
+          this.bonusTracker?.clearProvider(snapshot.provider);
+          this.windowRatioTracker?.clearObservations(snapshot.provider);
+        }
         for (const window of snapshot.windows) {
           if (window.name === "weekly" || window.name === "fiveHour") {
             window.pace = computeLinearPace(toRateWindow(window), now);
           }
-          if (typeof window.usedPercent === "number" && window.resetsAt) {
-            this.burnRateTracker.record(snapshot.provider, window.name, window.usedPercent, now);
+          if (snapshot.status === "ok" && typeof window.usedPercent === "number" && window.resetsAt) {
+            this.burnRateTracker.record(snapshot.provider, window.name, window.usedPercent, now, window.resetsAt);
             window.burnRatePctPerHour = this.burnRateTracker.getBurnRate(snapshot.provider, window.name);
           }
           if (window.pace && window.resetsAt) {

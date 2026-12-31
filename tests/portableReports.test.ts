@@ -20,6 +20,18 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+it.each([true, false])("orders session activity by instant across offsets (reverse=%s)", async reverse => {
+  const [event] = fromCodexEvents(legacyFixtures().codex);
+  const latest = "2026-12-29T00:05:00.000+00:00";
+  const events = [
+    { ...event, occurredAt: "2026-12-29T00:10:00.000+02:00" },
+    { ...event, id: "later", occurredAt: latest },
+  ];
+  const report = await generateUsageReport({ type: "session", provider: "codex", timezone: "UTC" },
+    { usageEvents: reverse ? events.reverse() : events });
+  expect(report.rows).toMatchObject([{ bucket: "2026-12-29", lastActivity: latest, totalTokens: 350 }]);
+});
+
 function legacyFixtures(): { claude: ClaudeUsageEntry[]; codex: CodexTokenEvent[] } {
   return {
     claude: [

@@ -42,6 +42,28 @@ async function buildData(snapshots: SnapshotEvent[]): Promise<WindowBudgetData> 
 }
 
 describe("windowBudget series without a five-hour window", () => {
+  it("keeps the measured profile when a fresh reading is displayed after midnight", async () => {
+    const measuredAt = "2026-12-28T23:30:00.000Z";
+    const usageEvents = [
+      [1, 72_000], [8, 72_000], [15, 72_000], [22, 72_000],
+      [7, 24_000], [14, 24_000], [21, 24_000], [28, 24_000], [23, 3_000],
+    ].map(([day, inputTokens]) => ({
+      provider: "codex", occurredAt: new Date(Date.UTC(2026, 11, day, day === 1 ? 0 : 12)).toISOString(),
+      inputTokens, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0,
+    }) as PortableUsageEvent);
+    for (const now of [measuredAt, "2026-12-29T00:01:00Z"]) {
+      const result = await runAnalyticsTask({
+        task: "windowBudget", nowMs: Date.parse(now), providers: [{
+          provider: "codex", weeklyUsedPercent: 99, measuredAt, weeklyResetsAt: "2026-12-29T00:20:00Z",
+          windowsPerWeek: null, burnRatePctPerHour: null, pace: null, planType: null,
+        }],
+      }, { usageEvents, readQuotaSnapshots: async () => [] });
+      const { forecast, remaining } = result.perProvider.codex;
+      expect(forecast.primaryAt).toBe("2026-12-29T00:10:00.000Z");
+      expect(remaining.projected.at(-1)).toEqual({ x: Date.parse(forecast.primaryAt!), y: 0 });
+    }
+  });
+
   it("calibrates the forecast only with usage from the exact observed interval", async () => {
     const day = 86400000;
     const start = Date.parse(WEEKLY_RESETS_AT) - 7 * day;

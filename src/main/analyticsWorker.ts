@@ -49,6 +49,7 @@ import { buildModelsData, type ModelsData } from "./modelsData";
 import { buildPortableSummary, priceCoverage } from "./portableSummary";
 import { buildWeeklyProfile, computeWeeklyForecast, type WeeklyForecastResult } from "./weeklyForecast";
 import {
+  GAP_THRESHOLD_MS,
   insertBreaks,
   withBudgetMarkers,
   type WeeklySeriesRequest,
@@ -359,7 +360,7 @@ export async function runAnalyticsTask(
   const codexPressure  = buildFiveHourPressure(pressureObs, sinceMs, untilMs, "codex");
   const fiveHourPressure = byProvider(claudePressure, codexPressure, combinePressure(claudePressure, codexPressure));
 
-  const weeklySummary     = buildWeeklySummary(claudeReport.rows, codexReport.rows, claudeEntries, codexEvents);
+  const weeklySummary     = buildWeeklySummary(claudeReport.rows, codexReport.rows, claudeEntries, codexEvents, input.timeZone);
 
   const claudeActiveHours = computeActiveHours(claudeActivity);
   const codexActiveHours  = computeActiveHours(codexActivity);
@@ -400,7 +401,8 @@ const WEEK_MS = 7 * DAY_MS;
 async function buildWindowBudgetData(input: WindowBudgetTaskInput, deps: AnalyticsWorkerDependencies): Promise<WindowBudgetData> {
   const now = new Date(input.nowMs);
   const usageEvents = deps.usageEvents ?? await getUsageStore(deps).read(input.usageRange ?? {
-    since: new Date(input.nowMs - 28 * DAY_MS).toISOString(),
+    // Include the first profile day even if a fresh reading predates midnight.
+    since: new Date(input.nowMs - 28 * DAY_MS - GAP_THRESHOLD_MS).toISOString(),
     until: now.toISOString(),
   });
   const perProvider: Record<string, WindowBudgetProviderData> = {};
@@ -436,8 +438,8 @@ async function buildWindowBudgetData(input: WindowBudgetTaskInput, deps: Analyti
     const observed = measurements[i];
     const span = spans.get(p.provider)!;
     const series = withBudgetMarkers(seriesList[i], p.windowsPerWeek);
-    const profile = buildWeeklyProfile(records, p.provider, now);
     const asOf = new Date(span.until);
+    const profile = buildWeeklyProfile(records, p.provider, asOf);
     const reset = observed.guide.at(-1)?.x;
     const pace = reset && observed.bonuses.length ? computeLinearPace({
       usedPercent: p.weeklyUsedPercent, windowMinutes: (reset - span.start) / 60000, resetsAt: new Date(reset),

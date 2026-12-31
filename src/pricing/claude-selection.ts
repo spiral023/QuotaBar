@@ -101,15 +101,24 @@ export function selectClaudeUsage(candidates: ClaudeCandidate[], start?: Date, e
   }
 
   const result: ClaudeUsageEntry[] = [];
-  const identities = new Set<string>();
+  // Qualify every colliding request. An encounter order cannot identify the
+  // original when another file or a later scan presents the calls in reverse.
+  const identityKey = (entry: ClaudeUsageEntry) =>
+    JSON.stringify([entry.session, entry.sourceEventId, Date.parse(entry.timestamp), entry.model]);
+  const seen = new Set<string>();
+  const collisions = new Set<string>();
+  for (const { entry } of selected) {
+    if (!entry.sourceEventId) continue;
+    const key = identityKey(entry);
+    if (seen.has(key)) collisions.add(key);
+    seen.add(key);
+  }
   for (const { entry, advisors, request, sidechain, nested, inheritedFrom } of selected) {
     const time = Date.parse(entry.timestamp);
     if ((start && time < start.getTime()) || (end && time > end.getTime())) continue;
     let identity = entry.sourceEventId;
-    if (identity) {
-      const key = JSON.stringify([entry.session, identity, time, entry.model]);
-      if (identities.has(key) && request) identity = distinctRequestId(identity, request);
-      identities.add(key);
+    if (identity && request && collisions.size && collisions.has(identityKey(entry))) {
+      identity = distinctRequestId(identity, request);
     }
     const main = identity === entry.sourceEventId ? entry : { ...entry, sourceEventId: identity };
     const origin = entry.sourceEventId

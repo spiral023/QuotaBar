@@ -212,6 +212,15 @@ export function clearTransients(file: WindowRatioFile): WindowRatioFile {
 export class WindowRatioTracker {
   constructor(private file: WindowRatioFile = emptyRatioFile()) {}
 
+  /** Retain learned plan totals, but never pair observations across logins. */
+  clearObservations(provider: string): void {
+    for (const [key, state] of Object.entries(this.file.providers)) {
+      if (!key.startsWith(provider + ":")) continue;
+      const { sumFivePct, sumWeeklyPct, pairCount } = state;
+      this.file.providers[key] = { ...emptyProviderState(), sumFivePct, sumWeeklyPct, pairCount };
+    }
+  }
+
   record(provider: string, obs: RatioObservation): void {
     const key = ratioKey(provider, obs.planType);
     const prev = this.file.providers[key] ?? emptyProviderState();

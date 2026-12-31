@@ -4,7 +4,7 @@
 
 Use the repository's Node 22 runtime. Run `node tools/check-usage-mutations.mjs` from the repository root to test the accounting rules. It starts with an unmodified Vitest run, then changes one expression at a time in memory. It disables the module cache so that a previous transform cannot mask a change. The runner requires the same test count, a matching source anchor and a failing assertion for each change. A missing transform, an unexpected exception or a surviving change fails the check. Review the anchors when the readers change.
 
-The first run detected 11 of 12 selected changes. Changing the higher price threshold from greater than 200,000 to greater than or equal to 200,000 went unnoticed. The new boundary test uses 199,999, 200,000 and 200,001 input tokens, including both cache categories. It checks the resulting output price. All 12 targeted changes then failed assertions across a baseline of 65 tests. This measures a small set of accounting mistakes, not a repository-wide mutation score.
+The runner establishes a fresh baseline for each group. It covers ingestion and pricing, weekly forecasts and burn rates, alert delivery, calendar reports and changes of primary login. These targeted cases cannot establish a repository-wide mutation score. For example, an earlier run missed a price change exactly at 200,000 tokens. The boundary test now checks the output price at 199,999, 200,000 and 200,001 input tokens including both cache categories.
 
 | Risk | Test strategy | Remaining limit |
 |---|---|---|
@@ -12,6 +12,8 @@ The first run detected 11 of 12 selected changes. Changing the higher price thre
 | Incorrect prices and counts | Boundary tests, cache partitions, missing-rate combinations and targeted mutations | Provider invoices and changing model prices need separate evidence. |
 | Repeated ingestion | Partial logs, active and archived copies, restarts and portable reports | A passing clean import cannot establish that an existing archive is correct. |
 | Interrupted writes | Both stores recover version 1 markers after partial renames. A corrupt staged or committed file blocks the batch. | External changes after preflight can still interrupt a rename. The marker remains available for retry. |
+| Calendar reports | Compare hourly, daily, weekly and monthly reports, JSON, CSV and analytics on both Vienna clock changes. Check Monday calls against the week containing their tokens. | Hourly output has a separate 168-bucket limit. |
+| Primary login and quota | Switch between two logins on the same plan, replay a small drop at reset and vary adjacent weekday profiles across UTC midnight. | A login change requires evidence such as a different account ID or a sign-out. |
 
 ## History review
 

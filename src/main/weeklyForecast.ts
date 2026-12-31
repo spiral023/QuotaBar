@@ -106,8 +106,9 @@ export function computeWeeklyForecast(input: WeeklyForecastInput): WeeklyForecas
     const pctPerToken = input.weeklyUsedPercent / input.tokensInCurrentWindow;
     let pct = input.weeklyUsedPercent;
     const projection = [{ t: nowMs, weeklyPct: pct }];
-    for (let t = nowMs; t < resetMs!; t += HOUR_MS) {
-      const end = Math.min(t + HOUR_MS, resetMs!);
+    for (let t = nowMs; t < resetMs!;) {
+      // A partial hour crossing UTC midnight uses two different weekday rates.
+      const end = Math.min(t + HOUR_MS, startOfUtcDay(t) + DAY_MS, resetMs!);
       const hourly = pctPerToken * input.profile.avgTokensPerWeekday[new Date(t).getUTCDay()] / 24;
       // Only charge the fraction of the last hour before reset. A limit
       // reached exactly at reset lasts for the entire current window.
@@ -127,6 +128,7 @@ export function computeWeeklyForecast(input: WeeklyForecastInput): WeeklyForecas
       }
       pct += hourly * (end - t) / HOUR_MS;
       projection.push({ t: end, weeklyPct: Math.min(100, pct) });
+      t = end;
     }
     return { projection, primaryAt: null, primaryKind: "profile", primaryLastsUntilReset: true, confidence: "high", reason: "profile", burnRateAt, burnRateLastsUntilReset };
   }

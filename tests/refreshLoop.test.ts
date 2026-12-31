@@ -35,6 +35,61 @@ function makeProvider(id: string, fetchFn: () => Promise<UsageSnapshot>): UsageP
   };
 }
 
+describe("measurement boundaries", () => {
+  const start = Date.parse("2026-12-28T12:00:00Z");
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(start); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  function fixture() {
+    const ratio = new WindowRatioTracker();
+    const bonus = new BonusResetTracker();
+    let next: UsageSnapshot;
+    const loop = new RefreshLoop([makeProvider("codex", async () => next)], new UsageStore(),
+      60, 5000, undefined, undefined, ratio, bonus);
+    async function read(accountId: string, weekly: number, five?: number, minutes = 3600, fiveMinutes = 180) {
+      vi.setSystemTime(Date.now() + 60_000);
+      next = {
+        ...okSnap("codex"), identity: { accountId }, planType: "pro",
+        windows: [{ name: "weekly", usedPercent: weekly, windowSeconds: 604800, resetsAt: new Date(start + minutes * 60_000).toISOString() }],
+      };
+      if (five !== undefined) next.windows.push({ name: "fiveHour", usedPercent: five,
+        windowSeconds: 18000, resetsAt: new Date(start + fiveMinutes * 60_000).toISOString() });
+      return (await loop.refreshNow())[0];
+    }
+    return { ratio, read };
+  }
+
+  it("does not compute rates or learn a ratio across primary accounts on the same plan", async () => {
+    const { read, ratio } = fixture();
+    await read("a", 10, 5);
+    await read("a", 11, 10);
+    const first = await read("b", 80, 90);
+    expect(first.windows.map(w => w.burnRatePctPerHour)).toEqual([null, null]);
+    expect(ratio.getFile().providers["codex:pro"].pairCount).toBe(1);
+    await read("b", 81, 92);
+    expect((await read("b", 82, 94)).windows[0].burnRatePctPerHour).toBeCloseTo(60);
+  });
+
+  it("never infers a bonus from another account or inherits its marker", async () => {
+    const { read } = fixture();
+    await read("a", 70);
+    expect((await read("b", 2)).windowBudget).not.toHaveProperty("bonus");
+    await read("b", 30);
+    expect((await read("b", 1)).windowBudget).toHaveProperty("bonus.active", true);
+    expect((await read("a", 1)).windowBudget).not.toHaveProperty("bonus");
+  });
+
+  it("starts a clean weekly rate after a small scheduled drop but tolerates Codex five-hour drift", async () => {
+    const { read } = fixture();
+    await read("a", 10, 10, 3, 180);
+    await read("a", 11, 12, 3, 182);
+    const after = await read("a", 2, 14, 10083, 184);
+    expect(after.windows[0].burnRatePctPerHour).toBeNull();
+    expect(after.windows[1].burnRatePctPerHour).toBeCloseTo(120);
+    expect((await read("a", 3, 10, 10083, 300)).windows[1].burnRatePctPerHour).toBeNull();
+  });
+});
+
 describe("RefreshLoop lifecycle", () => {
   it("uses the chosen cadence while active, respects a new interval and never adds a second timer", async () => {
     vi.useFakeTimers();

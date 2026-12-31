@@ -168,6 +168,11 @@ function makeCodexEvent(isoTimestamp: string): CodexTokenEvent {
 }
 
 describe("buildWeeklySummary", () => {
+  it("keeps a Monday observation in its UTC report week", () => {
+    const events = [makeCodexEvent("2026-12-28T00:30:00Z")];
+    expect(buildWeeklySummary([], [], [], events, "UTC")[0].weekStart).toBe("2026-12-28");
+  });
+
   it("groups daily rows by Monday-start week", () => {
     // 2026-05-04 = Monday, 2026-05-05 = Tuesday (same week)
     // 2026-05-11 = Monday (next week)

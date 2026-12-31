@@ -13,6 +13,12 @@ function iso(ms: number): string {
 }
 
 describe("isBonusReset", () => {
+  it("counts a drop of exactly ten points before the scheduled reset", () => {
+    const resetsAt = "2026-12-30T00:00:00Z";
+    expect(isBonusReset({ usedPercent: 12, resetsAt }, { usedPercent: 2, resetsAt })).toBe(true);
+    expect(isBonusReset({ usedPercent: 11, resetsAt }, { usedPercent: 2, resetsAt })).toBe(false);
+  });
+
   const base = Date.parse("2026-06-10T00:00:00Z");
 
   it("erkennt einen außerplanmäßigen Reset (Weekly fällt, resetsAt bleibt)", () => {

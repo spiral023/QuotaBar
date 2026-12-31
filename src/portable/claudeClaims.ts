@@ -22,6 +22,19 @@ function digest(parts: unknown[]): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
 }
 
+function baseMessage(origin: ClaudeOrigin): string {
+  return origin.advisor === undefined ? origin.message : JSON.stringify(["advisor", origin.message, origin.advisor]);
+}
+
+// The first observation may have arrived alone or in a different file.
+// Only reuse an owner if it matches this exact session, message, instant and model.
+function alternateId(entry: ClaudeUsageEntry, origin: ClaudeOrigin, request: string): string {
+  const base = baseMessage(origin);
+  const sourceEventId = entry.sourceEventId === base
+    ? distinctRequestId(origin.message, request, origin.advisor) : base;
+  return fromClaudeEntries([{ ...entry, sourceEventId }])[0].id;
+}
+
 /**
  * Source files are read independently. Join only explicit request copies and
  * same-session sidechain replays. The index lives in the local ingest state,
@@ -35,14 +48,31 @@ export class ClaudeClaims {
   /** Rebuild local evidence only for requests already committed to the protected partition. */
   rememberStored(source: string, entries: ClaudeUsageEntry[], stored: ReadonlySet<string>): void {
     const claims: Claims = [];
-    for (const [i, event] of fromClaudeEntries(entries).entries()) {
-      if (!stored.has(event.id)) continue;
-      const origin = claudeOrigin(entries[i]);
-      if (!origin) continue;
+    const pending = new Map<string, { event: Event; origin: ClaudeOrigin } | null>();
+    const claim = (event: Event, origin: ClaudeOrigin) => {
       const { request, message, advisor, sidechain } = origin;
       if (!sidechain) claims.push(digest(["parent", event.sessionKey, message, advisor]));
       if (request) claims.push(digest(["request", request, message, advisor]) + event.id.slice(0, 32));
+    };
+    for (const [i, event] of fromClaudeEntries(entries).entries()) {
+      const origin = claudeOrigin(entries[i]);
+      if (!origin) continue;
+      if (stored.has(event.id)) {
+        claim(event, origin);
+        if (!origin.request) pending.set(event.id, null);
+      } else if (origin.request) {
+        const alternate = alternateId(entries[i], origin, origin.request);
+        if (!stored.has(alternate)) continue;
+        if (entries[i].sourceEventId === baseMessage(origin)) {
+          claim({ ...event, id: alternate }, origin);
+        } else {
+          // A request first seen alone can retain the base ID. Only one
+          // unmatched request may claim that ID when rebuilding the index.
+          pending.set(alternate, pending.has(alternate) ? null : { event: { ...event, id: alternate }, origin });
+        }
+      }
     }
+    for (const match of pending.values()) if (match) claim(match.event, match.origin);
     if (claims.length) this.claimsBySource.set(source, claims);
   }
 
@@ -122,9 +152,12 @@ export class ClaudeClaims {
       // Separate real calls that collide on the legacy session/message/time
       // identity. Use the same alternate ID as two calls in a single log.
       const priorRequest = requestById.get(event.id.slice(0, 32));
-      if (requestKey && origin.request && priorRequest && priorRequest !== requestKey) {
-        const sourceEventId = distinctRequestId(origin.message, origin.request, origin.advisor);
-        event.id = fromClaudeEntries([{ ...entry, sourceEventId }])[0].id;
+      if (owner && origin.request && !event.id.startsWith(owner)) {
+        const alternate = alternateId(entry, origin, origin.request);
+        if (alternate.startsWith(owner)) event.id = alternate;
+      } else if (!owner && requestKey && origin.request && priorRequest && priorRequest !== requestKey) {
+        event.id = fromClaudeEntries([{ ...entry,
+          sourceEventId: distinctRequestId(origin.message, origin.request, origin.advisor) }])[0].id;
       }
       const ownerId = event.id.slice(0, 32);
       if ((owner && owner !== ownerId) || (origin.sidechain && parents.has(parentKey))

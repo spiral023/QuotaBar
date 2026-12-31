@@ -1,5 +1,6 @@
 import type { ReportRow } from "../reports/types";
 import { isIgnoredModel } from "../shared/modelNames";
+import { zonedDayKey } from "../shared/zonedDate";
 import type { ClaudeUsageEntry } from "../pricing/jsonl-reader";
 import type { UsageSnapshot } from "../providers/types";
 import type { CodexTokenEvent } from "../pricing/codex-log-reader";
@@ -459,6 +460,7 @@ export function buildWeeklySummary(
   codexRows: ReportRow[],
   claudeEntries: ClaudeUsageEntry[],
   codexEvents: CodexTokenEvent[],
+  timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
 ): WeeklyBucket[] {
   const init = (): WeeklyBucket => ({
     weekStart: "", claudeMessages: 0, claudeTokens: 0,
@@ -482,10 +484,10 @@ export function buildWeeklySummary(
     b.codexTokens += r.totalTokens;
   }
   for (const e of claudeEntries) {
-    getOrCreate(e.timestamp.slice(0, 10)).claudeMessages++;
+    getOrCreate(zonedDayKey(new Date(e.timestamp), timeZone)).claudeMessages++;
   }
   for (const e of codexEvents) {
-    getOrCreate(e.timestamp.slice(0, 10)).codexEvents++;
+    getOrCreate(zonedDayKey(new Date(e.timestamp), timeZone)).codexEvents++;
   }
 
   return Array.from(weeks.values()).sort((a, b) => a.weekStart.localeCompare(b.weekStart));
