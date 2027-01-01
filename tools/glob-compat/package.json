@@ -4,6 +4,6 @@
   "private": true,
   "main": "index.cjs",
   "dependencies": {
-    "glob-modern": "npm:glob@^14.0.9"
+    "glob-modern": "npm:glob@^15.0.20"
   }
 }

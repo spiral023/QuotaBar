@@ -23,14 +23,19 @@ Remove it when the Electron packaging tools request patched versions directly.
 Verify CommonJS loading, XML round trips and Windows packaging on the pinned Node runtime.
 
 The tar override pins requests for v7 from app-builder-lib and node-gyp to
-8.1.8. The v7 line has no fix for the high-severity audit findings. Remove
-the override when both parents select patched versions on their own. Retest
-Windows packaging whenever this changes.
+8.2.3. This covers both the [POSIX extraction issue](https://github.com/advisories/GHSA-4fq2-59rh-c7cw)
+and the [Windows packing issue](https://github.com/advisories/GHSA-q375-c72j-q2hj).
+Lockfile maintenance alone cannot update this exact pin. Remove it when both
+parents select patched versions on their own. Retest Windows packaging whenever
+this changes.
 
-The minimatch override applies only to affected versions 7–10 and selects the
-patched 11.x API. Legacy 3.x/5.x consumers are not overridden. Remove this override
-when all affected parent packages adopt patched releases. Verify lint, tests and
-Windows packaging when changing it.
+The minimatch override redirects requests for versions 7–10 to ^11.0.31.
+Check the resolved 11.x copies too, including direct requests from build tools
+outside that override. Keep the [pattern compilation fix](https://github.com/advisories/GHSA-p9q2-3w37-w9wr)
+and the [cache fixes](https://github.com/advisories/GHSA-69rp-mmxg-f33g)
+in both minimatch and @isaacs/nonrecursive-glob-match. Legacy 3.x/5.x consumers
+are not overridden. Remove the override when all affected parents adopt patched
+releases. Verify lint, tests and Windows packaging when changing it.
 
 The semver 7 override selects 7.8.6 or newer within v7 to address
 [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6).
@@ -40,12 +45,14 @@ Keep the patched v5 and v6 consumers on their own major versions.
 
 The glob 7 override routes the two build-only users through
 [`tools/glob-compat`](../tools/glob-compat/index.cjs). Its `glob-modern` alias
-uses glob 14.0.9 or newer within v14 for
-[GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g).
+uses glob 15.0.20 or newer within v15 to cover the
+[child match](https://github.com/advisories/GHSA-ph72-6qx5-m2gq) and
+[literal prefix](https://github.com/advisories/GHSA-w4g8-mp59-hhc3) fixes.
 ASAR 3 promisifies a callback and rimraf 2 expects a callable export, so a
 direct major override breaks those APIs. Once both callers move off glob 7,
 remove the override, the local dev dependency, the adapter and its legacy
-API test. Check `npm ls glob glob-modern semver`, both audits, archive creation,
+API test. Check `npm ls glob glob-modern minimatch @isaacs/nonrecursive-glob-match tar semver`,
+both audits, archive creation,
 Windows packaging and the installed update path when changing these overrides.
 
 Build and strict application/test typechecking use the native TypeScript 7.1.2
